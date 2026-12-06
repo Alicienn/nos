@@ -814,6 +814,9 @@ impl<'a> Parser<'a> {
                 }
                 ps.append(&mut p);
                 self.path_sequence(&mut ps)?;
+            } else if descendant {
+                let pos = self.ts.get(self.i).map_or(self.text.len(), |t| t.start);
+                return Err(xpath_syntax(pos, "step expected after //"));
             }
             return Ok(Expr::Path {
                 absolute: true,
@@ -2003,32 +2006,22 @@ fn union_siblings(
     prefixes: &Prefixes,
     st: &mut EvalState,
 ) -> Result<Vec<DataPath>, XPathError> {
-    let mut groups: HashMap<DataPath, (Vec<DataPath>, Vec<usize>)> = HashMap::new();
+    let mut groups: HashMap<DataPath, Vec<usize>> = HashMap::new();
     for source in sources {
         st.step(c)?;
         let Some(parent) = source.parent() else {
             continue;
         };
-        if !groups.contains_key(&parent) {
-            let children = st.sibling_group(c, &parent)?;
-            let matching = children
-                .into_iter()
-                .filter(|child| node_test(child, &step.test, c, prefixes))
-                .collect();
-            groups.insert(parent.clone(), (matching, Vec::new()));
-        }
-        let Some((children, positions)) = groups.get_mut(&parent) else {
-            continue;
-        };
-        if let Some(position) = children.iter().position(|child| child == source) {
-            positions.push(position);
+        if let Some((position, _)) = st.sibling_position(c, source)? {
+            groups.entry(parent).or_default().push(position);
         }
     }
     let mut outcome = Vec::new();
-    for (_parent, (children, positions)) in groups {
+    for (parent, positions) in groups {
         if positions.is_empty() {
             continue;
         }
+        let children = st.sibling_group(c, &parent)?;
         let minimum = positions.iter().copied().min().unwrap_or(usize::MAX);
         let maximum = positions.iter().copied().max().unwrap_or(0);
         let start = if matches!(step.axis, XPathAxis::FollowingSibling) {
@@ -2045,7 +2038,8 @@ fn union_siblings(
             children
                 .into_iter()
                 .skip(start)
-                .take(end.saturating_sub(start)),
+                .take(end.saturating_sub(start))
+                .filter(|child| node_test(child, &step.test, c, prefixes)),
         );
     }
     sort_set(&mut outcome, c, st)?;
@@ -2136,7 +2130,9 @@ fn axis(
                 return Ok(vec![]);
             };
             let all = st.sibling_group(c, &parent)?;
-            let pos = all.iter().position(|q| q == n).unwrap_or(0);
+            let Some(pos) = all.iter().position(|q| q == n) else {
+                return Ok(vec![]);
+            };
             if matches!(a, XPathAxis::FollowingSibling) {
                 all.into_iter().skip(pos + 1).collect()
             } else {
@@ -2313,7 +2309,10 @@ fn context_module<'a>(c: &XPathContext<'a>) -> Option<&'a str> {
     if current.is_root() {
         None
     } else {
-        c.tree.obtain(current).map(|n| n.module())
+        c.tree
+            .obtain(current)
+            .map(|n| n.module())
+            .or_else(|| schema_of_path(c.tree, current).map(|s| s.module()))
     }
 }
 
@@ -2370,6 +2369,13 @@ fn compare_xpath(
                 st.step(c)?;
                 let ok = if op == "=" || op == "!=" {
                     if op == "=" { sx == sy } else { sx != sy }
+                } else if c.string_comparison {
+                    match op {
+                        "<" => sx < sy,
+                        "<=" => sx <= sy,
+                        ">" => sx > sy,
+                        _ => sx >= sy,
+                    }
                 } else {
                     cmp(count_from_string(sx), count_from_string(sy))
                 };
@@ -2384,11 +2390,7 @@ fn compare_xpath(
         for x in xs {
             let sx = value_node(c, x, st)?;
             st.step(c)?;
-            let left = if op == "=" || op == "!=" {
-                XPathValue::Chain(sx)
-            } else {
-                XPathValue::Count(count_from_string(&sx))
-            };
+            let left = XPathValue::Chain(sx);
             let ok = compare_scalars(&left, b, op, c)?;
             if ok {
                 return Ok(true);
@@ -2400,11 +2402,7 @@ fn compare_xpath(
         for y in ys {
             let sy = value_node(c, y, st)?;
             st.step(c)?;
-            let right = if op == "=" || op == "!=" {
-                XPathValue::Chain(sy)
-            } else {
-                XPathValue::Count(count_from_string(&sy))
-            };
+            let right = XPathValue::Chain(sy);
             if compare_scalars(a, &right, op, c)? {
                 return Ok(true);
             }
@@ -2943,21 +2941,32 @@ fn value_node_impl(
     Ok(out)
 }
 
-fn schema_of_node<'a>(
-    c: &'a XPathContext<'_>,
+fn schema_of_path<'a>(
+    tree: &'a DataTree,
     path: &DataPath,
 ) -> Option<nos_yang::schema::NodeSchema<'a>> {
     if path.is_root() {
         return None;
     }
     let mut text = String::new();
+    let mut prev_mod: Option<&str> = None;
     for step in path.steps() {
         text.push('/');
-        text.push_str(step.module.as_deref().unwrap_or(""));
-        text.push(':');
+        if let Some(m) = step.module.as_deref().or(prev_mod) {
+            text.push_str(m);
+            text.push(':');
+            prev_mod = Some(m);
+        }
         text.push_str(&step.name);
     }
-    c.tree.schema().node(&text).ok()
+    tree.schema().node(&text).ok()
+}
+
+fn schema_of_node<'a>(
+    c: &'a XPathContext<'_>,
+    path: &DataPath,
+) -> Option<nos_yang::schema::NodeSchema<'a>> {
+    schema_of_path(c.tree, path)
 }
 
 fn identity_from_text(
@@ -3449,6 +3458,114 @@ mod tests {
         assert!(matches!(
             expression.evaluate(&context),
             Err(XPathError::Type { .. })
+        ));
+    }
+
+    #[test]
+    fn sibling_axes_string_comparison_absent_context_and_double_slash_syntax() {
+        let mod_a = r#"
+            module mod-a {
+              yang-version 1.1;
+              namespace "urn:test:xp-a";
+              prefix ma;
+              container box {
+                leaf a { type string; }
+                leaf b { type string; }
+                leaf num { type uint16; }
+                leaf absent-leaf { type string; }
+              }
+            }
+        "#;
+        let mod_b = r#"
+            module mod-b {
+              yang-version 1.1;
+              namespace "urn:test:xp-b";
+              prefix mb;
+              import mod-a { prefix ma; }
+              augment "/ma:box" {
+                leaf b { type string; }
+              }
+            }
+        "#;
+        let Ok(b1) = ContextBuilder::new().add_module_text(mod_a, FormatSource::Yang) else {
+            panic!("mod_a");
+        };
+        let Ok(b2) = b1.add_module_text(mod_b, FormatSource::Yang) else {
+            panic!("mod_b");
+        };
+        let Ok(compiled) = b2.compile() else {
+            panic!("compile");
+        };
+        let mut tree = DataTree::new(Arc::new(compiled));
+        let Ok(pa) = DataPath::parse("/mod-a:box/a") else {
+            panic!("pa");
+        };
+        let Ok(pb) = DataPath::parse("/mod-a:box/b") else {
+            panic!("pb");
+        };
+        let Ok(pmb) = DataPath::parse("/mod-a:box/mod-b:b") else {
+            panic!("pmb");
+        };
+        let Ok(pnum) = DataPath::parse("/mod-a:box/num") else {
+            panic!("pnum");
+        };
+        assert!(tree.define_text(&pa, "1").is_ok());
+        assert!(tree.define_text(&pb, "2").is_ok());
+        assert!(tree.define_text(&pmb, "foreign").is_ok());
+        assert!(tree.define_text(&pnum, "9").is_ok());
+
+        let prefixes = Prefixes::new()
+            .with("ma", "mod-a")
+            .with("mb", "mod-b")
+            .with_current_module("mod-a");
+
+        // CORE-05: following-sibling / preceding-sibling when source does not match step.test
+        let ctx_root = XPathContext::new(&tree, &DataPath::root());
+        let Ok(e_follow) = Expression::parse("/ma:box/ma:a/following-sibling::ma:b", &prefixes)
+        else {
+            panic!("parse follow");
+        };
+        assert_eq!(e_follow.evaluate_nodes(&ctx_root), Ok(vec![pb.clone()]));
+        let Ok(e_prec) = Expression::parse("/ma:box/ma:b/preceding-sibling::ma:a", &prefixes)
+        else {
+            panic!("parse prec");
+        };
+        assert_eq!(e_prec.evaluate_nodes(&ctx_root), Ok(vec![pa.clone()]));
+
+        // CORE-24(a): string_comparison on Nodes > Chain
+        let ctx_str = XPathContext::new(&tree, &DataPath::root()).with_string_comparison(true);
+        let Ok(e_cmp) = Expression::parse("/ma:box/ma:num > '11'", &prefixes) else {
+            panic!("parse cmp");
+        };
+        assert_eq!(e_cmp.evaluate_boolean(&ctx_str), Ok(true));
+
+        // CORE-24(b): absent context resolves current module (unprefixed `../b` must NOT match `mod-b:b`)
+        let Ok(p_absent) = DataPath::parse("/mod-a:box/absent-leaf") else {
+            panic!("p_absent");
+        };
+        assert!(tree.delete(&pb).is_ok());
+        let ctx_abs = XPathContext::new(&tree, &p_absent).with_absent_context();
+        let unprefixed = Prefixes::new();
+        let Ok(e_rel) = Expression::parse("../b", &unprefixed) else {
+            panic!("parse ../b");
+        };
+        assert_eq!(e_rel.evaluate_nodes(&ctx_abs), Ok(vec![]));
+
+        // CORE-24(c): masked source on following-sibling with predicate returns empty
+        let ctx_masked = XPathContext::new(&tree, &pa).with_masked_nodes(vec![pa]);
+        let Ok(e_masked_sib) = Expression::parse("following-sibling::*[true()]", &prefixes) else {
+            panic!("parse masked sib");
+        };
+        assert_eq!(e_masked_sib.evaluate_nodes(&ctx_masked), Ok(vec![]));
+
+        // CORE-32(e): `(//)` and `count(//)` rejected as Syntax error
+        assert!(matches!(
+            Expression::parse("(//)", &prefixes),
+            Err(XPathError::Syntax { .. })
+        ));
+        assert!(matches!(
+            Expression::parse("count(//)", &prefixes),
+            Err(XPathError::Syntax { .. })
         ));
     }
 }

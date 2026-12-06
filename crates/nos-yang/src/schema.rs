@@ -1455,6 +1455,51 @@ impl<'c> LeafType<'c> {
     fn d(&self) -> &'c TypeData {
         &self.ctx.schema().types[self.idx as usize]
     }
+
+    /// Effective base type after following any `leafref` chain (`self` when not a `leafref`).
+    #[doc(hidden)]
+    pub fn resolved_type(&self) -> LeafType<'c> {
+        let schema = self.ctx.schema();
+        let mut idx = self.idx;
+        for _ in 0..64 {
+            match schema.types.get(idx as usize).and_then(|dt| dt.real) {
+                Some(r) if r != idx => idx = r,
+                _ => break,
+            }
+        }
+        LeafType {
+            ctx: self.ctx,
+            idx,
+            node: self.node,
+        }
+    }
+
+    /// Validates and canonicalizes `text` against this specific `LeafType` in the context of `node`
+    /// (for `identityref` module resolution and error path reporting).
+    #[doc(hidden)]
+    pub fn canonize_for_node(
+        &self,
+        node: NodeSchema<'c>,
+        text: &str,
+    ) -> Result<CanonicalValue, YangError> {
+        let invalid = |reason: String| YangError::InvalidValue {
+            path: node.d().path.clone(),
+            value: text.to_owned(),
+            reason,
+        };
+        verify_text(text).map_err(invalid)?;
+        let r = validate_type(self.ctx, self.idx, node.idx, text).map_err(invalid)?;
+        let union_member = if self.d().kind == TypeKind::Union {
+            r.rank
+        } else {
+            None
+        };
+        Ok(CanonicalValue {
+            text: r.text,
+            kind: r.kind,
+            union_member,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1917,15 +1962,19 @@ fn skip_predicate(s: &str) -> Result<&str, String> {
     };
     let content = inner[..end].trim();
     let valid = if only_digits(content) {
-        true
+        content.bytes().any(|b| b != b'0')
     } else {
         let (left, right) = content
             .split_once('=')
             .map_or(("", ""), |(g, d)| (g.trim(), d.trim()));
         let key_ok = left == "." || read_step_instance(left).is_some_and(|(_, r)| r.is_empty());
-        let value_ok = right.len() >= 2
-            && ((right.starts_with('\'') && right.ends_with('\''))
-                || (right.starts_with('"') && right.ends_with('"')));
+        let value_ok = if right.len() >= 2 && right.starts_with('\'') && right.ends_with('\'') {
+            !right[1..right.len() - 1].contains('\'')
+        } else if right.len() >= 2 && right.starts_with('"') && right.ends_with('"') {
+            !right[1..right.len() - 1].contains('"')
+        } else {
+            false
+        };
         key_ok && value_ok
     };
     if !valid {
@@ -2144,6 +2193,11 @@ mod tests {
         assert_eq!(skip_predicate("[ m:nom = \"a]b\" ]").unwrap(), "");
         assert_eq!(skip_predicate("[.='v']").unwrap(), "");
         assert_eq!(skip_predicate("[12]").unwrap(), "");
+        assert!(skip_predicate("[0]").is_err());
+        assert!(skip_predicate("[00]").is_err());
+        assert!(skip_predicate("[nom='a' and x='b']").is_err());
+        assert!(skip_predicate("[nom='a''b']").is_err());
+        assert!(skip_predicate("[nom=\"a'\\\"b\\\"c\"]").is_err());
         assert!(skip_predicate("[nom='a'").is_err());
         assert!(skip_predicate("[nom=a]").is_err());
         assert!(skip_predicate("[=\"a\"]").is_err());

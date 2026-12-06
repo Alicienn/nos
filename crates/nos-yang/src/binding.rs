@@ -483,7 +483,7 @@ impl Link {
             })
         };
         // Safety: `output` was created by `ly_out_new_memory` and has not been freed yet.
-        unsafe { ffi::ly_out_free(output, None, 0) };
+        unsafe { ffi::ly_out_free(output, None, 1) };
         result
     }
 }
@@ -2060,6 +2060,7 @@ struct Extractor {
     nodes: Vec<NodeData>,
     types: Vec<TypeData>,
     types_by_ptr: HashMap<usize, u32>,
+    types_provisional: HashSet<usize>,
     node_by_ptr: HashMap<usize, u32>,
     /// `(node, target of the leafref)` to resolve at the end.
     targets: Vec<(u32, usize)>,
@@ -2089,6 +2090,7 @@ impl Extractor {
             nodes: Vec::new(),
             types: Vec::new(),
             types_by_ptr: HashMap::new(),
+            types_provisional: HashSet::new(),
             node_by_ptr: HashMap::new(),
             targets: Vec::new(),
             case_default: Vec::new(),
@@ -2373,7 +2375,12 @@ impl Extractor {
                     if !f.dflt.is_null() {
                         data.defaults.push(chain(canonical_call(self.ctx, f.dflt)));
                     }
-                    data.type_ = Some(self.type_idx(f.type_, self.type_parse(n), &data.module));
+                    data.type_ = Some(self.type_idx_for_node(
+                        f.type_,
+                        self.type_parse(n),
+                        &data.module,
+                        Some(p),
+                    ));
                 }
             }
             ffi::LYS_LEAFLIST => {
@@ -2383,7 +2390,12 @@ impl Extractor {
                     for &d in slice(f.dflts) {
                         data.defaults.push(chain(canonical_call(self.ctx, d)));
                     }
-                    data.type_ = Some(self.type_idx(f.type_, self.type_parse(n), &data.module));
+                    data.type_ = Some(self.type_idx_for_node(
+                        f.type_,
+                        self.type_parse(n),
+                        &data.module,
+                        Some(p),
+                    ));
                 }
             }
             _ => {}
@@ -2543,11 +2555,23 @@ impl Extractor {
     }
 
     /// Rank of compiled type `t` (created if needed).
-    fn type_idx(
+    fn type_idx_for_node(
         &mut self,
         t: *const ffi::lysc_type,
         parse: *const ffi::lysp_type,
         module_node: &str,
+        owner_node: Option<*const ffi::lysc_node>,
+    ) -> u32 {
+        self.type_idx_with_mode(t, parse, module_node, owner_node, false)
+    }
+
+    fn type_idx_with_mode(
+        &mut self,
+        t: *const ffi::lysc_type,
+        parse: *const ffi::lysp_type,
+        module_node: &str,
+        owner_node: Option<*const ffi::lysc_node>,
+        provisional: bool,
     ) -> u32 {
         if self.type_depth >= MAX_DEPTH {
             if self.error.is_none() {
@@ -2560,9 +2584,52 @@ impl Extractor {
             return 0;
         }
         self.type_depth += 1;
-        let r = self.internal_type_idx(t, parse, module_node);
+        let r = self.internal_type_idx(t, parse, module_node, owner_node, provisional);
         self.type_depth -= 1;
         r
+    }
+
+    fn ultimate_leafref_target(start: *const ffi::lysc_node) -> Option<*const ffi::lysc_node> {
+        let mut current = call_leafref_target(start);
+        if current.is_null() {
+            return None;
+        }
+        for _ in 0..MAX_DEPTH {
+            let next = call_leafref_target(current);
+            if next.is_null() || ptr::eq(next, current) {
+                return Some(current);
+            }
+            current = next;
+        }
+        Some(current)
+    }
+
+    fn refresh_provisional_typedef(
+        &mut self,
+        idx: u32,
+        t: *const ffi::lysc_type,
+        parse: *const ffi::lysp_type,
+        module_node: &str,
+    ) {
+        let Some(base) = reference(t) else { return };
+        if let Some(slot) = self.types.get_mut(idx as usize) {
+            slot.typedef = Self::typedef_name(chain_opt(base.name), parse, module_node);
+        }
+        if type_kind(base) == Some(TypeKind::Union)
+            && let Some(x) = reference(ptr::from_ref(base).cast::<ffi::lysc_type_union>())
+        {
+            let members = slice(x.types);
+            let parses = reference(parse).map_or(&[][..], |point| slice(point.types));
+            let corresponds = parses.len() == members.len();
+            for (i, &m) in members.iter().enumerate() {
+                let pm = if corresponds {
+                    ptr::from_ref(&parses[i])
+                } else {
+                    ptr::null()
+                };
+                let _ = self.type_idx_with_mode(m, pm, module_node, None, false);
+            }
+        }
     }
 
     fn internal_type_idx(
@@ -2570,8 +2637,13 @@ impl Extractor {
         t: *const ffi::lysc_type,
         parse: *const ffi::lysp_type,
         module_node: &str,
+        owner_node: Option<*const ffi::lysc_node>,
+        provisional: bool,
     ) -> u32 {
         if let Some(&i) = self.types_by_ptr.get(&(t as usize)) {
+            if !provisional && self.types_provisional.remove(&(t as usize)) {
+                self.refresh_provisional_typedef(i, t, parse, module_node);
+            }
             return i;
         }
         let idx = u32::try_from(self.types.len()).unwrap_or(u32::MAX);
@@ -2592,6 +2664,9 @@ impl Extractor {
             requires_instance: false,
         });
         self.types_by_ptr.insert(t as usize, idx);
+        if provisional {
+            self.types_provisional.insert(t as usize);
+        }
         let Some(base) = reference(t) else { return idx };
         let Some(kind) = type_kind(base) else {
             return idx;
@@ -2675,7 +2750,26 @@ impl Extractor {
                     dt.leafref_context = Some(table_prefixes(x.prefixes.cast_const(), module_node));
                     dt.requires_instance = x.require_instance != 0;
                     if !x.realtype.is_null() {
-                        dt.real = Some(self.type_idx(x.realtype, ptr::null(), module_node));
+                        let resolved_target = owner_node
+                            .and_then(Self::ultimate_leafref_target)
+                            .and_then(|tp| {
+                                let tn = reference(tp)?;
+                                let tmod = reference(tn.module)
+                                    .map_or_else(|| module_node.to_owned(), |m| chain(m.name));
+                                Some((self.type_parse(tn), tmod))
+                            });
+                        dt.real = Some(match resolved_target {
+                            Some((tparse, tmod)) => {
+                                self.type_idx_with_mode(x.realtype, tparse, &tmod, None, false)
+                            }
+                            None => self.type_idx_with_mode(
+                                x.realtype,
+                                ptr::null(),
+                                module_node,
+                                None,
+                                true,
+                            ),
+                        });
                     }
                 }
             }
@@ -2703,7 +2797,7 @@ impl Extractor {
                         } else {
                             ptr::null()
                         };
-                        let rank = self.type_idx(m, pm, module_node);
+                        let rank = self.type_idx_with_mode(m, pm, module_node, None, provisional);
                         dt.members.push(rank);
                     }
                 }
@@ -3811,5 +3905,59 @@ mod tests_extensions {
         );
         // A well-formed extension adds no error.
         assert!(compile("container c { p:sans; }").is_ok());
+    }
+
+    #[test]
+    fn leafref_visited_before_target_preserves_target_typedef_module() {
+        let types_mod = r#"
+            module ex-shared-types {
+                namespace "urn:test:shared-types";
+                prefix st;
+                typedef addr-v4 { type string; }
+            }
+        "#;
+        let mod_a = r#"
+            module mod-a {
+                namespace "urn:test:mod-a";
+                prefix ma;
+                import ex-shared-types { prefix st; }
+                leaf ref-first { type leafref { path "/ma:target-after"; } }
+                leaf union-ref {
+                    type union {
+                        type leafref { path "/ma:target-union"; }
+                        type uint8;
+                    }
+                }
+                leaf target-after { type st:addr-v4; }
+                leaf target-union { type st:addr-v4; }
+            }
+        "#;
+        let Ok(b1) = ContextBuilder::new().add_import_text(types_mod, FormatSource::Yang) else {
+            panic!("import should succeed");
+        };
+        let Ok(b2) = b1.add_module_text(mod_a, FormatSource::Yang) else {
+            panic!("module should succeed");
+        };
+        let Ok(ctx) = b2.compile() else {
+            panic!("compile should succeed");
+        };
+        let Ok(target_after) = ctx.node("/mod-a:target-after") else {
+            panic!("target-after node missing");
+        };
+        let Ok(target_union) = ctx.node("/mod-a:target-union") else {
+            panic!("target-union node missing");
+        };
+        assert_eq!(
+            target_after.leaf_type().and_then(|t| t.typedef_name()),
+            Some("ex-shared-types:addr-v4".to_owned())
+        );
+        assert_eq!(
+            target_union.leaf_type().and_then(|t| t.typedef_name()),
+            Some("ex-shared-types:addr-v4".to_owned())
+        );
+        let Ok(printed) = ctx.module_yang("mod-a") else {
+            panic!("module_yang should succeed");
+        };
+        assert!(printed.contains("target-after"));
     }
 }

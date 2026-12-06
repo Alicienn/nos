@@ -1254,6 +1254,26 @@ fn define_text_internal(
     verify_leaf(&step)?;
     let node = step.last().map(|p| p.node).ok_or_else(root_not_node)?;
     let value = DataValue::from_lexical(node, text).map_err(|e| with_path(e, path_of(&step)))?;
+    if node
+        .leaf_type()
+        .is_some_and(|t| t.resolved_type().kind() == TypeKind::Union)
+    {
+        let canonical = value.canonical_form();
+        let reread =
+            DataValue::from_lexical(node, &canonical).map_err(|e| with_path(e, path_of(&step)))?;
+        if reread != value {
+            return Err(DataError::InvalidValue {
+                path: path_of(&step),
+                value: canonical,
+                reason: format!(
+                    "the variant {:?} is not that of the effective type of the leaf ({:?})",
+                    value.kind(),
+                    reread.kind()
+                ),
+                label_app: None,
+            });
+        }
+    }
     if let DataValue::InstanceIdentifier(c) = &value {
         let leaf_path = path_of(&step);
         let normalized_value =
@@ -1878,7 +1898,12 @@ impl Arena {
         if matches!(value, DataValue::InstanceIdentifier(_)) {
             verify_instance(schema, &value, &path_of(step))?;
         }
-        if last.node.kind() == NodeKind::LeavesList && last.keys.first() != Some(&value) {
+        if last.node.kind() == NodeKind::LeavesList
+            && !last
+                .keys
+                .first()
+                .is_some_and(|k| equal_for_node(last.node, k, &value))
+        {
             return Err(DataError::InvalidPredicate {
                 path: path_of(step),
                 reason: "the value of predicate [.='…'] differs from the written value".to_owned(),
@@ -1897,22 +1922,65 @@ impl Arena {
         let parent = self.ensure(ancestors);
         match self.find_it(parent, last.node, &last.keys) {
             Some(id) => {
-                let existing = self.node_mut(id);
-                existing.default_value = false;
-                if last.node.kind() == NodeKind::Leaf && !last.node.is_key() {
-                    existing.value = Some(value);
+                if last.node.kind() == NodeKind::LeavesList {
+                    if self.node(id).value.as_ref() != Some(&value) {
+                        let next = self.node(id).next_one;
+                        let order = ordering(last.node);
+                        self.detach(parent, order, &last.keys, id);
+                        let existing = self.node_mut(id);
+                        existing.default_value = false;
+                        existing.value = Some(value.clone());
+                        let place = if last.node.ordered_by_user() {
+                            if next == NONE {
+                                Place::Last
+                            } else {
+                                Place::Before(next)
+                            }
+                        } else {
+                            Place::Sort
+                        };
+                        let keys_slice = std::slice::from_ref(&value);
+                        self.insert(
+                            parent,
+                            order,
+                            kind_of(last.node),
+                            keys_slice,
+                            id,
+                            (place, union_keys_can_have_alias(last.node, keys_slice)),
+                        );
+                    } else {
+                        self.node_mut(id).default_value = false;
+                    }
+                } else {
+                    let existing = self.node_mut(id);
+                    existing.default_value = false;
+                    if last.node.kind() == NodeKind::Leaf && !last.node.is_key() {
+                        existing.value = Some(value);
+                    }
                 }
             }
             None => {
                 self.discard_other_cases(parent, last.node);
-                self.create_node(
-                    parent,
-                    last.node,
-                    &last.keys,
-                    Some(value),
-                    false,
-                    Place::Sort,
-                );
+                if last.node.kind() == NodeKind::LeavesList {
+                    let key_val = value.clone();
+                    self.create_node(
+                        parent,
+                        last.node,
+                        std::slice::from_ref(&key_val),
+                        Some(value),
+                        false,
+                        Place::Sort,
+                    );
+                } else {
+                    self.create_node(
+                        parent,
+                        last.node,
+                        &last.keys,
+                        Some(value),
+                        false,
+                        Place::Sort,
+                    );
+                }
             }
         }
         Ok(())
@@ -2082,7 +2150,12 @@ impl Arena {
                 label_app: None,
             });
         }
-        if node.kind() == NodeKind::LeavesList && last.keys.first() != Some(&value) {
+        if node.kind() == NodeKind::LeavesList
+            && !last
+                .keys
+                .first()
+                .is_some_and(|k| equal_for_node(node, k, &value))
+        {
             return Err(DataError::InvalidPredicate {
                 path,
                 reason: "the value of predicate [.='…'] differs from the written value".to_owned(),
@@ -2109,7 +2182,19 @@ impl Arena {
             });
         }
         let parent = self.ensure(ancestors);
-        self.create_node(parent, node, &last.keys, Some(value), true, Place::Sort);
+        if node.kind() == NodeKind::LeavesList {
+            let key_val = value.clone();
+            self.create_node(
+                parent,
+                node,
+                std::slice::from_ref(&key_val),
+                Some(value),
+                true,
+                Place::Sort,
+            );
+        } else {
+            self.create_node(parent, node, &last.keys, Some(value), true, Place::Sort);
+        }
         Ok(())
     }
 
@@ -2332,7 +2417,7 @@ fn union_keys_can_have_alias(node: NodeSchema<'_>, keys: &[DataValue]) -> bool {
         _ => return false,
     };
     schemas.iter().zip(keys).any(|(schema_cle, value)| {
-        let Some(leaf_type) = schema_cle.leaf_type() else {
+        let Some(leaf_type) = schema_cle.leaf_type().map(|t| t.resolved_type()) else {
             return false;
         };
         if leaf_type.kind() != TypeKind::Union {
@@ -2342,7 +2427,7 @@ fn union_keys_can_have_alias(node: NodeSchema<'_>, keys: &[DataValue]) -> bool {
             DataValue::Chain(text) => leaf_type
                 .union_members()
                 .iter()
-                .any(|member| text_can_change_branch(member, text)),
+                .any(|member| text_can_change_branch(&member.resolved_type(), text)),
             _ => true,
         }
     })
@@ -2505,6 +2590,17 @@ impl InfoSchema<'_> {
                 if matches!(val, DataValue::InstanceIdentifier(_)) {
                     None
                 } else {
+                    if self
+                        .node
+                        .leaf_type()
+                        .is_some_and(|t| t.resolved_type().kind() == TypeKind::Union)
+                    {
+                        let reread =
+                            DataValue::from_lexical(self.node, &val.canonical_form()).ok()?;
+                        if reread != val {
+                            return None;
+                        }
+                    }
                     val.conforms_to(self.node).ok()?;
                     Some(val)
                 }
@@ -4162,7 +4258,7 @@ module t-equiv {
     leaf u {
       type union {
         type string { length "1"; }
-        type uint8;
+        type uint64;
       }
     }
     leaf entier-u8 { type uint8; }
@@ -4217,10 +4313,10 @@ module t-equiv {
     fn define_text_and_builder_refuse_union_canonical_form_unstable() {
         let ctx = equivalence_context();
         let node_u = ctx.node("/t-equiv:bloc/u").expect("leaf union u");
-        // "+5" is accepted by depuis_lexical (uint8 member, canonicalized to "5"), but its canonical form "5" is captured
+        // "+5" is accepted by depuis_lexical (uint64 member, canonicalized to "5"), but its canonical form "5" is captured
         // by the 1st member (string), so conforme_a rejects it (I1/I14).
         let v_lex = DataValue::from_lexical(node_u, "+5").expect("depuis_lexical accepts +5");
-        assert_eq!(v_lex, DataValue::Uint8(5));
+        assert_eq!(v_lex, DataValue::Uint64(5));
         assert!(matches!(
             v_lex.conforms_to(node_u),
             Err(DataError::InvalidValue { .. })
@@ -4469,5 +4565,55 @@ module t-equiv {
         }
         coherent(&a);
         assert_eq!(a, backup);
+    }
+
+    #[test]
+    fn union_leaflist_accepts_string_branch_for_numeric_text() {
+        let yang = r#"
+        module t-ll-union {
+          yang-version 1.1;
+          namespace "urn:test:ll:union";
+          prefix tlu;
+          container c {
+            leaf-list sys { type union { type uint8; type string; } }
+            leaf-list usr { type union { type uint8; type string; } ordered-by user; }
+          }
+        }
+        "#;
+        let Ok(b) = nos_yang::context::ContextBuilder::new()
+            .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+        else {
+            panic!("module parse");
+        };
+        let Ok(compiled) = b.compile() else {
+            panic!("schema compile");
+        };
+        let ctx = Arc::new(compiled);
+        let mut tree = DataTree::new(Arc::clone(&ctx));
+        let Ok(sys_p) = DataPath::parse("/t-ll-union:c/sys[.='42']") else {
+            panic!("sys path");
+        };
+        let Ok(usr_p) = DataPath::parse("/t-ll-union:c/usr[.='42']") else {
+            panic!("usr path");
+        };
+        assert_eq!(
+            tree.define_leaf(&sys_p, DataValue::Chain("42".to_owned())),
+            Ok(())
+        );
+        assert_eq!(
+            tree.obtain(&sys_p).and_then(|v| v.value()).cloned(),
+            Some(DataValue::Chain("42".to_owned()))
+        );
+        assert_eq!(tree.define_leaf(&usr_p, DataValue::Uint8(42)), Ok(()));
+        assert_eq!(
+            tree.define_leaf(&usr_p, DataValue::Chain("42".to_owned())),
+            Ok(())
+        );
+        assert_eq!(
+            tree.obtain(&usr_p).and_then(|v| v.value()).cloned(),
+            Some(DataValue::Chain("42".to_owned()))
+        );
+        assert_eq!(tree.delete(&sys_p), Ok(true));
+        assert_eq!(tree.delete(&usr_p), Ok(true));
     }
 }

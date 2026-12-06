@@ -733,7 +733,7 @@ pub fn reduced_form(tree: &DataTree) -> DataTree {
         LeavesList {
             paths: Vec<DataPath>,
             schema: NodeSchema<'a>,
-            values: Vec<String>,
+            values: Vec<DataValue>,
             chain: Vec<(SchemaNodeId, SchemaNodeId)>,
         },
         NotRemovable {
@@ -764,8 +764,7 @@ pub fn reduced_form(tree: &DataTree) -> DataTree {
                 NodeKind::Leaf => {
                     let defaults = schema.defaults();
                     let is_default = if let Some(def_txt) = defaults.first() {
-                        view.value().map(|v| v.canonical_form()).as_deref()
-                            == Some(def_txt.as_str())
+                        DataValue::from_lexical(schema, def_txt).ok().as_ref() == view.value()
                     } else {
                         false
                     };
@@ -782,7 +781,7 @@ pub fn reduced_form(tree: &DataTree) -> DataTree {
                         if let ContextItem::LeavesList { paths, values, .. } = &mut elements[idx] {
                             paths.push(path);
                             if let Some(val) = view.value() {
-                                values.push(val.canonical_form());
+                                values.push(val.clone());
                             }
                         }
                     } else {
@@ -792,7 +791,7 @@ pub fn reduced_form(tree: &DataTree) -> DataTree {
                         let mut values = Vec::new();
                         paths.push(path);
                         if let Some(val) = view.value() {
-                            values.push(val.canonical_form());
+                            values.push(val.clone());
                         }
                         elements.push(ContextItem::LeavesList {
                             paths,
@@ -850,15 +849,21 @@ pub fn reduced_form(tree: &DataTree) -> DataTree {
                     chain,
                 } => {
                     let defaults = schema.defaults();
-                    let is_default = if defaults.is_empty() {
-                        false
-                    } else if schema.ordered_by_user() {
-                        values == defaults
-                    } else {
-                        let mut defs_sorted = defaults.clone();
-                        defs_sorted.sort();
-                        values.sort();
-                        values == defs_sorted
+                    let typed_defaults: Option<Vec<DataValue>> = defaults
+                        .iter()
+                        .map(|d| DataValue::from_lexical(schema, d).ok())
+                        .collect();
+                    let is_default = match typed_defaults {
+                        Some(mut defs) if !defs.is_empty() => {
+                            if schema.ordered_by_user() {
+                                values == defs
+                            } else {
+                                defs.sort();
+                                values.sort();
+                                values == defs
+                            }
+                        }
+                        _ => false,
                     };
 
                     if is_default {
@@ -1372,16 +1377,15 @@ mod tests {
         module test-illisible {
           yang-version 1.1; namespace "urn:nos:test:illisible"; prefix ti;
           container cible {
-            list paire {
-              key "a b";
+            list sans-cle {
+              config false;
               leaf a { type string; }
-              leaf b { type string; }
             }
           }
           container c-test {
             leaf def-err {
               type instance-identifier { require-instance false; }
-              default "/ti:cible/ti:paire[ti:b='2'][ti:a='1']";
+              default "/ti:cible/ti:sans-cle[1]";
             }
             leaf def-ok {
               type string;
@@ -1392,7 +1396,7 @@ mod tests {
               case cas-mixte {
                 leaf def-cas-err {
                   type instance-identifier { require-instance false; }
-                  default "/ti:cible/ti:paire[ti:b='2'][ti:a='1']";
+                  default "/ti:cible/ti:sans-cle[1]";
                 }
                 leaf def-cas-ok {
                   type string;
@@ -1913,5 +1917,48 @@ mod tests {
         let reduced = reduced_form(&tree);
         assert!(reduced.obtain(&path_f).is_none());
         assert!(reduced.obtain(&path_p).is_some());
+    }
+
+    #[test]
+    fn reduced_form_keeps_union_string_branch_distinct_from_numeric_default() {
+        const YANG_U: &str = r#"
+        module test-def-union {
+          yang-version 1.1; namespace "urn:nos:test:def:union"; prefix tdu;
+          container c {
+            leaf u {
+              type union { type uint8; type string; }
+              default 42;
+            }
+          }
+        }
+        "#;
+        let Ok(b) = ContextBuilder::new().add_module_text(YANG_U, FormatSource::Yang) else {
+            panic!("module");
+        };
+        let Ok(compiled) = b.compile() else {
+            panic!("compile");
+        };
+        let ctx = Arc::new(compiled);
+        let Ok(path_u) = DataPath::parse("/test-def-union:c/u") else {
+            panic!("path");
+        };
+
+        let mut tree_str = DataTree::new(Arc::clone(&ctx));
+        assert!(
+            tree_str
+                .define_leaf(&path_u, DataValue::Chain("42".to_owned()))
+                .is_ok()
+        );
+        let reduced_str = reduced_form(&tree_str);
+        assert_eq!(
+            reduced_str.obtain(&path_u).and_then(|v| v.value()),
+            Some(&DataValue::Chain("42".to_owned()))
+        );
+        assert_eq!(full_form(&reduced_str), full_form(&tree_str));
+
+        let mut tree_num = DataTree::new(ctx);
+        assert!(tree_num.define_leaf(&path_u, DataValue::Uint8(42)).is_ok());
+        let reduced_num = reduced_form(&tree_num);
+        assert!(reduced_num.obtain(&path_u).is_none());
     }
 }

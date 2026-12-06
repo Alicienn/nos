@@ -1107,7 +1107,7 @@ fn apply_node_edition(
             if view.is_default() {
                 false
             } else if matches!(schema_node.kind(), NodeKind::Container { presence: false }) {
-                !view.children().is_empty()
+                has_explicit_descendant(view)
             } else {
                 true
             }
@@ -1244,7 +1244,11 @@ fn apply_node_edition(
                     NodeKind::Container { presence: true } => {
                         tree.create(&node.path)?;
                     }
-                    NodeKind::Container { presence: false } => {}
+                    NodeKind::Container { presence: false } => {
+                        if existing.is_some() {
+                            tree.delete(&node.path)?;
+                        }
+                    }
                     NodeKind::List => {
                         if schema_node.ordered_by_user() {
                             let pos = node
@@ -1544,6 +1548,21 @@ pub fn apply_edition(
 
     logged.validate();
     Ok(())
+}
+
+fn has_explicit_descendant(view: NodeView<'_>) -> bool {
+    view.children().into_iter().any(|child| {
+        if child.is_default() {
+            false
+        } else if matches!(
+            child.schema().kind(),
+            NodeKind::Container { presence: false }
+        ) {
+            has_explicit_descendant(child)
+        } else {
+            true
+        }
+    })
 }
 
 #[cfg(test)]
@@ -2105,6 +2124,68 @@ module t-defauts {
         assert!(
             duration.as_secs() < 8,
             "failure and cancellation took {duration:?}"
+        );
+    }
+
+    #[test]
+    fn non_presence_container_with_only_marked_defaults_acts_as_absent() {
+        const YANG_NP: &str = r#"
+        module test-np-def {
+          yang-version 1.1; namespace "urn:nos:test:np:def"; prefix tnd;
+          container outer {
+            container inner {
+              leaf d { type uint16; default 1500; }
+              leaf explicit-leaf { type string; }
+            }
+          }
+        }
+        "#;
+        let Ok(b) = ContextBuilder::new().add_module_text(YANG_NP, FormatSource::Yang) else {
+            panic!("module");
+        };
+        let Ok(compiled) = b.compile() else {
+            panic!("compile");
+        };
+        let ctx = Arc::new(compiled);
+        let empty = DataTree::new(Arc::clone(&ctx));
+        let full = crate::defaults::full_form(&empty);
+        let inner_path = cur_path("/test-np-def:outer/inner");
+        assert!(full.obtain(&inner_path).is_some());
+
+        let mut t_del = full.clone();
+        let mut ed_del = Edition::new_value(Arc::clone(&ctx));
+        assert!(
+            ed_del
+                .add(&inner_path, Some(OperationKind::Erasure), None, None)
+                .is_ok()
+        );
+        assert!(matches!(
+            apply_edition(&mut t_del, &ed_del, DefaultOperation::Merge),
+            Err(DataError::MissingData { .. })
+        ));
+
+        let mut t_cr = full;
+        let mut ed_cr = Edition::new_value(Arc::clone(&ctx));
+        assert!(
+            ed_cr
+                .add(&inner_path, Some(OperationKind::Creation), None, None)
+                .is_ok()
+        );
+        let exp_path = cur_path("/test-np-def:outer/inner/explicit-leaf");
+        assert!(
+            ed_cr
+                .add(
+                    &exp_path,
+                    None,
+                    Some(DataValue::Chain("ok".to_owned())),
+                    None
+                )
+                .is_ok()
+        );
+        assert!(apply_edition(&mut t_cr, &ed_cr, DefaultOperation::Merge).is_ok());
+        assert_eq!(
+            t_cr.obtain(&exp_path).and_then(|v| v.value()),
+            Some(&DataValue::Chain("ok".to_owned()))
         );
     }
 }

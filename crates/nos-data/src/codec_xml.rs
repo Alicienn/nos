@@ -391,6 +391,20 @@ fn allocate_prefixes(
     (declarations, module_to_prefix)
 }
 
+fn union_contains_kind(tf: &nos_yang::schema::LeafType<'_>, wanted: TypeKind) -> bool {
+    let resolved = tf.resolved_type();
+    if resolved.kind() == wanted {
+        return true;
+    }
+    if resolved.kind() == TypeKind::Union {
+        return resolved
+            .union_members()
+            .iter()
+            .any(|m| union_contains_kind(m, wanted));
+    }
+    false
+}
+
 fn resolve_text_value(
     schema: NodeSchema<'_>,
     text: &str,
@@ -398,7 +412,7 @@ fn resolve_text_value(
     node_path: &DataPath,
     ctx: &YangContext,
 ) -> Result<String, DataError> {
-    let Some(tf) = schema.leaf_type() else {
+    let Some(tf) = schema.leaf_type().map(|t| t.resolved_type()) else {
         return Ok(text.to_owned());
     };
 
@@ -408,31 +422,29 @@ fn resolve_text_value(
             translate_instance_identifier_lexical(text, spaces, node_path, ctx)
         }
         TypeKind::Union => {
-            let a_identity = tf
-                .union_members()
-                .iter()
-                .any(|m| m.kind() == TypeKind::Identityref);
-            if let Some(translation) = a_identity
-                .then(|| {
+            if union_contains_kind(&tf, TypeKind::Identityref)
+                && let Some(translation) =
                     translate_identityref_lexical(text, spaces, node_path, ctx)
                         .ok()
-                        .filter(|t| DataValue::from_lexical(schema, t).is_ok())
-                })
-                .flatten()
+                        .filter(|t| {
+                            matches!(
+                                DataValue::from_lexical(schema, t),
+                                Ok(DataValue::Identityref(_))
+                            )
+                        })
             {
                 return Ok(translation);
             }
-            let a_instance = tf
-                .union_members()
-                .iter()
-                .any(|m| m.kind() == TypeKind::InstanceIdentifier);
-            if let Some(translation) = a_instance
-                .then(|| {
+            if union_contains_kind(&tf, TypeKind::InstanceIdentifier)
+                && let Some(translation) =
                     translate_instance_identifier_lexical(text, spaces, node_path, ctx)
                         .ok()
-                        .filter(|t| DataValue::from_lexical(schema, t).is_ok())
-                })
-                .flatten()
+                        .filter(|t| {
+                            matches!(
+                                DataValue::from_lexical(schema, t),
+                                Ok(DataValue::InstanceIdentifier(_))
+                            )
+                        })
             {
                 return Ok(translation);
             }
@@ -840,6 +852,23 @@ fn update_edition_paths(nodes: &mut [NodeEdition], former: &DataPath, new_value:
     }
 }
 
+fn update_seen_paths(seen: &mut HashSet<DataPath>, former: &DataPath, new_value: &DataPath) {
+    let updated: HashSet<DataPath> = seen
+        .drain()
+        .map(|path| {
+            if former.is_prefix_of(&path) {
+                let remains = &path.steps()[former.depth()..];
+                let mut n_steps = new_value.steps().to_vec();
+                n_steps.extend_from_slice(remains);
+                DataPath::from_steps(n_steps)
+            } else {
+                path
+            }
+        })
+        .collect();
+    *seen = updated;
+}
+
 // -------------------------------------------------------------------------------------------------
 // Main decoder
 // -------------------------------------------------------------------------------------------------
@@ -856,6 +885,8 @@ struct Decoder<'s> {
     envelope_closed: bool,
     first_seen_element: bool,
     mode_edition: bool,
+    root_seen_children: HashSet<DataPath>,
+    root_seen_choices: HashMap<SchemaNodeId, SchemaNodeId>,
     tree_roots: Vec<ReadData<'s>>,
     edition_roots: Vec<NodeEdition>,
 }
@@ -874,6 +905,8 @@ impl<'s> Decoder<'s> {
             envelope_closed: false,
             first_seen_element: false,
             mode_edition,
+            root_seen_children: HashSet::new(),
+            root_seen_choices: HashMap::new(),
             tree_roots: Vec::new(),
             edition_roots: Vec::new(),
         }
@@ -1541,35 +1574,49 @@ impl<'s> Decoder<'s> {
                                     &former_child,
                                     &new_child,
                                 );
+                                update_seen_paths(
+                                    &mut parent.seen_children,
+                                    &former_child,
+                                    &new_child,
+                                );
                                 parent.path = new_child;
                             }
                         }
                     }
-                } else if self.mode_edition {
-                    let erasure_without_text = !frame.has_text
-                        && (frame.operation == Some(OperationKind::Erasure)
-                            || frame.operation == Some(OperationKind::Removal));
-                    let val_ed = if erasure_without_text {
-                        None
-                    } else {
-                        Some(value)
-                    };
-
-                    self.edition_roots.push(NodeEdition {
-                        path: child_leaf,
-                        value: val_ed,
-                        operation: frame.operation,
-                        insertion: frame.insertion,
-                        children: Vec::new(),
-                    });
                 } else {
-                    self.tree_roots.push(ReadData::Leaf {
-                        schema: s_node,
-                        name: frame.name,
-                        module: frame.module,
-                        value,
-                        is_default: frame.is_default,
-                    });
+                    verify_choice_and_duplicate_maps(
+                        &mut self.root_seen_choices,
+                        &mut self.root_seen_children,
+                        &DataPath::root(),
+                        s_node,
+                        &child_leaf,
+                    )?;
+                    if self.mode_edition {
+                        let erasure_without_text = !frame.has_text
+                            && (frame.operation == Some(OperationKind::Erasure)
+                                || frame.operation == Some(OperationKind::Removal));
+                        let val_ed = if erasure_without_text {
+                            None
+                        } else {
+                            Some(value)
+                        };
+
+                        self.edition_roots.push(NodeEdition {
+                            path: child_leaf,
+                            value: val_ed,
+                            operation: frame.operation,
+                            insertion: frame.insertion,
+                            children: Vec::new(),
+                        });
+                    } else {
+                        self.tree_roots.push(ReadData::Leaf {
+                            schema: s_node,
+                            name: frame.name,
+                            module: frame.module,
+                            value,
+                            is_default: frame.is_default,
+                        });
+                    }
                 }
             }
 
@@ -1717,22 +1764,31 @@ impl<'s> Decoder<'s> {
                             is_default: frame.is_default,
                         });
                     }
-                } else if self.mode_edition {
-                    self.edition_roots.push(NodeEdition {
-                        path: child_item,
-                        value: Some(value),
-                        operation: frame.operation,
-                        insertion: frame.insertion,
-                        children: Vec::new(),
-                    });
                 } else {
-                    self.tree_roots.push(ReadData::LeavesList {
-                        schema: s_node,
-                        name: frame.name,
-                        module: frame.module,
-                        value,
-                        is_default: frame.is_default,
-                    });
+                    verify_choice_and_duplicate_maps(
+                        &mut self.root_seen_choices,
+                        &mut self.root_seen_children,
+                        &DataPath::root(),
+                        s_node,
+                        &child_item,
+                    )?;
+                    if self.mode_edition {
+                        self.edition_roots.push(NodeEdition {
+                            path: child_item,
+                            value: Some(value),
+                            operation: frame.operation,
+                            insertion: frame.insertion,
+                            children: Vec::new(),
+                        });
+                    } else {
+                        self.tree_roots.push(ReadData::LeavesList {
+                            schema: s_node,
+                            name: frame.name,
+                            module: frame.module,
+                            value,
+                            is_default: frame.is_default,
+                        });
+                    }
                 }
             }
 
@@ -1762,22 +1818,31 @@ impl<'s> Decoder<'s> {
                             children: frame.children,
                         });
                     }
-                } else if self.mode_edition {
-                    self.edition_roots.push(NodeEdition {
-                        path: child_content,
-                        value: None,
-                        operation: frame.operation,
-                        insertion: frame.insertion,
-                        children: frame.revision_children,
-                    });
                 } else {
-                    self.tree_roots.push(ReadData::Container {
-                        schema: s_node,
-                        name: frame.name,
-                        module: frame.module,
-                        is_presence: presence,
-                        children: frame.children,
-                    });
+                    verify_choice_and_duplicate_maps(
+                        &mut self.root_seen_choices,
+                        &mut self.root_seen_children,
+                        &DataPath::root(),
+                        s_node,
+                        &child_content,
+                    )?;
+                    if self.mode_edition {
+                        self.edition_roots.push(NodeEdition {
+                            path: child_content,
+                            value: None,
+                            operation: frame.operation,
+                            insertion: frame.insertion,
+                            children: frame.revision_children,
+                        });
+                    } else {
+                        self.tree_roots.push(ReadData::Container {
+                            schema: s_node,
+                            name: frame.name,
+                            module: frame.module,
+                            is_presence: presence,
+                            children: frame.children,
+                        });
+                    }
                 }
             }
 
@@ -1955,47 +2020,58 @@ impl<'s> Decoder<'s> {
                             children: frame.children,
                         });
                     }
-                } else if self.mode_edition {
-                    let mut ordered_children = Vec::with_capacity(frame.revision_children.len());
-                    for (name_k, val_k) in &sorted_keys {
-                        let child_k = child_entry.join(Step::simple(Some(s_node.module()), name_k));
-                        ordered_children.push(NodeEdition {
-                            path: child_k,
-                            value: Some(val_k.clone()),
-                            operation: None,
-                            insertion: None,
-                            children: Vec::new(),
-                        });
-                    }
-                    for child in frame.revision_children {
-                        let is_key = expected_keys.iter().any(|k| {
-                            k.name()
-                                == child
-                                    .path
-                                    .last_step()
-                                    .map(|e| e.name.as_str())
-                                    .unwrap_or("")
-                        });
-                        if !is_key {
-                            ordered_children.push(child);
-                        }
-                    }
-
-                    self.edition_roots.push(NodeEdition {
-                        path: child_entry,
-                        value: None,
-                        operation: frame.operation,
-                        insertion: frame.insertion,
-                        children: ordered_children,
-                    });
                 } else {
-                    self.tree_roots.push(ReadData::ListEntry {
-                        schema: s_node,
-                        name: frame.name,
-                        module: frame.module,
-                        keys: sorted_keys,
-                        children: frame.children,
-                    });
+                    verify_choice_and_duplicate_maps(
+                        &mut self.root_seen_choices,
+                        &mut self.root_seen_children,
+                        &DataPath::root(),
+                        s_node,
+                        &child_entry,
+                    )?;
+                    if self.mode_edition {
+                        let mut ordered_children =
+                            Vec::with_capacity(frame.revision_children.len());
+                        for (name_k, val_k) in &sorted_keys {
+                            let child_k =
+                                child_entry.join(Step::simple(Some(s_node.module()), name_k));
+                            ordered_children.push(NodeEdition {
+                                path: child_k,
+                                value: Some(val_k.clone()),
+                                operation: None,
+                                insertion: None,
+                                children: Vec::new(),
+                            });
+                        }
+                        for child in frame.revision_children {
+                            let is_key = expected_keys.iter().any(|k| {
+                                k.name()
+                                    == child
+                                        .path
+                                        .last_step()
+                                        .map(|e| e.name.as_str())
+                                        .unwrap_or("")
+                            });
+                            if !is_key {
+                                ordered_children.push(child);
+                            }
+                        }
+
+                        self.edition_roots.push(NodeEdition {
+                            path: child_entry,
+                            value: None,
+                            operation: frame.operation,
+                            insertion: frame.insertion,
+                            children: ordered_children,
+                        });
+                    } else {
+                        self.tree_roots.push(ReadData::ListEntry {
+                            schema: s_node,
+                            name: frame.name,
+                            module: frame.module,
+                            keys: sorted_keys,
+                            children: frame.children,
+                        });
+                    }
                 }
             }
 
@@ -2012,24 +2088,51 @@ fn verify_choice_and_duplicate(
     s_node: NodeSchema<'_>,
     child_node: &DataPath,
 ) -> Result<(), DataError> {
-    if let Some((choice, case)) = s_node.parent_choice() {
-        if let Some(&cas_deja) = parent.seen_choices.get(&choice.id()) {
-            if cas_deja != case.id() {
-                return Err(DataError::MultipleCases {
-                    path: parent.path.clone(),
-                });
+    verify_choice_and_duplicate_maps(
+        &mut parent.seen_choices,
+        &mut parent.seen_children,
+        &parent.path,
+        s_node,
+        child_node,
+    )
+}
+
+fn verify_choice_and_duplicate_maps(
+    seen_choices: &mut HashMap<SchemaNodeId, SchemaNodeId>,
+    seen_children: &mut HashSet<DataPath>,
+    parent_path: &DataPath,
+    s_node: NodeSchema<'_>,
+    child_node: &DataPath,
+) -> Result<(), DataError> {
+    let mut cursor = s_node.parent();
+    while let Some(p) = cursor {
+        match p.kind() {
+            NodeKind::Case => {
+                let Some(choice) = p.parent() else {
+                    break;
+                };
+                if let Some(&cas_deja) = seen_choices.get(&choice.id()) {
+                    if cas_deja != p.id() {
+                        return Err(DataError::MultipleCases {
+                            path: parent_path.clone(),
+                        });
+                    }
+                } else {
+                    seen_choices.insert(choice.id(), p.id());
+                }
+                cursor = choice.parent();
             }
-        } else {
-            parent.seen_choices.insert(choice.id(), case.id());
+            NodeKind::Choice => cursor = p.parent(),
+            _ => break,
         }
     }
 
-    if parent.seen_children.contains(child_node) {
+    if seen_children.contains(child_node) {
         return Err(DataError::DuplicatedItem {
             path: child_node.clone(),
         });
     }
-    parent.seen_children.insert(child_node.clone());
+    seen_children.insert(child_node.clone());
     Ok(())
 }
 
@@ -2718,7 +2821,8 @@ fn write_tree_node(
     let val_opt = view.value();
 
     if let Some(val) = val_opt {
-        let raw_text = format_value_with_prefixes(val, &prefixes_map).unwrap_or_default();
+        let raw_text =
+            format_value_with_prefixes(val, &prefixes_map).unwrap_or_else(|_| val.canonical_form());
         if raw_text.is_empty() {
             out.push_str("/>");
         } else {
@@ -4083,5 +4187,92 @@ mod tests {
 
         let res = decoder_edition_xml(&ctx, xml, &DecodingOptions::default());
         assert!(matches!(res, Err(DataError::XmlMalformed { .. })));
+    }
+
+    #[test]
+    fn xml_key_after_child_duplicate_leafref_identityref_and_root_choices() {
+        let yang = r#"
+        module t-xml-audit {
+          yang-version 1.1;
+          namespace "urn:test:xml:audit";
+          prefix txa;
+          identity base-id;
+          identity sub-id { base base-id; }
+          choice root-ch {
+            case rc1 { leaf r1 { type string; } }
+            case rc2 { leaf r2 { type string; } }
+          }
+          container c {
+            leaf id-target { type identityref { base base-id; } }
+            leaf lr-id { type leafref { path "../id-target"; } }
+            list item {
+              key k;
+              leaf k { type string; }
+              leaf desc { type string; }
+            }
+            choice outer {
+              case oa {
+                choice inner {
+                  case ia { leaf x { type string; } }
+                }
+              }
+              case ob { leaf y { type string; } }
+            }
+          }
+        }
+        "#;
+        let Ok(b) = nos_yang::context::ContextBuilder::new()
+            .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+        else {
+            panic!("module parse");
+        };
+        let Ok(compiled) = b.compile() else {
+            panic!("schema compile");
+        };
+        let ctx = Arc::new(compiled);
+        let opts = DecodingOptions::default();
+
+        // CORE-11: duplicate child separated by list key
+        let dup_xml = br#"<c xmlns="urn:test:xml:audit"><item><desc>a</desc><k>k1</k><desc>b</desc></item></c>"#;
+        assert!(matches!(
+            decoder_xml(&ctx, dup_xml, &opts),
+            Err(DataError::DuplicatedItem { .. })
+        ));
+
+        // CORE-20(1): leafref to identityref resolves XML namespace prefix
+        let lr_xml = br#"<c xmlns="urn:test:xml:audit" xmlns:p="urn:test:xml:audit"><id-target>p:sub-id</id-target><lr-id>p:sub-id</lr-id></c>"#;
+        let Ok(tree_lr) = decoder_xml(&ctx, lr_xml, &opts) else {
+            panic!("leafref to identityref must resolve XML prefix");
+        };
+        let Ok(lr_path) = DataPath::parse("/t-xml-audit:c/lr-id") else {
+            panic!("lr path");
+        };
+        assert_eq!(
+            tree_lr
+                .obtain(&lr_path)
+                .map(|v| v.value().map(DataValue::canonical_form)),
+            Some(Some("t-xml-audit:sub-id".to_owned()))
+        );
+
+        // CORE-21: MultipleCases on root choice and nested choice, and duplicate root in edition
+        let root_cases = br#"<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><r1 xmlns="urn:test:xml:audit">a</r1><r2 xmlns="urn:test:xml:audit">b</r2></config>"#;
+        assert!(matches!(
+            decoder_xml(&ctx, root_cases, &opts),
+            Err(DataError::MultipleCases { .. })
+        ));
+        assert!(matches!(
+            decoder_edition_xml(&ctx, root_cases, &opts),
+            Err(DataError::MultipleCases { .. })
+        ));
+        let nested_cases = br#"<c xmlns="urn:test:xml:audit"><x>1</x><y>2</y></c>"#;
+        assert!(matches!(
+            decoder_xml(&ctx, nested_cases, &opts),
+            Err(DataError::MultipleCases { .. })
+        ));
+        let dup_ed = br#"<config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><r1 xmlns="urn:test:xml:audit">a</r1><r1 xmlns="urn:test:xml:audit">b</r1></config>"#;
+        assert!(matches!(
+            decoder_edition_xml(&ctx, dup_ed, &opts),
+            Err(DataError::DuplicatedItem { .. })
+        ));
     }
 }

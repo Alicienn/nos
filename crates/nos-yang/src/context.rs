@@ -1587,7 +1587,7 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
     let mut sub_module = false;
     let mut revisions: Vec<String> = Vec::new();
     let mut dependencies: Vec<ModuleDependency> = Vec::new();
-    let mut dependency_open = false;
+    let mut pending_dependency: Option<ModuleDependency> = None;
     loop {
         let event = reader.read_event();
         let position = usize::try_from(reader.error_position()).unwrap_or(usize::MAX);
@@ -1604,8 +1604,11 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
             }
             Ok(Event::End(_)) => {
                 stack.pop();
-                if stack.len() <= 1 {
-                    dependency_open = false;
+                if stack.len() == 1
+                    && let Some(dep_item) = pending_dependency.take()
+                    && !dependencies.contains(&dep_item)
+                {
+                    dependencies.push(dep_item);
                 }
                 continue;
             }
@@ -1649,17 +1652,20 @@ fn parse_yin(text: &str) -> Result<(ModuleAnalysis, bool), YangError> {
                             revision: None,
                             kind,
                         };
-                        if !dependencies.contains(&dep_item) {
-                            dependencies.push(dep_item);
-                            dependency_open = !empty;
+                        if empty {
+                            if !dependencies.contains(&dep_item) {
+                                dependencies.push(dep_item);
+                            }
+                        } else {
+                            pending_dependency = Some(dep_item);
                         }
                     }
                 }
                 _ => {}
             },
-            2 if element == "revision-date" && dependency_open => {
-                if let (Some(d), Some(latest)) = (attribute("date")?, dependencies.last_mut()) {
-                    latest.revision = Some(d);
+            2 if element == "revision-date" => {
+                if let (Some(d), Some(dep)) = (attribute("date")?, pending_dependency.as_mut()) {
+                    dep.revision = Some(d);
                 }
             }
             _ => {}
@@ -2290,5 +2296,34 @@ mod tests {
         assert_eq!(e.to_string(), "ab".repeat(32));
         assert_eq!(e.bytes(), [0xAB; 32]);
         assert_eq!(Identity::new_value("m", "n").to_string(), "m:n");
+    }
+
+    #[test]
+    fn parse_yin_deduplicates_after_revision_date() {
+        let yin = r#"<module name="m" xmlns="urn:ietf:params:xml:ns:yang:yin:1">
+            <namespace uri="urn:m"/>
+            <prefix value="m"/>
+            <import module="t"><prefix value="t1"/></import>
+            <import module="t"><prefix value="t2"/><revision-date date="2024-01-10"/></import>
+            <import module="t"><prefix value="t3"/><revision-date date="2024-01-10"/></import>
+        </module>"#;
+        let Ok(analysis) = parse_module(yin, FormatSource::Yin) else {
+            panic!("parse_module YIN should succeed");
+        };
+        assert_eq!(
+            analysis.dependencies,
+            vec![
+                ModuleDependency {
+                    name: "t".to_owned(),
+                    revision: None,
+                    kind: DependencyKind::Import,
+                },
+                ModuleDependency {
+                    name: "t".to_owned(),
+                    revision: Some("2024-01-10".to_owned()),
+                    kind: DependencyKind::Import,
+                },
+            ]
+        );
     }
 }

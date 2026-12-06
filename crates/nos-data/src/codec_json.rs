@@ -91,7 +91,6 @@ use std::io::Write;
 use std::sync::Arc;
 
 use nos_yang::context::{SchemaNodeId, YangContext};
-use nos_yang::errors::YangError;
 use nos_yang::schema::{NodeKind, NodeSchema, TypeKind};
 
 use crate::codec_xml::{ElementIgnore, Unknowns};
@@ -1119,7 +1118,7 @@ pub fn decode_json_detailed(
                 if tag.as_object().is_some() && metadata_flag(tag, &path, node.name())? {
                     let typed = scalar(schema, node, value, &path)?;
                     verify_default_value(node, &typed, &path)?;
-                    let item = path.join(Step::new_value(
+                    let item = DataPath::root().join(Step::new_value(
                         Some(node.module()),
                         node.name(),
                         Predicate::DataValue(typed.canonical_form()),
@@ -1280,7 +1279,10 @@ fn wrap_context<'a>(
             });
         }
     }
-    if !resource && value.as_object().is_some_and(JsonObject::is_empty) {
+    if !resource
+        && !matches!(target.kind(), NodeKind::Container { presence: true })
+        && value.as_object().is_some_and(JsonObject::is_empty)
+    {
         return Err(DataError::MissingKeys {
             path: path.clone(),
             keys: vec!["body entry".to_owned()],
@@ -1481,18 +1483,29 @@ pub fn encode_json_target(
     if !include(&n, options) {
         return Ok("{}".to_owned());
     }
+    let mut members = Vec::with_capacity(2);
+    if options.defaults_mode == DefaultMode::ReportAllBrands && n.is_default() {
+        match n.schema().kind() {
+            NodeKind::LeavesList => {
+                members.push((
+                    format!("@{}:{}", n.module(), n.name()),
+                    render_raw_array(&[meta_default()], options.indentation, 2),
+                ));
+            }
+            NodeKind::Leaf => {
+                members.push((format!("@{}:{}", n.module(), n.name()), meta_default()));
+            }
+            _ => {}
+        }
+    }
     let value = match n.schema().kind() {
         NodeKind::List => render_array_refs(&[&n], options, 2),
         NodeKind::LeavesList => render_array_values_refs(&[&n], options.indentation, 2),
         _ => render_node(&n, options, 1),
     };
+    members.push((format!("{}:{}", n.module(), n.name()), value));
     let mut out = String::new();
-    render_object(
-        &[(format!("{}:{}", n.module(), n.name()), value)],
-        &mut out,
-        options.indentation,
-        0,
-    );
+    render_object(&members, &mut out, options.indentation, 0);
     Ok(out)
 }
 
@@ -2224,7 +2237,7 @@ fn decode_node(
             let Some(obj) = v.as_object() else {
                 return Err(kind(&cur_path, "object expected"));
             };
-            if obj.is_empty() && matches!(n.kind(), NodeKind::Container { presence: true }) {
+            if matches!(n.kind(), NodeKind::Container { presence: true }) {
                 a.create(&cur_path)?;
             }
             let mut marks: Vec<(String, JsonValue)> = Vec::new();
@@ -2358,14 +2371,6 @@ fn decode_node(
                     .split_once(':')
                     .map_or((None, k.as_str()), |(m, n)| (Some(m), n));
                 let Some(child) = n.child(m, name) else {
-                    if let Some(module) = m
-                        && module != n.module()
-                        && a.schema().module(module).is_none()
-                    {
-                        return Err(DataError::UnknownNamespace {
-                            space: module.to_owned(),
-                        });
-                    }
                     if o.unknown_fields == Unknowns::Ignore {
                         ign.push(ElementIgnore {
                             parent: cur_path.clone(),
@@ -2374,6 +2379,14 @@ fn decode_node(
                             is_attribute: false,
                         });
                         continue;
+                    }
+                    if let Some(module) = m
+                        && module != n.module()
+                        && a.schema().module(module).is_none()
+                    {
+                        return Err(DataError::UnknownNamespace {
+                            space: module.to_owned(),
+                        });
                     }
                     return Err(DataError::UnknownPath {
                         path: cur_path.join(Step::simple(m.or(Some(n.module())), name)),
@@ -2725,7 +2738,7 @@ fn decode_node(
             }
         }
         NodeKind::Leaf => {
-            let leaf_type = n.leaf_type();
+            let leaf_type = n.leaf_type().map(|t| t.resolved_type());
             let array_incompatible = v.as_array().is_some()
                 && leaf_type
                     .as_ref()
@@ -2822,24 +2835,19 @@ fn verify_meta_extra(
     Ok(())
 }
 fn scalar(
-    ctx: &YangContext,
+    _ctx: &YangContext,
     n: NodeSchema<'_>,
     v: &JsonValue,
     c: &DataPath,
 ) -> Result<DataValue, DataError> {
-    let leaf_type = n.leaf_type();
-    if let Some(union) = leaf_type.as_ref().filter(|t| t.kind() == TypeKind::Union) {
-        return scalar_union(ctx, n, v, c, union.union_members());
+    let resolved = n.leaf_type().map(|t| t.resolved_type());
+    if resolved
+        .as_ref()
+        .is_some_and(|t| t.kind() == TypeKind::Union)
+    {
+        return scalar_union(n, v, c);
     }
-    let leafref_target = leaf_type
-        .as_ref()
-        .filter(|t| t.kind() == TypeKind::Leafref)
-        .and_then(|t| t.leafref_target());
-    let ty = leafref_target
-        .as_ref()
-        .and_then(|t| t.leaf_type())
-        .map(|t| t.kind())
-        .or_else(|| leaf_type.map(|t| t.kind()));
+    let ty = resolved.map(|t| t.kind());
     let txt = match (ty, v) {
         (
             Some(TypeKind::Int64 | TypeKind::Uint64 | TypeKind::Decimal64 { .. }),
@@ -2899,24 +2907,23 @@ fn scalar(
     Ok(parsed)
 }
 fn scalar_union(
-    ctx: &YangContext,
     n: NodeSchema<'_>,
     v: &JsonValue<'_>,
     c: &DataPath,
-    members: Vec<nos_yang::schema::LeafType<'_>>,
 ) -> Result<DataValue, DataError> {
-    let text = match v {
-        JsonValue::String(s) => s.as_str(),
-        JsonValue::Number(s) => s.as_ref(),
-        JsonValue::Bool(b) => {
-            if *b {
-                "true"
-            } else {
-                "false"
-            }
+    let (category, text) = match v {
+        JsonValue::String(s) => (crate::value::JsonScalarCategory::String, s.as_str()),
+        JsonValue::Number(s) if is_json_integer(s) => {
+            (crate::value::JsonScalarCategory::NumberInt, s.as_ref())
         }
+        JsonValue::Bool(b) => (
+            crate::value::JsonScalarCategory::Bool,
+            if *b { "true" } else { "false" },
+        ),
         // `[null]` is the JSON form of `empty` (RFC 7951 §6.9).
-        JsonValue::Array(a) if a.len() == 1 && a[0].is_null() => "",
+        JsonValue::Array(a) if a.len() == 1 && a[0].is_null() => {
+            (crate::value::JsonScalarCategory::Empty, "")
+        }
         _ => {
             return Err(DataError::InvalidValue {
                 path: c.clone(),
@@ -2926,121 +2933,16 @@ fn scalar_union(
             });
         }
     };
-    let is_empty_form = matches!(v, JsonValue::Array(_));
-    for (index, member) in members.iter().enumerate() {
-        let kind = member.kind();
-        if let JsonValue::Bool(value) = v
-            && kind == TypeKind::Boolean
-        {
-            return Ok(DataValue::Boolean(*value));
-        }
-        if is_empty_form {
-            if kind == TypeKind::Empty {
-                return Ok(DataValue::Empty);
-            }
-            continue;
-        }
-        // A `leafref` member takes the JSON form of its target: the member that wins the
-        // canonicalization decides (checked below against the JSON form).
-        let is_leafref = kind == TypeKind::Leafref;
-        let form_ok = match v {
-            JsonValue::String(_) => {
-                is_leafref
-                    || matches!(
-                        kind,
-                        TypeKind::Chain
-                            | TypeKind::Enumeration
-                            | TypeKind::Bits
-                            | TypeKind::Binary
-                            | TypeKind::Identityref
-                            | TypeKind::InstanceIdentifier
-                            | TypeKind::Int64
-                            | TypeKind::Uint64
-                            | TypeKind::Decimal64 { .. }
-                            | TypeKind::Union
-                    )
-            }
-            JsonValue::Number(number) => {
-                (is_leafref
-                    || matches!(
-                        kind,
-                        TypeKind::Int8
-                            | TypeKind::Int16
-                            | TypeKind::Int32
-                            | TypeKind::Uint8
-                            | TypeKind::Uint16
-                            | TypeKind::Uint32
-                    ))
-                    && is_json_integer(number)
-            }
-            JsonValue::Bool(_) => kind == TypeKind::Boolean || is_leafref,
-            _ => false,
-        };
-        if !form_ok {
-            continue;
-        }
-        if let JsonValue::String(value) = v
-            && kind == TypeKind::Chain
-        {
-            let length = value.chars().count() as i128;
-            let lengths_ok = member.lengths().is_empty()
-                || member.lengths().iter().any(|p| match (p.min, p.max) {
-                    (
-                        nos_yang::schema::Bound::Integer(min),
-                        nos_yang::schema::Bound::Integer(max),
-                    ) => min <= length && length <= max,
-                    _ => false,
-                });
-            let patterns_ok = member.patterns().iter().all(|m| {
-                ctx.pattern_matches(&m.expression, m.inverse, value)
-                    .is_ok_and(|matches| matches)
-            });
-            if lengths_ok && patterns_ok {
-                // This shortcut does not go through `canonize`: the checks common to all
-                // types (size, XML characters) are applied here.
-                n.verify_value_text(value).map_err(|e| match e {
-                    YangError::InvalidValue { reason, .. } => DataError::InvalidValue {
-                        path: c.clone(),
-                        value: short_text(value),
-                        reason,
-                        label_app: None,
-                    },
-                    other => DataError::Schema(other),
-                })?;
-                return Ok(DataValue::Chain(value.clone()));
-            }
-            continue;
-        }
-        if let Ok(canonical) = n.canonize(text)
-            && canonical.union_member == Some(index)
-        {
-            if is_leafref {
-                let integer_kind = matches!(
-                    canonical.kind,
-                    TypeKind::Int8
-                        | TypeKind::Int16
-                        | TypeKind::Int32
-                        | TypeKind::Uint8
-                        | TypeKind::Uint16
-                        | TypeKind::Uint32
-                );
-                let compatible = match v {
-                    JsonValue::Number(_) => integer_kind,
-                    JsonValue::Bool(_) => canonical.kind == TypeKind::Boolean,
-                    _ => !integer_kind && canonical.kind != TypeKind::Boolean,
-                };
-                if !compatible {
-                    continue;
-                }
-            }
-            return DataValue::from_lexical(n, text);
-        }
-    }
-    Err(DataError::InvalidValue {
-        path: c.clone(),
-        value: value_short(v),
-        reason: "no member of the union accepts this JSON form".to_owned(),
-        label_app: None,
+    crate::value::parse_union_by_json_category(n, category, text).map_err(|e| match e {
+        DataError::InvalidValue {
+            reason, label_app, ..
+        } => DataError::InvalidValue {
+            path: c.clone(),
+            value: value_short(v),
+            reason,
+            label_app,
+        },
+        other => other,
     })
 }
 fn include(v: &NodeView<'_>, o: &JsonEncodingOptions) -> bool {
@@ -3290,7 +3192,7 @@ fn render_object(m: &[(String, String)], out: &mut String, indent: Option<u8>, d
 mod tests {
     use super::{
         JsonDecodingContext, JsonDecodingOptions, JsonEncodingOptions, JsonObject, JsonParser,
-        JsonValue, OperationDirection, decode_json_detailed, decoder_operation_json,
+        JsonValue, OperationDirection, decode_json_detailed, decoder_json, decoder_operation_json,
         encode_json_target, encoder_json, encoder_operation_json, json_err, json_string,
         parse_json,
     };
@@ -3298,6 +3200,8 @@ mod tests {
     use crate::defaults::DefaultMode;
     use crate::errors::DataError;
     use crate::path::DataPath;
+    use crate::tree::DataTree;
+    use crate::value::DataValue;
     use nos_yang::context::{ContextBuilder, FormatSource};
     use std::borrow::Cow;
     use std::fmt::Write as _;
@@ -4222,5 +4126,151 @@ mod tests {
             ),
             Err(DataError::ExcessiveSize { limit: 2 })
         ));
+    }
+
+    #[test]
+    fn root_leaflist_metadata_union_categories_and_presence_edge_cases() {
+        let yang = r#"
+        module t-json-audit {
+          yang-version 1.1;
+          namespace "urn:test:json:audit";
+          prefix tja;
+          leaf-list racine-ll {
+            type uint8;
+            default 5;
+          }
+          container box {
+            container p {
+              presence "enable";
+              leaf x { type string; }
+            }
+            leaf u64 { type union { type uint8; type uint64; } }
+            leaf rev { type union { type string; type uint8; } }
+            leaf lr-union { type leafref { path "../rev"; } }
+            leaf-list ll-union { type union { type uint8; type string; } }
+            leaf def-leaf { type uint8; default 9; }
+          }
+        }
+        "#;
+        let Ok(b) = nos_yang::context::ContextBuilder::new()
+            .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+        else {
+            panic!("module parse");
+        };
+        let Ok(compiled) = b.compile() else {
+            panic!("schema compile");
+        };
+        let schema = Arc::new(compiled);
+
+        // CORE-09: root leaf-list with @module:ll default metadata
+        let opt_meta = JsonDecodingOptions {
+            metadata_default: true,
+            ..JsonDecodingOptions::default()
+        };
+        let root_ll_json = br#"{"@t-json-audit:racine-ll":[{"ietf-netconf-with-defaults:default":true}],"t-json-audit:racine-ll":[5]}"#;
+        let Ok(tree_ll) =
+            decoder_json(&schema, root_ll_json, &JsonDecodingContext::Data, &opt_meta)
+        else {
+            panic!("root leaf-list metadata should decode");
+        };
+        let Ok(ll_item_path) = DataPath::parse("/t-json-audit:racine-ll[.='5']") else {
+            panic!("ll path");
+        };
+        assert_eq!(
+            tree_ll.obtain(&ll_item_path).map(|v| v.is_default()),
+            Some(true)
+        );
+
+        // CORE-10(a, b, c): union categories, leafref to union, leaf-list of union
+        let union_json =
+            br#"{"t-json-audit:box":{"u64":"42","rev":42,"lr-union":"42","ll-union":["42"]}}"#;
+        let Ok(tree_u) = decoder_json(
+            &schema,
+            union_json,
+            &JsonDecodingContext::Data,
+            &JsonDecodingOptions::default(),
+        ) else {
+            panic!("union categories should decode");
+        };
+        let Ok(u64_p) = DataPath::parse("/t-json-audit:box/u64") else {
+            panic!("p");
+        };
+        let Ok(rev_p) = DataPath::parse("/t-json-audit:box/rev") else {
+            panic!("p");
+        };
+        let Ok(lru_p) = DataPath::parse("/t-json-audit:box/lr-union") else {
+            panic!("p");
+        };
+        let Ok(llu_p) = DataPath::parse("/t-json-audit:box/ll-union[.='42']") else {
+            panic!("p");
+        };
+        assert_eq!(
+            tree_u.obtain(&u64_p).and_then(|v| v.value()).cloned(),
+            Some(DataValue::Uint64(42))
+        );
+        assert_eq!(
+            tree_u.obtain(&rev_p).and_then(|v| v.value()).cloned(),
+            Some(DataValue::Uint8(42))
+        );
+        assert_eq!(
+            tree_u.obtain(&lru_p).and_then(|v| v.value()).cloned(),
+            Some(DataValue::Chain("42".to_owned()))
+        );
+        assert_eq!(
+            tree_u.obtain(&llu_p).and_then(|v| v.value()).cloned(),
+            Some(DataValue::Chain("42".to_owned()))
+        );
+
+        // CORE-32(a) & (b): presence container with only unknown foreign-module field under Unknowns::Ignore
+        let opt_ignore = JsonDecodingOptions {
+            unknown_fields: Unknowns::Ignore,
+            ..JsonDecodingOptions::default()
+        };
+        let pres_json = br#"{"t-json-audit:box":{"p":{"unknown-mod:ghost":1}}}"#;
+        let Ok((tree_p, ignored)) =
+            decode_json_detailed(&schema, pres_json, &JsonDecodingContext::Data, &opt_ignore)
+        else {
+            panic!("presence container with ignored foreign field must decode");
+        };
+        let Ok(p_path) = DataPath::parse("/t-json-audit:box/p") else {
+            panic!("p");
+        };
+        assert!(tree_p.obtain(&p_path).is_some());
+        assert_eq!(ignored.len(), 1);
+
+        // CORE-32(c): Child context with empty presence container
+        let Ok(box_path) = DataPath::parse("/t-json-audit:box") else {
+            panic!("box");
+        };
+        let Ok(tree_child) = decoder_json(
+            &schema,
+            br#"{"t-json-audit:p":{}}"#,
+            &JsonDecodingContext::Child(box_path),
+            &JsonDecodingOptions::default(),
+        ) else {
+            panic!("empty presence container in Child context must decode");
+        };
+        assert!(tree_child.obtain(&p_path).is_some());
+
+        // CORE-32(d): encode_json_target with DefaultMode::ReportAllBrands emits @module:name
+        let mut tree_def = DataTree::new(Arc::clone(&schema));
+        let Ok(x_path) = DataPath::parse("/t-json-audit:box/p/x") else {
+            panic!("x");
+        };
+        let Ok(def_path) = DataPath::parse("/t-json-audit:box/def-leaf") else {
+            panic!("def");
+        };
+        assert!(tree_def.define_text(&x_path, "ok").is_ok());
+        let Ok(target_json) = encode_json_target(
+            &tree_def,
+            &def_path,
+            &JsonEncodingOptions {
+                defaults_mode: DefaultMode::ReportAllBrands,
+                ..JsonEncodingOptions::default()
+            },
+        ) else {
+            panic!("encode_json_target must succeed");
+        };
+        assert!(target_json.contains("\"@t-json-audit:def-leaf\""));
     }
 }

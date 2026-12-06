@@ -94,7 +94,7 @@
 //!
 //! See the contract proposal `WP102-contrat-nos-data.md`, §"diff: order and edit produced".
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use nos_yang::context::{SchemaFingerprint, YangContext};
@@ -604,8 +604,8 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
         return changes.to_vec();
     }
 
-    // Group by parent
-    let mut by_parent: HashMap<DataPath, Vec<(usize, &'a Change)>> = HashMap::new();
+    // Group by parent deterministically
+    let mut by_parent: BTreeMap<DataPath, Vec<(usize, &'a Change)>> = BTreeMap::new();
     for (i, c) in changes.iter().enumerate() {
         let parent = c.path.parent().unwrap_or_else(DataPath::root);
         by_parent.entry(parent).or_default().push((i, *c));
@@ -620,11 +620,19 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
             continue;
         }
 
-        // Index by (node_name, &predicate) -> index in group
-        let mut index_by_node: HashMap<(&str, &Predicate), usize> = HashMap::with_capacity(n);
+        // Index by (module, node_name, &predicate) -> index in group
+        let mut index_by_node: HashMap<(Option<&str>, &str, &Predicate), usize> =
+            HashMap::with_capacity(n);
         for (idx, (_, c)) in group.iter().enumerate() {
             if let Some(latest) = c.path.last_step() {
-                index_by_node.insert((&latest.name, &latest.predicate), idx);
+                index_by_node.insert(
+                    (
+                        latest.module.as_deref(),
+                        latest.name.as_str(),
+                        &latest.predicate,
+                    ),
+                    idx,
+                );
             }
         }
 
@@ -647,7 +655,8 @@ fn sort_user_changes<'a>(changes: &[&'a Change]) -> Vec<&'a Change> {
 
             if let Some(pred_ref) = pos_ref
                 && let Some(latest) = ci.path.last_step()
-                && let Some(&j) = index_by_node.get(&(&latest.name as &str, pred_ref))
+                && let Some(&j) =
+                    index_by_node.get(&(latest.module.as_deref(), latest.name.as_str(), pred_ref))
                 && i != j
             {
                 adj[j].push(i);
@@ -885,7 +894,8 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
 
     // 3. Checking the reference positions in the final state (one read of the children per
     //    affected parent).
-    let mut creations_per_parent: HashMap<DataPath, HashSet<(String, Predicate)>> = HashMap::new();
+    type EntryKeyId = (Option<String>, String, Predicate);
+    let mut creations_per_parent: BTreeMap<DataPath, HashSet<EntryKeyId>> = BTreeMap::new();
     for c in &d.changes {
         if let ChangeKind::Created { .. } = c.kind {
             let parent_child = c.path.parent().unwrap_or_else(DataPath::root);
@@ -893,13 +903,16 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
                 creations_per_parent
                     .entry(parent_child)
                     .or_default()
-                    .insert((latest.name.clone(), latest.predicate.clone()));
+                    .insert((
+                        latest.module.clone(),
+                        latest.name.clone(),
+                        latest.predicate.clone(),
+                    ));
             }
         }
     }
 
-    let mut final_entries_by_parent: HashMap<DataPath, HashSet<(String, Predicate)>> =
-        HashMap::new();
+    let mut final_entries_by_parent: BTreeMap<DataPath, HashSet<EntryKeyId>> = BTreeMap::new();
     for c in &d.changes {
         let pos_ref = match &c.kind {
             ChangeKind::Created {
@@ -923,7 +936,7 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
         for e in children_of(tree, parent_child) {
             if !deleted_set.contains(&e.path()) {
                 let and = e.step();
-                set.insert((and.name, and.predicate));
+                set.insert((and.module, and.name, and.predicate));
             }
         }
         if let Some(created_items) = creations_per_parent.get(parent_child) {
@@ -946,13 +959,13 @@ pub fn apply(tree: &mut DataTree, d: &Difference) -> Result<(), DataError> {
 
         if let Some(pred) = pos_ref {
             let parent_child = c.path.parent().unwrap_or_else(DataPath::root);
-            let name = c
+            let (module, name) = c
                 .path
                 .last_step()
-                .map(|e| e.name.clone())
+                .map(|e| (e.module.clone(), e.name.clone()))
                 .unwrap_or_default();
             if let Some(set) = final_entries_by_parent.get(&parent_child)
-                && !set.contains(&(name, pred.clone()))
+                && !set.contains(&(module, name, pred.clone()))
             {
                 return Err(DataError::Conflict {
                     path: c.path.clone(),
@@ -1184,6 +1197,29 @@ fn order_schema(node: NodeSchema<'_>) -> u64 {
     }
 }
 
+fn choice_group_sort_key(node: NodeSchema<'_>, has_delete: bool) -> (u8, Vec<(u32, u8)>) {
+    if let Some(rank) = rank_of_key(node) {
+        return (0, vec![(u32::try_from(rank).unwrap_or(u32::MAX), 0)]);
+    }
+    let del_flag = u8::from(!has_delete);
+    let mut choices = Vec::new();
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            NodeKind::Choice => {
+                choices.push(p.id().rank());
+                cur = p.parent();
+            }
+            NodeKind::Case => cur = p.parent(),
+            _ => break,
+        }
+    }
+    choices.reverse();
+    let mut ranks: Vec<(u32, u8)> = choices.into_iter().map(|r| (r, del_flag)).collect();
+    ranks.push((node.id().rank(), del_flag));
+    (1, ranks)
+}
+
 fn compute_position_in_list(nodes: &[NodeView<'_>], idx: usize) -> Position {
     if idx + 1 >= nodes.len() {
         Position::Last
@@ -1399,7 +1435,7 @@ fn equal_for_diff(node: NodeSchema<'_>, a: &DataValue, b: &DataValue) -> bool {
     }
     if !node
         .leaf_type()
-        .is_some_and(|t| t.kind() == nos_yang::schema::TypeKind::Union)
+        .is_some_and(|t| t.resolved_type().kind() == nos_yang::schema::TypeKind::Union)
     {
         return false;
     }
@@ -2118,24 +2154,11 @@ impl EditBuilder {
             }
         }
 
-        // 3. Sort the schema groups among themselves
-        schema_groups.sort_by(|(sa, inst_a), (sb, inst_b)| {
-            // Choice: siblings of the same choice -> deletions first
-            if let (Some((ca, _)), Some((cb, _))) = (sa.parent_choice(), sb.parent_choice())
-                && ca == cb
-            {
-                let has_to_delete = inst_a.iter().any(|e| e.is_deleted);
-                let b_a_delete = inst_b.iter().any(|e| e.is_deleted);
-                if has_to_delete != b_a_delete {
-                    return if has_to_delete {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Greater
-                    };
-                }
-            }
-
-            order_schema(*sa).cmp(&order_schema(*sb))
+        // 3. Sort the schema groups among themselves using a strict total-order key:
+        //    keys first, then enclosing choices (outermost to innermost) with deletions
+        //    before creations/modifications at each choice level, then schema node rank.
+        schema_groups.sort_by_key(|(sa, inst_a)| {
+            choice_group_sort_key(*sa, inst_a.iter().any(|e| e.is_deleted))
         });
 
         // 4. Rebuild the flattened list
@@ -3201,5 +3224,133 @@ module t-premier {
             "growth too strong: {small:?} for 2,000, {big:?} for 8,000"
         );
         assert!(big.as_secs() < 10, "apply took {big:?}");
+    }
+
+    #[test]
+    fn homonymous_augmented_user_lists_and_nested_choices_preserve_i7_and_i8() {
+        const BASE: &str = r#"
+        module diff-base {
+          yang-version 1.1; namespace "urn:test:diff:base"; prefix db;
+          container box {
+            choice outer {
+              case c1 {
+                choice inner {
+                  case ic1 { leaf x { type string; } }
+                  case ic2 { leaf y { type string; } }
+                }
+              }
+              case c2 { leaf z { type string; } }
+            }
+          }
+        }
+        "#;
+        const AUG1: &str = r#"
+        module diff-aug1 {
+          yang-version 1.1; namespace "urn:test:diff:aug1"; prefix da1;
+          import diff-base { prefix db; }
+          augment "/db:box" {
+            list rule { key id; ordered-by user; leaf id { type string; } }
+          }
+        }
+        "#;
+        const AUG2: &str = r#"
+        module diff-aug2 {
+          yang-version 1.1; namespace "urn:test:diff:aug2"; prefix da2;
+          import diff-base { prefix db; }
+          augment "/db:box" {
+            list rule { key id; ordered-by user; leaf id { type string; } }
+          }
+        }
+        "#;
+        let Ok(b1) = ContextBuilder::new().add_module_text(BASE, FormatSource::Yang) else {
+            panic!("base");
+        };
+        let Ok(b2) = b1.add_module_text(AUG1, FormatSource::Yang) else {
+            panic!("aug1");
+        };
+        let Ok(b3) = b2.add_module_text(AUG2, FormatSource::Yang) else {
+            panic!("aug2");
+        };
+        let Ok(compiled) = b3.compile() else {
+            panic!("compile");
+        };
+        let ctx = Arc::new(compiled);
+
+        let mut a = DataTree::new(Arc::clone(&ctx));
+        assert!(a.define_text(&cur_path("/diff-base:box/z"), "old").is_ok());
+        assert!(
+            a.place(
+                &cur_path("/diff-base:box/diff-aug1:rule[id='k1']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+        assert!(
+            a.place(
+                &cur_path("/diff-base:box/diff-aug1:rule[id='k2']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+        assert!(
+            a.place(
+                &cur_path("/diff-base:box/diff-aug2:rule[id='k2']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+        assert!(
+            a.place(
+                &cur_path("/diff-base:box/diff-aug2:rule[id='k1']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+
+        let mut b = DataTree::new(Arc::clone(&ctx));
+        assert!(b.define_text(&cur_path("/diff-base:box/x"), "new").is_ok());
+        assert!(
+            b.place(
+                &cur_path("/diff-base:box/diff-aug1:rule[id='k2']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+        assert!(
+            b.place(
+                &cur_path("/diff-base:box/diff-aug1:rule[id='k1']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+        assert!(
+            b.place(
+                &cur_path("/diff-base:box/diff-aug2:rule[id='k1']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+        assert!(
+            b.place(
+                &cur_path("/diff-base:box/diff-aug2:rule[id='k2']"),
+                Position::Last
+            )
+            .is_ok()
+        );
+
+        let Ok(d) = diff(&a, &b) else {
+            panic!("diff");
+        };
+        let mut copy_i7 = a.clone();
+        assert!(apply(&mut copy_i7, &d).is_ok());
+        assert_eq!(copy_i7, b);
+
+        let ed = d.in_revision(Deletion::Delete);
+        let mut copy_i8 = a;
+        assert!(
+            crate::merge::apply_edition(&mut copy_i8, &ed, crate::merge::DefaultOperation::Merge)
+                .is_ok()
+        );
+        assert_eq!(copy_i8, b);
     }
 }

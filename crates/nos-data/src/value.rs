@@ -49,10 +49,10 @@
 
 use nos_yang::context::Identity;
 use nos_yang::errors::YangError;
-use nos_yang::schema::{CanonicalValue, NodeSchema, TypeKind};
+use nos_yang::schema::{CanonicalValue, LeafType, NodeSchema, TypeKind};
 
 use crate::errors::DataError;
-use crate::path::{DataPath, Step, resolve_steps};
+use crate::path::{DataPath, Predicate, Step, resolve_from_context};
 
 /// Value of a leaf or of a leaf-list entry, in canonical form.
 ///
@@ -117,7 +117,7 @@ pub(crate) fn equal_for_node(node: NodeSchema<'_>, a: &DataValue, b: &DataValue)
     }
     if node
         .leaf_type()
-        .is_some_and(|t| t.kind() == TypeKind::Union)
+        .is_some_and(|t| t.resolved_type().kind() == TypeKind::Union)
     {
         match (
             node.canonize(&a.canonical_form()),
@@ -246,16 +246,45 @@ impl DataValue {
     /// ```
     pub fn conforms_to(&self, node: NodeSchema<'_>) -> Result<(), DataError> {
         let text = self.canonical_form();
+        if let DataValue::InstanceIdentifier(path) = self
+            && path_mixes_quotes(path)
+        {
+            return Err(invalid(
+                node,
+                &text,
+                "instance-identifier predicate mixes apostrophe and quote",
+            ));
+        }
         let in_union = node
             .leaf_type()
-            .is_some_and(|leaf_type| leaf_type.kind() == TypeKind::Union);
-        if in_union && matches!(self, DataValue::Chain(_)) && union_accepts_string(node, &text) {
-            // The common checks (size, characters) still apply to this shortcut.
-            node.verify_value_text(&text)
-                .map_err(|e| convert_error(node, &text, e))?;
-            return Ok(());
-        }
-        if in_union && matches!(self, DataValue::Empty) && union_has_empty_member(node) {
+            .is_some_and(|leaf_type| leaf_type.resolved_type().kind() == TypeKind::Union);
+        if in_union {
+            let Some(category) = json_category_of_kind(self.kind()) else {
+                return Err(invalid(node, &text, "invalid value kind"));
+            };
+            let reread_entry = parse_union_by_json_category(node, category, &text)?;
+            let reread_text = reread_entry.canonical_form();
+            if reread_text != text {
+                return Err(invalid(
+                    node,
+                    &text,
+                    format!("the value is not in canonical form ('{reread_text}')"),
+                ));
+            }
+            if reread_entry != *self {
+                let reason = if self.kind() == TypeKind::InstanceIdentifier
+                    && reread_entry.kind() == TypeKind::InstanceIdentifier
+                {
+                    format!("instance-identifier not normalized (expected form: {reread_text})")
+                } else {
+                    format!(
+                        "the variant {:?} is not that of the effective type of the leaf ({:?})",
+                        self.kind(),
+                        reread_entry.kind()
+                    )
+                };
+                return Err(invalid(node, &text, reason));
+            }
             return Ok(());
         }
         let canonical_form = node
@@ -273,15 +302,21 @@ impl DataValue {
         }
         let reread_entry = DataValue::from_canonical(node, &canonical_form)?;
         if reread_entry != *self {
-            return Err(invalid(
-                node,
-                &text,
+            let reason = if self.kind() == TypeKind::InstanceIdentifier
+                && reread_entry.kind() == TypeKind::InstanceIdentifier
+            {
+                format!(
+                    "instance-identifier not normalized (expected form: {})",
+                    reread_entry.canonical_form()
+                )
+            } else {
                 format!(
                     "the variant {:?} is not that of the effective type of the leaf ({:?})",
                     self.kind(),
                     reread_entry.kind()
-                ),
-            ));
+                )
+            };
+            return Err(invalid(node, &text, reason));
         }
         Ok(())
     }
@@ -333,70 +368,81 @@ impl DataValue {
     }
 }
 
-/// Determines whether a `string` branch of the union accepts the JSON value as a string.
-/// XML lexical parsing still uses `from_lexical`, which follows the YANG order of the branches.
-fn union_accepts_string(node: NodeSchema<'_>, text: &str) -> bool {
-    fn branch_accepted(
-        kind: TypeKind,
-        leaf_type: &nos_yang::schema::LeafType<'_>,
-        node: NodeSchema<'_>,
-        text: &str,
-    ) -> bool {
-        match kind {
-            TypeKind::Chain => {
-                let Ok(length) = i128::try_from(text.chars().count()) else {
-                    return false;
-                };
-                let accepted_length = leaf_type.lengths().is_empty()
-                    || leaf_type.lengths().iter().any(|p| match (p.min, p.max) {
-                        (
-                            nos_yang::schema::Bound::Integer(min),
-                            nos_yang::schema::Bound::Integer(max),
-                        ) => min <= length && length <= max,
-                        _ => false,
-                    });
-                if !accepted_length {
-                    return false;
-                }
-                // The patterns of this branch are evaluated on their own: another member
-                // (a number, for "42") may win the canonicalization of the text without
-                // making the string branch reject it.
-                leaf_type.patterns().iter().all(|m| {
-                    node.context()
-                        .pattern_matches(&m.expression, m.inverse, text)
-                        .is_ok_and(|matches| matches)
-                })
-            }
-            TypeKind::Union => leaf_type
-                .union_members()
-                .iter()
-                .any(|member| branch_accepted(member.kind(), member, node, text)),
-            _ => false,
-        }
-    }
-
-    let Some(leaf_type) = node.leaf_type() else {
-        return false;
-    };
-    if leaf_type.kind() != TypeKind::Union {
-        return false;
-    }
-    leaf_type
-        .union_members()
-        .iter()
-        .any(|member| branch_accepted(member.kind(), member, node, text))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonScalarCategory {
+    Bool,
+    Empty,
+    NumberInt,
+    String,
 }
 
-/// True if the union type of `node` has (possibly nested) an `empty` member.
-fn union_has_empty_member(node: NodeSchema<'_>) -> bool {
-    fn has_empty(t: &nos_yang::schema::LeafType<'_>) -> bool {
-        match t.kind() {
-            TypeKind::Empty => true,
-            TypeKind::Union => t.union_members().iter().any(has_empty),
-            _ => false,
+pub(crate) fn json_category_of_kind(kind: TypeKind) -> Option<JsonScalarCategory> {
+    match kind {
+        TypeKind::Boolean => Some(JsonScalarCategory::Bool),
+        TypeKind::Empty => Some(JsonScalarCategory::Empty),
+        TypeKind::Int8
+        | TypeKind::Int16
+        | TypeKind::Int32
+        | TypeKind::Uint8
+        | TypeKind::Uint16
+        | TypeKind::Uint32 => Some(JsonScalarCategory::NumberInt),
+        TypeKind::Int64
+        | TypeKind::Uint64
+        | TypeKind::Decimal64 { .. }
+        | TypeKind::Chain
+        | TypeKind::Enumeration
+        | TypeKind::Bits
+        | TypeKind::Binary
+        | TypeKind::Identityref
+        | TypeKind::InstanceIdentifier => Some(JsonScalarCategory::String),
+        TypeKind::Leafref | TypeKind::Union => None,
+    }
+}
+
+fn collect_union_members<'c>(leaf_type: LeafType<'c>, out: &mut Vec<LeafType<'c>>) {
+    let resolved = leaf_type.resolved_type();
+    if resolved.kind() == TypeKind::Union {
+        for member in resolved.union_members() {
+            collect_union_members(member, out);
+        }
+    } else {
+        out.push(resolved);
+    }
+}
+
+/// Evaluates RFC 7951 §6.10 union member selection within a single JSON scalar category
+/// (flattening nested unions and resolving `leafref` targets in declaration order).
+pub(crate) fn parse_union_by_json_category(
+    node: NodeSchema<'_>,
+    category: JsonScalarCategory,
+    text: &str,
+) -> Result<DataValue, DataError> {
+    node.verify_value_text(text)
+        .map_err(|e| convert_error(node, text, e))?;
+    let Some(leaf_type) = node.leaf_type().map(|t| t.resolved_type()) else {
+        return Err(invalid(
+            node,
+            text,
+            "the node is neither a leaf nor a leaf-list",
+        ));
+    };
+    let mut members = Vec::new();
+    collect_union_members(leaf_type, &mut members);
+    for member in members {
+        if json_category_of_kind(member.kind()) != Some(category) {
+            continue;
+        }
+        if let Ok(canonical) = member.canonize_for_node(node, text)
+            && let Ok(val) = DataValue::from_canonical(node, &canonical)
+        {
+            return Ok(val);
         }
     }
-    node.leaf_type().is_some_and(|t| has_empty(&t))
+    Err(invalid(
+        node,
+        text,
+        "no member of the union accepts this JSON form",
+    ))
 }
 
 /// Schema path of a node, in the form of `DataPath` without predicate (the `path` of the
@@ -540,46 +586,32 @@ fn decoder_base64(text: &str) -> Option<Vec<u8>> {
     Some(output)
 }
 
-/// Top-level node that contains `node` (the node itself if it is top-level).
-fn vertex(node: NodeSchema<'_>) -> NodeSchema<'_> {
-    let mut current = node;
-    while let Some(parent) = current.parent_data() {
-        current = parent;
-    }
-    current
+fn path_mixes_quotes(path: &DataPath) -> bool {
+    let literal_mixes = |s: &str| s.contains('\'') && s.contains('"');
+    path.steps().iter().any(|step| match &step.predicate {
+        Predicate::NoneValue => false,
+        Predicate::DataValue(v) => literal_mixes(v),
+        Predicate::Keys(keys) => keys.iter().any(|(_, v)| literal_mixes(v)),
+    })
 }
 
-/// Reads a `instance-identifier` canonicalized by M1: parsing then normalization (see
-/// `normalize_instance`).
-///
-/// A key value that mixes apostrophe and quote never reaches this point: the XPath 1.0 literal has
-/// no escaping, M1 refuses it (`InvalidValue`), and `conforms_to` therefore refuses it too.
+/// Reads an `instance-identifier` canonicalized by M1: parsing then full schema normalization.
 fn read_instance(node: NodeSchema<'_>, text: &str) -> Result<DataValue, DataError> {
     let denial = |reason: String| invalid(node, text, reason);
     let path = DataPath::parse(text).map_err(|e| denial(e.to_string()))?;
+    if path_mixes_quotes(&path) {
+        return Err(denial(
+            "instance-identifier predicate mixes apostrophe and quote".to_owned(),
+        ));
+    }
     let normalized = normalize_instance(node, path).map_err(|e| denial(e.to_string()))?;
     Ok(DataValue::InstanceIdentifier(normalized))
 }
 
-/// Normalizes the path of a `instance-identifier` (modules at each step, keys in the order of `key`,
-/// canonical values) **when it starts from the same top-level node as the leaf**.
-///
-/// Limit: `NodeSchema` does not give access to the `YangContext`, so the other top-level
-/// nodes are out of reach. A path that designates another one is kept as M1 verified it
-/// (existing nodes), with the module of each step filled in: neither the key order nor the
-/// canonical form of the values is checked (see the question in the WP112 report).
+/// Normalizes the path of an `instance-identifier` (modules at each step, keys in the order of `key`,
+/// canonical values) across all top-level nodes of the `YangContext`.
 fn normalize_instance(node: NodeSchema<'_>, path: DataPath) -> Result<DataPath, DataError> {
-    let high = vertex(node);
-    let concerns = path
-        .steps()
-        .first()
-        .is_some_and(|e| e.module.as_deref() == Some(high.module()) && e.name == high.name());
-    if !concerns {
-        return Ok(path);
-    }
-    let root =
-        |module: &str, name: &str| (module == high.module() && name == high.name()).then_some(high);
-    let step = resolve_steps(path.steps(), &root)?;
+    let step = resolve_from_context(path.steps(), node.context())?;
     Ok(DataPath::from_steps(
         step.into_iter().map(|p| p.step).collect(),
     ))
@@ -1020,5 +1052,62 @@ mod tests {
 
         assert_ne!(chain, count);
         assert!(DataValue::Uint8(9) < DataValue::Uint8(10));
+    }
+
+    #[test]
+    fn cross_root_instance_identifier_is_normalized_and_leafref_union_conforms() {
+        let from_other = node("/t-unite:autre/cible");
+        let Ok(v) =
+            DataValue::from_lexical(from_other, "/t-unite:racine/voisin[vrf='r'][adresse='+7']")
+        else {
+            panic!("cross-root instance-identifier must succeed");
+        };
+        assert_eq!(
+            v.canonical_form(),
+            "/t-unite:racine/voisin[adresse='7'][vrf='r']"
+        );
+        assert_eq!(v.conforms_to(from_other), Ok(()));
+
+        let yang = r#"
+        module t-val-union {
+          yang-version 1.1;
+          namespace "urn:test:val:union";
+          prefix tvu;
+          container c {
+            leaf u64 { type union { type uint8; type uint64; } }
+            leaf rev { type union { type string; type uint8; } }
+            leaf lr { type leafref { path "../rev"; } }
+          }
+        }
+        "#;
+        let Ok(builder) = nos_yang::context::ContextBuilder::new()
+            .add_module_text(yang, nos_yang::context::FormatSource::Yang)
+        else {
+            panic!("module parse failed");
+        };
+        let Ok(ctx) = builder.compile() else {
+            panic!("schema compile failed");
+        };
+        let Ok(u64_node) = ctx.node("/t-val-union:c/u64") else {
+            panic!("u64 node");
+        };
+        let Ok(rev_node) = ctx.node("/t-val-union:c/rev") else {
+            panic!("rev node");
+        };
+        let Ok(lr_node) = ctx.node("/t-val-union:c/lr") else {
+            panic!("lr node");
+        };
+        assert_eq!(DataValue::Uint64(42).conforms_to(u64_node), Ok(()));
+        assert_eq!(DataValue::Uint8(42).conforms_to(u64_node), Ok(()));
+        assert_eq!(DataValue::Uint8(42).conforms_to(rev_node), Ok(()));
+        assert_eq!(
+            DataValue::Chain("42".to_owned()).conforms_to(rev_node),
+            Ok(())
+        );
+        assert_eq!(DataValue::Uint8(42).conforms_to(lr_node), Ok(()));
+        assert_eq!(
+            DataValue::Chain("42".to_owned()).conforms_to(lr_node),
+            Ok(())
+        );
     }
 }
