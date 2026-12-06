@@ -463,3 +463,19 @@ def test_runs_on_computed_by_an_unguarded_expression(tmp_path):
     d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace("  tests:\n    runs-on: ubuntu-24.04", "  tests:\n    runs-on: ${{ github.event.pull_request.head.ref }}", 1)})
     code, output = check_workflows(d)
     assert code == 1 and "runs-on computed" in output
+
+
+def test_deployer_image_triggers_on_branch_updates_and_tags(tmp_path):
+    d = copy_workflows(tmp_path, **{"deployer-image.yml": lambda t: t.replace("    branches: [master, main]\n", "", 1)})
+    code, output = check_workflows(d)
+    assert code == 1 and "deployer-image.yml" in output and "branches" in output
+
+
+def test_deployer_image_permissions_restricted_to_packages(tmp_path):
+    d = copy_workflows(
+        tmp_path,
+        **{"deployer-image.yml": lambda t: t.replace("  contents: read\n  packages: write", "  contents: write\n  packages: write", 1)},
+    )
+    code, output = check_workflows(d)
+    assert code == 1 and "deployer-image.yml" in output and "permissions" in output
+

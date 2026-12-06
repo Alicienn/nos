@@ -8,8 +8,9 @@ apply the per-crate thresholds and check the workflows themselves.
 | `.github/workflows/ci.yml` | on every PR and every merge into `main` |
 | `.github/workflows/nuit.yml` | every night (02:17 UTC) and by hand |
 | `.github/workflows/release.yml` | on every `v*` tag |
+| `.github/workflows/deployer-image.yml` | on every push to `master`/`main`, every `v*` tag, and by hand (builds & pushes `nos-server` and `nos-demo` to GHCR) |
 | `seuils.py` | `seuils.py couverture <llvm-cov.json>` / `seuils.py mutation <outcomes.json>` / `seuils.py seuil <couverture\|mutation> <crate>` |
-| `verifier_workflows.py` | `verifier_workflows.py .github/workflows`: static check of the three workflows |
+| `verifier_workflows.py` | `verifier_workflows.py .github/workflows`: static check of the four workflows |
 | `filtre_nextest.py` | prints the nextest filter that excludes the pending tests (CATALOGUE §1.11) |
 
 ## Jobs of `ci.yml`

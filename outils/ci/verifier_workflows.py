@@ -35,7 +35,7 @@ import re
 import sys
 from typing import Dict, List, Optional, Tuple
 
-FILES = ("ci.yml", "nuit.yml", "release.yml")
+FILES = ("ci.yml", "nuit.yml", "release.yml", "deployer-image.yml")
 NIGHTLY_DATE = r"nightly-\d{4}-\d{2}-\d{2}"
 
 EXPECTED_JOBS: Dict[str, Tuple[str, ...]] = {
@@ -53,6 +53,7 @@ EXPECTED_JOBS: Dict[str, Tuple[str, ...]] = {
     ),
     "nuit.yml": ("mutation-complete", "fuzz-long", "mesures-gros"),
     "release.yml": ("construire", "publier"),
+    "deployer-image.yml": ("image",),
 }
 
 
@@ -179,6 +180,11 @@ COMMANDS: Dict[str, List[Command]] = {
         ("publier", "command", "SHA256SUMS", _literal("SHA256SUMS"), "run"),
         ("publier", "signature", "signature of the binaries, the SBOM and the checksums (cosign sign-blob)", r"cosign sign-blob", "run"),
     ],
+    "deployer-image.yml": [
+        ("image", "command", "docker/build-push-action", _literal("docker/build-push-action@"), "text"),
+        ("image", "command", "deploiement/docker/Dockerfile", _literal("deploiement/docker/Dockerfile"), "text"),
+        ("image", "command", "demo/conteneur/Dockerfile", _literal("demo/conteneur/Dockerfile"), "text"),
+    ],
 }
 
 # Expected triggers: (label, regex on the multi-line text).
@@ -190,6 +196,13 @@ TRIGGERS: Dict[str, List[Tuple[str, str]]] = {
         ("workflow_dispatch", r"(?m)^\s*workflow_dispatch:"),
     ],
     "release.yml": [("push", r"(?m)^\s*push:"), ("tags", r"(?m)^\s*tags:"), ("tag v*", r"""['"]v\*['"]""")],
+    "deployer-image.yml": [
+        ("push", r"(?m)^\s*push:"),
+        ("branches", r"(?m)^\s*branches:\s*\[[^\]]*\b(master|main)\b"),
+        ("tags", r"(?m)^\s*tags:"),
+        ("tag v*", r"""['"]v\*['"]"""),
+        ("workflow_dispatch", r"(?m)^\s*workflow_dispatch:"),
+    ],
 }
 
 RE_USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
@@ -462,6 +475,9 @@ def check_file(name: str, text: str, r: Report) -> None:
     elif name in ("ci.yml", "nuit.yml"):
         if perms != {"contents": "read"}:
             r.add(name, "permissions", f"only `contents: read` is allowed, found: {perms}")
+    elif name == "deployer-image.yml":
+        if perms != {"contents": "read", "packages": "write"}:
+            r.add(name, "permissions", f"expected `contents: read` and `packages: write`, found: {perms}")
     else:
         allowed_perms = {"contents": {"read", "write"}, "id-token": {"write"}}
         for k, v in perms.items():
@@ -495,7 +511,7 @@ def check_file(name: str, text: str, r: Report) -> None:
                     r.add(name, "self-hosted", f"runs-on computed by an unguarded expression in job {jid}: {runs_on.strip()}")
         if "self-hosted" not in runs_on:
             continue
-        if name == "release.yml":
+        if name in ("release.yml", "deployer-image.yml"):
             r.add(name, "self-hosted", f"job {jid} must not run on self-hosted")
         elif has_pr:
             cond = ch.get("if", ("", []))[0]
@@ -566,7 +582,7 @@ def main(argv: List[str]) -> int:
     if r.lines:
         print(f"FAILURE: {len(r.lines)} violation(s)")
         return 1
-    print("OK: ci.yml, nuit.yml and release.yml are compliant.")
+    print("OK: ci.yml, nuit.yml, release.yml and deployer-image.yml are compliant.")
     return 0
 
 
