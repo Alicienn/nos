@@ -728,6 +728,21 @@ fn brace_depth(text: &str) -> i64 {
     depth
 }
 
+struct PendingSecretPrompt {
+    group: String,
+    umap_user: Option<String>,
+    kind: devices::AuthgroupSecretKind,
+    pem_buffer: Vec<u8>,
+}
+
+impl Drop for PendingSecretPrompt {
+    fn drop(&mut self) {
+        self.pem_buffer.fill(0);
+        std::hint::black_box(self.pem_buffer.as_slice());
+        self.pem_buffer.clear();
+    }
+}
+
 /// The session of a CLI user.
 ///
 /// ```no_run
@@ -765,6 +780,7 @@ pub struct SessionCli {
     paste_buffer: Option<String>,
     block_input: Option<String>,
     terminal_load: Option<(bool, String)>,
+    secret_prompt: Option<PendingSecretPrompt>,
     rendered_cursor_row: usize,
     rendered_cursor_col: usize,
     rendered_end_row: usize,
@@ -1205,6 +1221,7 @@ impl SessionCli {
             paste_buffer: None,
             block_input: None,
             terminal_load: None,
+            secret_prompt: None,
             rendered_cursor_row: 0,
             rendered_cursor_col: 0,
             rendered_end_row: 0,
@@ -1421,6 +1438,27 @@ impl SessionCli {
                                             self.cursor = 0;
                                         }
                                         self.reset_rendered_state();
+                                        if self.secret_prompt.is_some() {
+                                            for raw_line in payload.lines() {
+                                                let resp = self
+                                                    .consume_secret_prompt_line(raw_line.to_owned())
+                                                    .await;
+                                                out.extend_from_slice(resp.as_bytes());
+                                                if self.secret_prompt.is_none() {
+                                                    break;
+                                                }
+                                            }
+                                            let mut wipe = payload.into_bytes();
+                                            wipe.fill(0);
+                                            std::hint::black_box(wipe.as_slice());
+                                            if !self.is_closed {
+                                                out.extend_from_slice(
+                                                    self.active_prompt().as_bytes(),
+                                                );
+                                                self.set_rendered_prompt();
+                                            }
+                                            continue;
+                                        }
                                         let block_style = payload.contains('{')
                                             || payload.contains('}')
                                             || payload.lines().any(|line| {
@@ -1608,6 +1646,16 @@ impl SessionCli {
                     let line = std::mem::take(&mut self.line);
                     self.cursor = 0;
                     self.index_history = None;
+                    if self.secret_prompt.is_some() {
+                        let response = self.consume_secret_prompt_line(line).await;
+                        out.extend_from_slice(response.as_bytes());
+                        if !self.is_closed && !self.paste_in_progress {
+                            out.extend_from_slice(self.active_prompt().as_bytes());
+                            self.set_rendered_prompt();
+                        }
+                        i += 1;
+                        continue;
+                    }
                     if self.terminal_load.as_ref().is_some_and(|(_, content)| {
                         content.len().saturating_add(line.len()).saturating_add(1) > PASTE_BYTES_MAX
                     }) {
@@ -1725,7 +1773,12 @@ impl SessionCli {
                         self.is_closed |= close;
                     }
                     if !self.is_closed && self.terminal_load.is_none() {
-                        if self.block_input.is_some() {
+                        if self.secret_prompt.is_some() {
+                            if !self.paste_in_progress {
+                                out.extend_from_slice(self.active_prompt().as_bytes());
+                                self.set_rendered_prompt();
+                            }
+                        } else if self.block_input.is_some() {
                             if !self.paste_in_progress {
                                 out.extend_from_slice(b"> ");
                                 self.set_rendered_prompt();
@@ -1748,6 +1801,7 @@ impl SessionCli {
                     self.paste_buffer = None;
                     self.block_input = None;
                     self.terminal_load = None;
+                    self.secret_prompt = None;
                     line_to_redraw = false;
                     out.extend_from_slice(b"\r\n");
                 }
@@ -1836,6 +1890,10 @@ impl SessionCli {
                     }
                 }
                 b'\t' => {
+                    if self.secret_prompt.is_some() {
+                        i += 1;
+                        continue;
+                    }
                     let line = &self.line[..self.cursor];
                     let props = self.complete_line(line).await;
                     let word_start = self.line[..self.cursor]
@@ -1872,6 +1930,13 @@ impl SessionCli {
                     line_to_redraw = true;
                 }
                 b'?' => {
+                    if self.secret_prompt.is_some() {
+                        if self.line.len() < max {
+                            self.insert("?");
+                        }
+                        i += 1;
+                        continue;
+                    }
                     let line = &self.line[..self.cursor];
                     let proposals = self.complete_line(line).await;
                     if !proposals.is_empty() {
@@ -1924,7 +1989,17 @@ impl SessionCli {
     }
 
     fn active_prompt(&self) -> String {
-        if self.terminal_load.is_some() {
+        if let Some(secret) = &self.secret_prompt {
+            match secret.kind {
+                devices::AuthgroupSecretKind::RemotePassword => {
+                    "Enter remote password: ".to_owned()
+                }
+                devices::AuthgroupSecretKind::SshPrivateKey if secret.pem_buffer.is_empty() => {
+                    "Paste SSH private key (finish with empty line): ".to_owned()
+                }
+                devices::AuthgroupSecretKind::SshPrivateKey => "... ".to_owned(),
+            }
+        } else if self.terminal_load.is_some() {
             self.load_prompt()
         } else if self.block_input.is_some() {
             "> ".to_owned()
@@ -1934,7 +2009,9 @@ impl SessionCli {
     }
 
     fn is_secret_line(&self) -> bool {
-        self.line_contains_secret(&self.line) || devices::line_sensitive(&self.line)
+        self.secret_prompt.is_some()
+            || self.line_contains_secret(&self.line)
+            || devices::line_sensitive(&self.line)
     }
 
     fn reset_rendered_state(&mut self) {
@@ -3150,6 +3227,9 @@ impl SessionCli {
         if devices::is_list_line(line) {
             return (self.show_devices_list().await, false);
         }
+        if let Some(filter) = devices::parse_show_authgroups(line) {
+            return (self.show_authgroups(filter).await, false);
+        }
         if let Some(id) = devices::parse_show_device(line) {
             let id = match nos_store::engine::DeviceId::new(id) {
                 Ok(id) => id,
@@ -3178,7 +3258,11 @@ impl SessionCli {
             && let Some(analysis) = devices::parse(effective_line)
             && !matches!(
                 analysis,
-                Ok(DeviceLine::Field { .. } | DeviceLine::Removal(_))
+                Ok(DeviceLine::Field { .. }
+                    | DeviceLine::Removal(_)
+                    | DeviceLine::AuthgroupRemoteName { .. }
+                    | DeviceLine::AuthgroupSecretPrompt { .. }
+                    | DeviceLine::AuthgroupDelete { .. })
             )
         {
             return (self.line_device(analysis).await, false);
@@ -4100,9 +4184,52 @@ impl SessionCli {
                 Ok(text) | Err(text) => text,
             },
             Ok(DeviceLine::GenerateProfile { id, name }) => self.generate_profile(id, name).await,
+            Ok(DeviceLine::FetchHostKeysReplace(id)) => {
+                self.fetch_host_keys_action(Some(id), true).await
+            }
+            Ok(DeviceLine::FetchAllHostKeys { replace }) => {
+                self.fetch_host_keys_action(None, replace).await
+            }
             Ok(_) if self.context.mode != ModeCli::Configuration => {
                 "Error: command reserved for configuration mode\r\n".to_owned()
             }
+            Ok(DeviceLine::AuthgroupRemoteName {
+                group,
+                umap_user,
+                remote_name,
+            }) => {
+                self.stage_authgroup_leaf(&group, umap_user.as_deref(), "remote-name", &remote_name)
+                    .await
+            }
+            Ok(DeviceLine::AuthgroupSecretPrompt {
+                group,
+                umap_user,
+                kind,
+            }) => {
+                let auth_path = nos_data::path::DataPath::parse("/tailf-ncs:devices/authgroups")
+                    .unwrap_or_else(|_| nos_data::path::DataPath::root());
+                let target = crate::tls::NorthboundTarget::Server(auth_path);
+                if self
+                    .listeners_context
+                    .core
+                    .authorize(
+                        &self.info.identity,
+                        crate::tls::AccessAction::Write,
+                        &target,
+                    )
+                    .is_err()
+                {
+                    return "Error: access denied\r\n".to_owned();
+                }
+                self.secret_prompt = Some(PendingSecretPrompt {
+                    group,
+                    umap_user,
+                    kind,
+                    pem_buffer: Vec::new(),
+                });
+                String::new()
+            }
+            Ok(DeviceLine::AuthgroupDelete { group }) => self.stage_authgroup_delete(&group).await,
             Ok(DeviceLine::Field { id, field }) => {
                 self.waiting().field(id, field);
                 String::new()
@@ -4127,6 +4254,321 @@ impl SessionCli {
         match core.list_inventory(&self.info.identity).await {
             Ok(rows) => devices::render_list(&rows),
             Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
+        }
+    }
+
+    async fn show_authgroups(&self, filter: Result<Option<String>, String>) -> String {
+        let group_filter = match filter {
+            Ok(f) => f,
+            Err(msg) => return format!("Error: {msg}\r\n"),
+        };
+        let Ok(devices_path) = nos_data::path::DataPath::parse("/tailf-ncs:devices") else {
+            return "No authgroup configured.\r\n".to_owned();
+        };
+        let target = crate::tls::NorthboundTarget::Server(devices_path);
+        let core = &self.listeners_context.core;
+        if core
+            .authorize(&self.info.identity, crate::tls::AccessAction::Read, &target)
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        match core
+            .read_config(
+                &self.info.identity,
+                Datastore::Running,
+                &target,
+                ReadVersion::Current,
+            )
+            .await
+        {
+            Ok(Some(tree)) => devices::render_authgroups_tree(&tree, group_filter.as_deref()),
+            Ok(None) => "No authgroup configured.\r\n".to_owned(),
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
+        }
+    }
+
+    async fn consume_secret_prompt_line(&mut self, line: String) -> String {
+        let mut raw_bytes = line.into_bytes();
+        let Some(mut pending) = self.secret_prompt.take() else {
+            raw_bytes.fill(0);
+            std::hint::black_box(raw_bytes.as_slice());
+            return String::new();
+        };
+        let result = match pending.kind {
+            devices::AuthgroupSecretKind::RemotePassword => {
+                let text = std::str::from_utf8(&raw_bytes).unwrap_or("").trim();
+                if text.is_empty() {
+                    "Error: empty secret ignored\r\n".to_owned()
+                } else {
+                    self.stage_authgroup_leaf(
+                        &pending.group,
+                        pending.umap_user.as_deref(),
+                        "remote-password",
+                        text,
+                    )
+                    .await
+                }
+            }
+            devices::AuthgroupSecretKind::SshPrivateKey => {
+                let text = std::str::from_utf8(&raw_bytes)
+                    .unwrap_or("")
+                    .trim_end_matches('\r');
+                let trimmed = text.trim();
+                if trimmed.is_empty() && pending.pem_buffer.is_empty() {
+                    "Error: empty SSH key input aborted\r\n".to_owned()
+                } else if trimmed.is_empty() {
+                    let pem_str = std::str::from_utf8(&pending.pem_buffer).unwrap_or("");
+                    self.stage_authgroup_leaf(
+                        &pending.group,
+                        pending.umap_user.as_deref(),
+                        "private-key",
+                        pem_str,
+                    )
+                    .await
+                } else {
+                    if pending
+                        .pem_buffer
+                        .len()
+                        .saturating_add(text.len())
+                        .saturating_add(1)
+                        > 65_536
+                    {
+                        "Error: SSH key input exceeds 64 KiB limit\r\n".to_owned()
+                    } else {
+                        pending.pem_buffer.extend_from_slice(text.as_bytes());
+                        pending.pem_buffer.push(b'\n');
+                        if trimmed.starts_with("-----END ") && trimmed.ends_with("-----") {
+                            let pem_str = std::str::from_utf8(&pending.pem_buffer).unwrap_or("");
+                            self.stage_authgroup_leaf(
+                                &pending.group,
+                                pending.umap_user.as_deref(),
+                                "private-key",
+                                pem_str,
+                            )
+                            .await
+                        } else {
+                            self.secret_prompt = Some(pending);
+                            String::new()
+                        }
+                    }
+                }
+            }
+        };
+        raw_bytes.fill(0);
+        std::hint::black_box(raw_bytes.as_slice());
+        result
+    }
+
+    async fn stage_authgroup_leaf(
+        &self,
+        group: &str,
+        umap_user: Option<&str>,
+        leaf: &str,
+        value: &str,
+    ) -> String {
+        let schema = self.listeners_context.core.schema_server();
+        let path_str = match umap_user {
+            Some(local_user) => format!(
+                "/tailf-ncs:devices/authgroups/group[name='{group}']/user[name='{local_user}']/{leaf}"
+            ),
+            None => {
+                format!("/tailf-ncs:devices/authgroups/group[name='{group}']/default-map/{leaf}")
+            }
+        };
+        let Ok(path) = nos_data::path::DataPath::parse(&path_str) else {
+            return "Error: invalid authgroup path\r\n".to_owned();
+        };
+        let target = crate::tls::NorthboundTarget::Server(path.clone());
+        if self
+            .listeners_context
+            .core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Write,
+                &target,
+            )
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        let mut edition = Edition::new_value(schema);
+        if let Err(e) = edition.add(
+            &path,
+            Some(OperationKind::Replacement),
+            Some(nos_data::value::DataValue::Chain(value.to_owned())),
+            None,
+        ) {
+            return format!("Error: {e}\r\n");
+        }
+        let modification = NorthboundModification {
+            device: None,
+            target: ModificationTarget::Edition(edition),
+        };
+        match self
+            .listeners_context
+            .core
+            .modify_candidate(&self.info.identity, vec![modification])
+            .await
+        {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                String::new()
+            }
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
+        }
+    }
+
+    async fn stage_authgroup_delete(&self, group: &str) -> String {
+        let schema = self.listeners_context.core.schema_server();
+        let path_str = format!("/tailf-ncs:devices/authgroups/group[name='{group}']");
+        let Ok(path) = nos_data::path::DataPath::parse(&path_str) else {
+            return "Error: invalid authgroup path\r\n".to_owned();
+        };
+        let target = crate::tls::NorthboundTarget::Server(path.clone());
+        if self
+            .listeners_context
+            .core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Write,
+                &target,
+            )
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        let mut edition = Edition::new_value(schema);
+        if let Err(e) = edition.add(&path, Some(OperationKind::Erasure), None, None) {
+            return format!("Error: {e}\r\n");
+        }
+        let modification = NorthboundModification {
+            device: None,
+            target: ModificationTarget::Edition(edition),
+        };
+        match self
+            .listeners_context
+            .core
+            .modify_candidate(&self.info.identity, vec![modification])
+            .await
+        {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                String::new()
+            }
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
+        }
+    }
+
+    async fn fetch_host_keys_action(
+        &self,
+        single_device: Option<DeviceId>,
+        replace: bool,
+    ) -> String {
+        use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+        let core = &self.listeners_context.core;
+        let auth_target = match &single_device {
+            Some(id) => crate::tls::NorthboundTarget::Device {
+                id: id.clone(),
+                path: nos_data::path::DataPath::root(),
+            },
+            None => crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+        };
+        if core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Write,
+                &auth_target,
+            )
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        let schema = core.schema_server();
+        let Ok(rpc_node) = schema.node("/nos-onboarding:fetch-host-keys") else {
+            return "Error: nos-onboarding schema is not loaded on this server\r\n".to_owned();
+        };
+        let Some(input_node) = rpc_node
+            .children()
+            .into_iter()
+            .find(|c| c.kind() == NodeKind::Entry)
+        else {
+            return "Error: malformed fetch-host-keys schema\r\n".to_owned();
+        };
+        let mut nodes = Vec::new();
+        if let Some(id) = &single_device
+            && let Some(dev_leaf) = input_node
+                .children()
+                .into_iter()
+                .find(|c| c.name() == "device")
+        {
+            nodes.push(NodeOperation::ListLeaf {
+                node: dev_leaf.id(),
+                value: nos_data::value::DataValue::Chain(id.as_str().to_owned()),
+            });
+        }
+        if let Some(rep_leaf) = input_node
+            .children()
+            .into_iter()
+            .find(|c| c.name() == "replace")
+        {
+            nodes.push(NodeOperation::Leaf {
+                node: rep_leaf.id(),
+                value: nos_data::value::DataValue::Boolean(replace),
+            });
+        }
+        let Ok(op_path) = nos_data::path::DataPath::parse("/nos-onboarding:fetch-host-keys") else {
+            return "Error: invalid operation path\r\n".to_owned();
+        };
+        let op = OperationTree {
+            schema: Arc::clone(&schema),
+            operation: op_path,
+            direction: OperationDirection::Entry,
+            nodes,
+        };
+        match core.execute_operation(&self.info.identity, None, op).await {
+            Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
+            Ok(None) => "Host-key fetch completed.\r\n".to_owned(),
+            Ok(Some(out_tree)) => {
+                let mut text = String::new();
+                for item in &out_tree.nodes {
+                    if let NodeOperation::List { keys, children, .. } = item {
+                        let dev = keys
+                            .first()
+                            .map(|(_, v)| v.canonical_form())
+                            .unwrap_or_default();
+                        let find_leaf = |wanted: &str| -> Option<String> {
+                            children.iter().find_map(|c| {
+                                if let NodeOperation::Leaf { node, value } = c
+                                    && out_tree
+                                        .schema
+                                        .node_by_id(*node)
+                                        .is_some_and(|ns| ns.name() == wanted)
+                                {
+                                    Some(value.canonical_form())
+                                } else {
+                                    None
+                                }
+                            })
+                        };
+                        let res = find_leaf("result").unwrap_or_else(|| "unknown".to_owned());
+                        let fp = find_leaf("fingerprint").unwrap_or_else(|| "-".to_owned());
+                        let info = find_leaf("info").unwrap_or_default();
+                        if info.is_empty() {
+                            text.push_str(&format!("{dev} : {res} ({fp})\r\n"));
+                        } else {
+                            text.push_str(&format!("{dev} : {res} ({fp}) ; {info}\r\n"));
+                        }
+                    }
+                }
+                if text.is_empty() {
+                    "No SSH device to probe.\r\n".to_owned()
+                } else {
+                    text
+                }
+            }
         }
     }
 

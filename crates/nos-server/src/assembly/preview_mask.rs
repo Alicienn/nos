@@ -8,6 +8,22 @@ use nos_services::memory::ModificationInstance;
 use nos_services::template::evaluation::SchemasProvider;
 use nos_txn::transaction::PlanTransaction;
 
+/// Leaf names under `/tailf-ncs:devices/authgroups` that carry southbound credentials and must
+/// never appear in dry-run previews or modification summaries.
+pub(super) const SENSITIVE_ONBOARDING_LEAVES: &[&str] = &[
+    "remote-password",
+    "remote-secondary-password",
+    "private-key",
+    "ssh-private-key",
+    "ssh-passphrase",
+    "passphrase",
+];
+
+/// Returns `true` when `leaf_name` is an onboarding credential leaf.
+pub(super) fn is_sensitive_onboarding_leaf(leaf_name: &str) -> bool {
+    SENSITIVE_ONBOARDING_LEAVES.contains(&leaf_name)
+}
+
 /// Replaces the sensitive values of the device changes of a service plan by the mask.
 pub(super) fn mask_service_text(
     text: String,
@@ -42,8 +58,12 @@ pub(super) fn mask_modifications_text(
         };
         let sensitive = modification
             .path
-            .resolve(&schema)
-            .is_ok_and(|(_, node)| is_sensitive(&node));
+            .last_step()
+            .is_some_and(|step| is_sensitive_onboarding_leaf(&step.name))
+            || modification
+                .path
+                .resolve(&schema)
+                .is_ok_and(|(_, node)| is_sensitive(&node));
         if sensitive {
             for value in [&modification.value, &modification.value_origin]
                 .into_iter()

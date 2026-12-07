@@ -716,7 +716,7 @@ pub async fn sync_from_with_key<C: Connector>(
         return Err(DeviceError::UnknownDevice { id: eq.id.clone() });
     }
 
-    let target = Inventory::ssh_target_opt(eq, key)?;
+    let target = Inventory::on(store).resolve_ssh_target(eq, key, Some(author))?;
     let mut session = connector
         .open(&target, None)
         .await

@@ -42,7 +42,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{
+    HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+    decode_secret_key,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::errors::ConnectionError;
@@ -710,8 +713,9 @@ impl fmt::Display for Secret {
 
 /// Authentication method for the device. `Debug` shows no secret.
 ///
-/// In J1 only `Password` is implemented (WP118); `Key` is accepted by the type but returns
-/// `Ssh { message: "key authentication not available" }` until a WP implements it.
+/// Supports password (`Password`), private key file (`Key`), in-memory private key PEM
+/// (`KeyPem`, never written to disk), and hybrid private-key-then-password fallback
+/// (`KeyOrPassword`).
 ///
 /// ```
 /// use nos_connect::netconf_transport::{Authentication, Secret};
@@ -722,12 +726,30 @@ impl fmt::Display for Secret {
 pub enum Authentication {
     /// Password (SSH `password`).
     Password(Secret),
-    /// Private key read from a file.
+    /// Private key read from a file (OpenSSH / PKCS#8).
     Key {
-        /// Path to the private key (OpenSSH format).
+        /// Path to the private key (OpenSSH / PKCS#8 format).
         path: PathBuf,
         /// Passphrase of the key, if it is encrypted.
         phrase: Option<Secret>,
+    },
+    /// Private key held in memory (OpenSSH / PKCS#8 PEM text, e.g. decrypted from an authgroup).
+    /// Never written to disk. `Debug` masks the secret (`***`).
+    KeyPem {
+        /// PEM-encoded private key text.
+        private_key: Secret,
+        /// Optional passphrase for an encrypted private key.
+        phrase: Option<Secret>,
+    },
+    /// Combined authentication: tries the private key first, then falls back to the password
+    /// if public-key authentication is rejected (fleet migration toward SSH key-only).
+    KeyOrPassword {
+        /// PEM-encoded private key text.
+        private_key: Secret,
+        /// Optional passphrase for an encrypted private key.
+        phrase: Option<Secret>,
+        /// Fallback password if public-key authentication is refused.
+        password: Secret,
     },
 }
 
@@ -1473,10 +1495,265 @@ fn note_denial(denial: &SharedDenial) -> Option<ConnectionError> {
     denial.lock().ok().and_then(|mut r| r.take())
 }
 
+/// Validates an in-memory SSH private key (OpenSSH or PKCS#8 PEM) with an optional passphrase
+/// and returns `(algorithm_name, sha256_public_key_fingerprint)` without exposing any secret bytes.
+///
+/// ```no_run
+/// use nos_connect::netconf_transport::{
+///     generate_ephemeral_ed25519_keypair, inspect_ssh_private_key,
+/// };
+/// # fn example() -> Result<(), nos_connect::errors::ConnectionError> {
+/// let (priv_pem, _pub_str, expected_fp) = generate_ephemeral_ed25519_keypair("test", None)?;
+/// let (algo, fp) = inspect_ssh_private_key(&priv_pem, None)?;
+/// assert_eq!(algo, "ssh-ed25519");
+/// assert_eq!(fp, expected_fp);
+/// # Ok(()) }
+/// ```
+pub fn inspect_ssh_private_key(
+    private_key_pem: &str,
+    passphrase: Option<&str>,
+) -> Result<(String, String), ConnectionError> {
+    let key = decode_secret_key(private_key_pem, passphrase).map_err(|_| ConnectionError::Ssh {
+        host: "(local)".to_owned(),
+        message: "cannot decode SSH private key (invalid format or wrong passphrase)".to_owned(),
+    })?;
+    let algo = key.algorithm().as_str().to_owned();
+    let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    Ok((algo, fingerprint))
+}
+
+/// Generates an ephemeral Ed25519 SSH keypair in memory from `/dev/urandom` (optionally encrypted
+/// with `passphrase`) and returns `(openssh_private_key, openssh_public_key, sha256_fingerprint)`.
+///
+/// Used by key rotation utilities and integration tests without ever writing key material to disk.
+pub fn generate_ephemeral_ed25519_keypair(
+    comment: &str,
+    passphrase: Option<&str>,
+) -> Result<(String, String, String), ConnectionError> {
+    use russh::keys::ssh_key::LineEnding;
+    use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
+    use russh::keys::ssh_key::rand_core::{TryCryptoRng, TryRng};
+    use std::io::Read as _;
+
+    struct DevUrandomRng;
+
+    impl TryRng for DevUrandomRng {
+        type Error = std::io::Error;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            let mut buf = [0u8; 4];
+            self.try_fill_bytes(&mut buf)?;
+            Ok(u32::from_le_bytes(buf))
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            let mut buf = [0u8; 8];
+            self.try_fill_bytes(&mut buf)?;
+            Ok(u64::from_le_bytes(buf))
+        }
+
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            let mut f = std::fs::File::open("/dev/urandom")?;
+            f.read_exact(dest)
+        }
+    }
+
+    impl TryCryptoRng for DevUrandomRng {}
+
+    let mut seed = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .map_err(|e| ConnectionError::Io {
+            path: PathBuf::from("/dev/urandom"),
+            message: e.to_string(),
+        })?;
+    let pair = Ed25519Keypair::from_seed(&seed);
+    seed.fill(0);
+    let _ = std::hint::black_box(seed.as_mut_slice());
+
+    let raw_key =
+        PrivateKey::new(KeypairData::Ed25519(pair), comment).map_err(|_| ConnectionError::Ssh {
+            host: "(local)".to_owned(),
+            message: "failed to construct Ed25519 private key".to_owned(),
+        })?;
+    let pub_openssh = raw_key
+        .public_key()
+        .to_openssh()
+        .map_err(|_| ConnectionError::Ssh {
+            host: "(local)".to_owned(),
+            message: "failed to format Ed25519 public key".to_owned(),
+        })?;
+    let fp = raw_key
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+
+    let final_key = match passphrase {
+        Some(phrase) => raw_key
+            .encrypt(&mut DevUrandomRng, phrase.as_bytes())
+            .map_err(|_| ConnectionError::Ssh {
+                host: "(local)".to_owned(),
+                message: "failed to encrypt Ed25519 private key".to_owned(),
+            })?,
+        None => raw_key,
+    };
+
+    let priv_openssh = final_key
+        .to_openssh(LineEnding::LF)
+        .map_err(|_| ConnectionError::Ssh {
+            host: "(local)".to_owned(),
+            message: "failed to serialize Ed25519 private key".to_owned(),
+        })?
+        .to_string();
+
+    Ok((priv_openssh, pub_openssh, fp))
+}
+
+/// Maximum size in bytes of an SSH private key file read from disk.
+const PRIVATE_KEY_FILE_MAX_BYTES: u64 = 256 * 1024;
+
+/// Decoded credentials prepared before opening the TCP connection.
+enum PreparedAuthentication {
+    Password(Secret),
+    Key(Arc<PrivateKey>),
+    KeyOrPassword {
+        key: Arc<PrivateKey>,
+        password: Secret,
+    },
+}
+
+fn decode_private_key_in_memory(
+    pem: &str,
+    phrase: Option<&Secret>,
+    address: &str,
+) -> Result<Arc<PrivateKey>, ConnectionError> {
+    let key =
+        decode_secret_key(pem, phrase.map(Secret::expose)).map_err(|_| ConnectionError::Ssh {
+            host: address.to_owned(),
+            message: "cannot decode SSH private key (invalid format or wrong passphrase)"
+                .to_owned(),
+        })?;
+    Ok(Arc::new(key))
+}
+
+async fn load_private_key_file(
+    path: &Path,
+    phrase: Option<&Secret>,
+    address: &str,
+) -> Result<Arc<PrivateKey>, ConnectionError> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| ConnectionError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    if !meta.is_file() {
+        return Err(ConnectionError::Ssh {
+            host: address.to_owned(),
+            message: "private key path is not a regular file".to_owned(),
+        });
+    }
+    if meta.len() > PRIVATE_KEY_FILE_MAX_BYTES {
+        return Err(ConnectionError::Ssh {
+            host: address.to_owned(),
+            message: format!(
+                "private key file exceeds maximum size ({PRIVATE_KEY_FILE_MAX_BYTES} bytes)"
+            ),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(ConnectionError::Ssh {
+                host: address.to_owned(),
+                message: "private key file permissions are too open (group/other bits must be 0)"
+                    .to_owned(),
+            });
+        }
+    }
+    let mut bytes = tokio::fs::read(path)
+        .await
+        .map_err(|e| ConnectionError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    let decoded = match std::str::from_utf8(&bytes) {
+        Ok(text) => decode_private_key_in_memory(text, phrase, address),
+        Err(_) => Err(ConnectionError::Ssh {
+            host: address.to_owned(),
+            message: "private key file is not valid UTF-8".to_owned(),
+        }),
+    };
+    bytes.fill(0);
+    let _ = std::hint::black_box(bytes.as_mut_slice());
+    decoded
+}
+
+async fn prepare_authentication(
+    authentication: &Authentication,
+    address: &str,
+) -> Result<PreparedAuthentication, ConnectionError> {
+    match authentication {
+        Authentication::Password(password) => {
+            Ok(PreparedAuthentication::Password(password.clone()))
+        }
+        Authentication::Key { path, phrase } => {
+            let key = load_private_key_file(path, phrase.as_ref(), address).await?;
+            Ok(PreparedAuthentication::Key(key))
+        }
+        Authentication::KeyPem {
+            private_key,
+            phrase,
+        } => {
+            let key = decode_private_key_in_memory(private_key.expose(), phrase.as_ref(), address)?;
+            Ok(PreparedAuthentication::Key(key))
+        }
+        Authentication::KeyOrPassword {
+            private_key,
+            phrase,
+            password,
+        } => {
+            let key = decode_private_key_in_memory(private_key.expose(), phrase.as_ref(), address)?;
+            Ok(PreparedAuthentication::KeyOrPassword {
+                key,
+                password: password.clone(),
+            })
+        }
+    }
+}
+
+async fn authenticate_publickey_with_rsa_negotiation(
+    session: &mut russh::client::Handle<ClientManager>,
+    user: &str,
+    key: Arc<PrivateKey>,
+    address: &str,
+) -> Result<bool, ConnectionError> {
+    let ssh = |e: russh::Error| ConnectionError::Ssh {
+        host: address.to_owned(),
+        message: e.to_string(),
+    };
+    let hash_alg = if key.algorithm().is_rsa() {
+        session
+            .best_supported_rsa_hash()
+            .await
+            .map_err(ssh)?
+            .flatten()
+            .or(Some(HashAlg::Sha256))
+    } else {
+        None
+    };
+    let result = session
+        .authenticate_publickey(user.to_owned(), PrivateKeyWithHashAlg::new(key, hash_alg))
+        .await
+        .map_err(ssh)?;
+    Ok(result.success())
+}
+
 /// Steps 2 to 5 of `connect_ssh` (TCP, keys, authentication, subsystem).
 async fn establish(
     target: &SshTarget,
-    password: &Secret,
+    prepared_auth: PreparedAuthentication,
     policy: Policy,
     address: &str,
 ) -> Result<SshFlow, ConnectionError> {
@@ -1508,11 +1785,31 @@ async fn establish(
         return Err(error);
     }
     tracing::debug!(device = %address, "host key verified");
-    let authenticated = session
-        .authenticate_password(target.user.clone(), password.expose().to_owned())
-        .await
-        .map_err(ssh)?;
-    if !authenticated.success() {
+    let auth_succeeded = match prepared_auth {
+        PreparedAuthentication::Password(password) => session
+            .authenticate_password(target.user.clone(), password.expose().to_owned())
+            .await
+            .map_err(ssh)?
+            .success(),
+        PreparedAuthentication::Key(key) => {
+            authenticate_publickey_with_rsa_negotiation(&mut session, &target.user, key, address)
+                .await?
+        }
+        PreparedAuthentication::KeyOrPassword { key, password } => {
+            if authenticate_publickey_with_rsa_negotiation(&mut session, &target.user, key, address)
+                .await?
+            {
+                true
+            } else {
+                session
+                    .authenticate_password(target.user.clone(), password.expose().to_owned())
+                    .await
+                    .map_err(ssh)?
+                    .success()
+            }
+        }
+    };
+    if !auth_succeeded {
         return Err(ConnectionError::AuthenticationDenied {
             host: address.to_owned(),
             user: target.user.clone(),
@@ -1555,14 +1852,9 @@ async fn open_ssh(
     timeouts: TransportTimeouts,
     address: &str,
 ) -> Result<TransportNetconf<SshFlow>, ConnectionError> {
-    let Authentication::Password(password) = &target.authentication else {
-        return Err(ConnectionError::Ssh {
-            host: address.to_owned(),
-            message: "key authentication not available".to_owned(),
-        });
-    };
     let policy = prepare_policy(target, address).await?;
-    let steps = establish(target, password, policy, address);
+    let prepared_auth = prepare_authentication(&target.authentication, address).await?;
+    let steps = establish(target, prepared_auth, policy, address);
     match tokio::time::timeout(timeouts.connection, steps).await {
         Ok(flow) => Ok(TransportNetconf::on_flow(flow?, timeouts).with_name(address)),
         Err(_) => Err(ConnectionError::TimeoutExceeded {
@@ -1972,7 +2264,7 @@ mod tests {
         let error = by_key.err();
         assert!(matches!(
             error.as_ref().map(ConnectionError::cause),
-            Some(ConnectionError::Ssh { message, .. }) if message.contains("not available")
+            Some(ConnectionError::Io { .. })
         ));
         assert!(matches!(
             error,

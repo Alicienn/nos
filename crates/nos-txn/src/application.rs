@@ -910,7 +910,11 @@ async fn apply_plan_internal<C: Connector>(
         }
 
         // 7. Inventaire::cible_ssh(eq)
-        let target = match Inventory::ssh_target_opt(eq, options.master_key.as_deref()) {
+        let target = match Inventory::on(store).resolve_ssh_target(
+            eq,
+            options.master_key.as_deref(),
+            (!options.author.is_empty()).then_some(options.author.as_str()),
+        ) {
             Ok(c) => c,
             Err(e) => {
                 let err = TxnError::Device(Box::new(e));

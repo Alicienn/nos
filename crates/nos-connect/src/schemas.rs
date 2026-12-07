@@ -501,6 +501,164 @@ impl CacheSchemas {
 
         Ok(written_files)
     }
+
+    /// Downloads into the cache only the modules of `set` (and their transitive dependencies)
+    /// that are **absent** from `local`, returning the number of newly downloaded files.
+    ///
+    /// Modules already served by `local` or bundled with `libyang` trigger **zero**
+    /// `<get-schema>` RPCs on `session`.
+    pub async fn fill_missing_with_local<S: DeviceSession>(
+        &mut self,
+        session: &mut S,
+        set: &ModuleSet,
+        local: &crate::local_schemas::LocalSchemaDirectory,
+    ) -> Result<usize, ConnectionError> {
+        const LIBYANG_BUILTINS: [&str; 7] = [
+            "ietf-yang-metadata",
+            "yang",
+            "ietf-inet-types",
+            "ietf-yang-types",
+            "ietf-datastores",
+            "ietf-yang-schema-mount",
+            "ietf-yang-structure-ext",
+        ];
+
+        let mut written_files = 0;
+        let mut total_bytes = 0usize;
+        let mut queue_to_process: VecDeque<(String, Option<String>, bool)> = VecDeque::new();
+        let mut already_seen: HashSet<(String, Option<String>)> = HashSet::new();
+
+        for e in set.entries() {
+            if already_seen.len() >= MODULE_CAP {
+                return Err(ConnectionError::DeniedOperation {
+                    reason: format!("module count limit ({MODULE_CAP}) exceeded"),
+                });
+            }
+            validate_name_and_revision(&e.name, e.revision.as_deref())?;
+            queue_to_process.push_back((e.name.clone(), e.revision.clone(), false));
+            already_seen.insert((e.name.clone(), e.revision.clone()));
+
+            for (sm_name, sm_rev) in &e.sub_modules {
+                if already_seen.len() >= MODULE_CAP {
+                    return Err(ConnectionError::DeniedOperation {
+                        reason: format!("module count limit ({MODULE_CAP}) exceeded"),
+                    });
+                }
+                validate_name_and_revision(sm_name, sm_rev.as_deref())?;
+                if already_seen.insert((sm_name.clone(), sm_rev.clone())) {
+                    queue_to_process.push_back((sm_name.clone(), sm_rev.clone(), true));
+                }
+            }
+        }
+
+        let mut schemas_remote: Option<Vec<RemoteSchema>> = None;
+
+        while let Some((name, revision, is_inclusion)) = queue_to_process.pop_front() {
+            let (text, format) = if let Some((local_text, local_fmt)) = local
+                .local_text(&name, revision.as_deref())
+                .map_err(ConnectionError::Schema)?
+            {
+                (local_text, local_fmt)
+            } else if !is_inclusion && LIBYANG_BUILTINS.contains(&name.as_str()) {
+                continue;
+            } else {
+                let file_name = match &revision {
+                    Some(r) => format!("{name}@{r}.yang"),
+                    None => format!("{name}.yang"),
+                };
+                let path_target = self._directory.join(&file_name);
+                if path_target.exists() {
+                    let content =
+                        fs::read_to_string(&path_target).map_err(|e| ConnectionError::Io {
+                            path: path_target.clone(),
+                            message: e.to_string(),
+                        })?;
+                    if total_bytes.saturating_add(content.len()) > BYTES_CAP {
+                        return Err(ConnectionError::MessageTooBig { limit: BYTES_CAP });
+                    }
+                    total_bytes = total_bytes.saturating_add(content.len());
+                    (content, FormatSource::Yang)
+                } else {
+                    if !session.capabilities().monitoring {
+                        return Err(ConnectionError::AbsentCapability {
+                            capability: "ietf-netconf-monitoring".to_owned(),
+                        });
+                    }
+                    let content = session
+                        .obtain_schema(&name, revision.as_deref(), "yang")
+                        .await?;
+                    if total_bytes.saturating_add(content.len()) > BYTES_CAP {
+                        return Err(ConnectionError::MessageTooBig { limit: BYTES_CAP });
+                    }
+                    total_bytes = total_bytes.saturating_add(content.len());
+                    let analysis = parse_module(&content, FormatSource::Yang)
+                        .map_err(ConnectionError::Schema)?;
+                    if analysis.name != name {
+                        return Err(ConnectionError::Schema(YangError::InvalidLibrary {
+                            reason: format!(
+                                "expected module name '{}', found '{}'",
+                                name, analysis.name
+                            ),
+                        }));
+                    }
+                    if let (Some(r), Some(r_ann)) = (&revision, &analysis.revision)
+                        && r != r_ann
+                    {
+                        return Err(ConnectionError::Schema(YangError::InvalidLibrary {
+                            reason: format!("expected revision '{r}', found '{r_ann}'"),
+                        }));
+                    }
+                    write_file_atomic(&path_target, &content)?;
+                    written_files += 1;
+                    (content, FormatSource::Yang)
+                }
+            };
+
+            let analysis = parse_module(&text, format).map_err(ConnectionError::Schema)?;
+            for dep_item in analysis.dependencies {
+                let dep_is_inclusion =
+                    matches!(dep_item.kind, nos_yang::context::DependencyKind::Inclusion);
+                let dependency_name = dep_item.name;
+                let mut dependency_revision = dep_item.revision;
+
+                if dependency_revision.is_none()
+                    && !local.contains_identifier(&dependency_name)
+                    && (dep_is_inclusion || !LIBYANG_BUILTINS.contains(&dependency_name.as_str()))
+                {
+                    if schemas_remote.is_none() && session.capabilities().monitoring {
+                        schemas_remote = Some(list_schemas(session).await?);
+                    }
+                    if let Some(list) = &schemas_remote {
+                        let mut revisions_candidates: Vec<&String> = list
+                            .iter()
+                            .filter(|s| s.identifier == dependency_name)
+                            .filter_map(|s| s.version.as_ref())
+                            .collect();
+                        revisions_candidates.sort();
+                        if let Some(more_recent_entry) = revisions_candidates.last() {
+                            dependency_revision = Some((*more_recent_entry).clone());
+                        }
+                    }
+                }
+
+                if already_seen.insert((dependency_name.clone(), dependency_revision.clone())) {
+                    if already_seen.len() > MODULE_CAP {
+                        return Err(ConnectionError::DeniedOperation {
+                            reason: format!("module count limit ({MODULE_CAP}) exceeded"),
+                        });
+                    }
+                    validate_name_and_revision(&dependency_name, dependency_revision.as_deref())?;
+                    queue_to_process.push_back((
+                        dependency_name,
+                        dependency_revision,
+                        dep_is_inclusion,
+                    ));
+                }
+            }
+        }
+
+        Ok(written_files)
+    }
 }
 
 fn verify_outside_repository(path: &Path) -> Result<(), ConnectionError> {
@@ -531,7 +689,10 @@ fn verify_outside_repository(path: &Path) -> Result<(), ConnectionError> {
     Ok(())
 }
 
-fn validate_name_and_revision(name: &str, revision: Option<&str>) -> Result<(), ConnectionError> {
+pub(crate) fn validate_name_and_revision(
+    name: &str,
+    revision: Option<&str>,
+) -> Result<(), ConnectionError> {
     if !is_identifier(name) {
         return Err(ConnectionError::Schema(YangError::InvalidLibrary {
             reason: format!("invalid module identifier: '{name}'"),
@@ -545,7 +706,7 @@ fn validate_name_and_revision(name: &str, revision: Option<&str>) -> Result<(), 
     Ok(())
 }
 
-fn is_identifier(s: &str) -> bool {
+pub(crate) fn is_identifier(s: &str) -> bool {
     if s.is_empty() || s.len() > 255 {
         return false;
     }
@@ -560,7 +721,7 @@ fn is_identifier(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
 }
 
-fn is_revision(s: &str) -> bool {
+pub(crate) fn is_revision(s: &str) -> bool {
     if s.len() != 10 {
         return false;
     }

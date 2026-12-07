@@ -292,6 +292,48 @@ impl PlainCredentials {
     }
 }
 
+/// Encrypts `plain` with AES-256-GCM, a fresh 96-bit `/dev/urandom` nonce, and `aad`.
+/// Returns `nonce (12 bytes) || ciphertext || tag (16 bytes)`.
+pub(crate) fn seal_with_aad(
+    plain: &[u8],
+    aad: &[u8],
+    key: &MasterKey,
+) -> Result<Vec<u8>, DeviceError> {
+    let mut nonce = [0u8; NONCE_SIZE];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut nonce))
+        .map_err(|_| DeviceError::InvalidMasterKey {
+            reason: "random generator unavailable".to_owned(),
+        })?;
+    let cipher =
+        Aes256Gcm::new_from_slice(&key._bytes).map_err(|_| DeviceError::InvalidMasterKey {
+            reason: "invalid AES key".to_owned(),
+        })?;
+    let digit = cipher
+        .encrypt(&Nonce::from(nonce), Payload { msg: plain, aad })
+        .map_err(|_| DeviceError::InvalidMasterKey {
+            reason: "encryption impossible".to_owned(),
+        })?;
+    let mut outcome = Vec::with_capacity(NONCE_SIZE + digit.len());
+    outcome.extend_from_slice(&nonce);
+    outcome.extend_from_slice(&digit);
+    Ok(outcome)
+}
+
+/// Decrypts `nonce (12 bytes) || ciphertext || tag (16 bytes)` with `aad` and `key`.
+/// Returns `None` on any error (length `< 28`, wrong key, modified AAD, invalid tag).
+pub(crate) fn open_with_aad(bytes: &[u8], aad: &[u8], key: &MasterKey) -> Option<Vec<u8>> {
+    if bytes.len() < NONCE_SIZE + 16 {
+        return None;
+    }
+    let (nonce, remains) = bytes.split_at(NONCE_SIZE);
+    let cipher = Aes256Gcm::new_from_slice(&key._bytes).ok()?;
+    let nonce_array = Nonce::try_from(nonce).ok()?;
+    cipher
+        .decrypt(&nonce_array, Payload { msg: remains, aad })
+        .ok()
+}
+
 /// Encrypts `user` and `password` for device `device` (module rules). Two calls with
 /// the same inputs give two **different** ciphertexts (fresh nonce).
 ///
@@ -327,39 +369,13 @@ pub fn encrypt(
     plain.extend_from_slice(user.as_bytes());
     plain.extend_from_slice(&(password.len() as u32).to_le_bytes());
     plain.extend_from_slice(password.as_bytes());
-    let mut nonce = [0u8; NONCE_SIZE];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut nonce))
-        .map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "random generator unavailable".to_owned(),
-        })?;
-    let cipher =
-        Aes256Gcm::new_from_slice(&key._bytes).map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "invalid AES key".to_owned(),
-        })?;
     let aad = [
         b"nos-identifiants-v1\0".as_slice(),
         device.as_str().as_bytes(),
     ]
     .concat();
-    let nonce_array =
-        Nonce::try_from(nonce.as_slice()).map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "invalid nonce".to_owned(),
-        })?;
-    let digit = cipher
-        .encrypt(
-            &nonce_array,
-            Payload {
-                msg: &plain,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| DeviceError::InvalidMasterKey {
-            reason: "encryption impossible".to_owned(),
-        })?;
-    let mut outcome = nonce.to_vec();
-    outcome.extend_from_slice(&digit);
-    Ok(EncryptedCredentials::from_bytes(outcome))
+    let sealed = seal_with_aad(&plain, &aad, key)?;
+    Ok(EncryptedCredentials::from_bytes(sealed))
 }
 
 /// Decrypts. Fails without ever returning a wrong or empty secret.
@@ -387,26 +403,12 @@ pub fn decrypt(
     let err = || DeviceError::DecryptionImpossible {
         device: device.clone(),
     };
-    if digits.bytes.len() < NONCE_SIZE + 16 {
-        return Err(err());
-    }
-    let (nonce, remains) = digits.bytes.split_at(NONCE_SIZE);
-    let cipher = Aes256Gcm::new_from_slice(&key._bytes).map_err(|_| err())?;
     let aad = [
         b"nos-identifiants-v1\0".as_slice(),
         device.as_str().as_bytes(),
     ]
     .concat();
-    let nonce_array = Nonce::try_from(nonce).map_err(|_| err())?;
-    let plain = cipher
-        .decrypt(
-            &nonce_array,
-            Payload {
-                msg: remains,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| err())?;
+    let plain = open_with_aad(&digits.bytes, &aad, key).ok_or_else(err)?;
     let mut pos = 0usize;
     let read = |p: &mut usize| -> Option<String> {
         let len_end = p.checked_add(4)?;
@@ -503,5 +505,51 @@ mod tests {
         let id = DeviceId::new("routeur-limite").expect("valid id");
 
         assert!(decrypt(&digits, &key, &id).is_err());
+    }
+
+    #[test]
+    fn seal_and_open_with_aad_cover_boundaries_nonces_and_tampering() {
+        let key = MasterKey::from_bytes([0x42; KEY_SIZE]);
+        let other_key = MasterKey::from_bytes([0x43; KEY_SIZE]);
+
+        // Empty plaintext produces exactly NONCE_SIZE + 16 (28 bytes) and round-trips cleanly.
+        let empty_sealed =
+            seal_with_aad(b"", b"aad-empty", &key).unwrap_or_else(|e| panic!("seal empty: {e}"));
+        assert_eq!(empty_sealed.len(), NONCE_SIZE + 16);
+        assert_eq!(
+            open_with_aad(&empty_sealed, b"aad-empty", &key),
+            Some(Vec::new())
+        );
+        // 27 bytes (NONCE_SIZE + 16 - 1) must be rejected immediately.
+        assert_eq!(
+            open_with_aad(&empty_sealed[..NONCE_SIZE + 15], b"aad-empty", &key),
+            None
+        );
+
+        // Two seals of identical inputs must produce distinct ciphertexts (fresh random nonces).
+        let s1 = seal_with_aad(b"payload-bytes", b"domain-1", &key)
+            .unwrap_or_else(|e| panic!("seal 1: {e}"));
+        let s2 = seal_with_aad(b"payload-bytes", b"domain-1", &key)
+            .unwrap_or_else(|e| panic!("seal 2: {e}"));
+        assert_ne!(s1, s2);
+        assert_eq!(
+            open_with_aad(&s1, b"domain-1", &key),
+            Some(b"payload-bytes".to_vec())
+        );
+        assert_eq!(
+            open_with_aad(&s2, b"domain-1", &key),
+            Some(b"payload-bytes".to_vec())
+        );
+
+        // Wrong AAD or wrong MasterKey must return None.
+        assert_eq!(open_with_aad(&s1, b"domain-2", &key), None);
+        assert_eq!(open_with_aad(&s1, b"domain-1", &other_key), None);
+
+        // Bit flips in nonce, ciphertext body, and authentication tag must all return None.
+        for flip_idx in [0usize, NONCE_SIZE, s1.len() - 1] {
+            let mut corrupted = s1.clone();
+            corrupted[flip_idx] ^= 0x01;
+            assert_eq!(open_with_aad(&corrupted, b"domain-1", &key), None);
+        }
     }
 }

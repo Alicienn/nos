@@ -12,6 +12,19 @@ use super::analysis::{ModeCli, Proposal, ProposalKind};
 use crate::tls::{DeviceRequest, DeviceSummary, NorthDeviceRecord};
 use nos_store::engine::DeviceId;
 
+/// Secret leaf requested for non-echoed interactive prompt under `devices authgroups`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthgroupSecretKind {
+    /// `remote-password` (single-line masked prompt).
+    RemotePassword,
+    /// `ssh-private-key` (multi-line masked PEM prompt).
+    SshPrivateKey,
+}
+
+/// Sentinel stored in [`NorthDeviceRecord::identifiers`] when `devices device <id> authgroup <ag>`
+/// is staged in [`Waiting`].
+pub const AUTHGROUP_IDENTIFIERS_SENTINEL: &str = "\u{1f}AUTHGROUP";
+
 /// A recognized line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceLine {
@@ -26,6 +39,39 @@ pub enum DeviceLine {
     Removal(DeviceId),
     /// An immediate action (host keys, sync-from, check-sync, compare-config).
     Action(DeviceRequest),
+    /// `devices device <id> ssh fetch-host-keys replace`: immediate host-key probe allowing
+    /// explicit rotation of an already-pinned fingerprint.
+    FetchHostKeysReplace(DeviceId),
+    /// `devices fetch-ssh-host-keys [replace]`: immediate fleet-wide SSH host-key probe.
+    FetchAllHostKeys {
+        /// Allow rotating already-pinned host keys.
+        replace: bool,
+    },
+    /// `devices authgroups group <name> (default-map | umap <local>) remote-name <user>`:
+    /// staged into candidate until `commit`.
+    AuthgroupRemoteName {
+        /// Authgroup name.
+        group: String,
+        /// Optional local operator username for `umap`.
+        umap_user: Option<String>,
+        /// Southbound SSH/NETCONF username.
+        remote_name: String,
+    },
+    /// `devices authgroups group <name> (default-map | umap <local>) (remote-password | ssh-private-key)`:
+    /// enters a non-echoed interactive secret prompt, then stages into candidate until `commit`.
+    AuthgroupSecretPrompt {
+        /// Authgroup name.
+        group: String,
+        /// Optional local operator username for `umap`.
+        umap_user: Option<String>,
+        /// Secret field to prompt for.
+        kind: AuthgroupSecretKind,
+    },
+    /// `no devices authgroups group <name>`: stages authgroup deletion into candidate until `commit`.
+    AuthgroupDelete {
+        /// Authgroup name.
+        group: String,
+    },
     /// Immediate migration of the selected devices, or every declared device when empty.
     BulkMigrate {
         /// Selected device identifiers; empty means all declared devices.
@@ -63,8 +109,20 @@ pub enum DeviceField {
     Profile(String),
     /// `identifiers <variable user> <variable word de password>`.
     Credentials(String, String),
+    /// `authgroup <name>`.
+    Authgroup(String),
     /// `device-type netconf ned-id <identity>`.
     NedId(String),
+}
+
+/// True if `name` is a valid authgroup identifier (`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`).
+pub fn valid_authgroup_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.first().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'_' | b'-'))
+        && bytes.len() <= 63
 }
 
 /// True if `name` is a profile name: `[a-z0-9][a-z0-9-]*`, 63 characters at most.
@@ -206,10 +264,20 @@ pub fn completer_equipements_with_ned_ids(
                 && "device".starts_with(path_prefix.to_ascii_lowercase().as_str())
             {
                 &["list", "device"][..]
+            } else if !path_prefix.is_empty()
+                && "authgroups".starts_with(path_prefix.to_ascii_lowercase().as_str())
+            {
+                &["authgroups"][..]
             } else {
                 &["list"][..]
             };
             return Some(simple(show_words, path_prefix));
+        }
+        if is(cursor + 1, "authgroups") {
+            if typed == 1 {
+                return Some(simple(&["group"], path_prefix));
+            }
+            return Some(Vec::new());
         }
         if typed == 1 && is(cursor + 1, "device") {
             let prefix = if ends_with_space {
@@ -255,7 +323,114 @@ pub fn completer_equipements_with_ned_ids(
         return Some(simple(&["device"], ""));
     }
     if tokens.len() == start + 2 && !ends_with_space {
-        return Some(simple(&["device"], tokens[start + 1]));
+        let partial = tokens[start + 1];
+        let lower_partial = partial.to_ascii_lowercase();
+        if mode == ModeCli::Configuration
+            && permitted_writing
+            && "authgroups".starts_with(lower_partial.as_str())
+        {
+            return Some(simple(&["authgroups"], partial));
+        }
+        if start == 0
+            && permitted_writing
+            && "fetch-ssh-host-keys".starts_with(lower_partial.as_str())
+        {
+            return Some(simple(&["fetch-ssh-host-keys"], partial));
+        }
+        return Some(simple(&["device"], partial));
+    }
+    if start == 0 && is(start + 1, "fetch-ssh-host-keys") {
+        if !permitted_writing {
+            return Some(Vec::new());
+        }
+        if tokens.len() == start + 3 && !ends_with_space {
+            return Some(simple(&["replace"], tokens[start + 2]));
+        }
+        return Some(Vec::new());
+    }
+    if is(start + 1, "authgroups") {
+        if mode != ModeCli::Configuration || !permitted_writing {
+            return Some(Vec::new());
+        }
+        let rest = &tokens[start + 2..];
+        let hint = |text: &str, help: &str| {
+            vec![Proposal {
+                text: text.to_owned(),
+                help: Some(help.to_owned()),
+                kind: ProposalKind::DataValue,
+            }]
+        };
+        return Some(match (rest.len(), ends_with_space) {
+            (0, true) => simple(&["group"], ""),
+            (1, false) => simple(&["group"], rest[0]),
+            (1, true) if rest[0].eq_ignore_ascii_case("group") => {
+                hint("<group-name>", "Authgroup name")
+            }
+            (2, true) if start == 0 && rest[0].eq_ignore_ascii_case("group") => {
+                simple(&["default-map", "umap"], "")
+            }
+            (3, false) if start == 0 && rest[0].eq_ignore_ascii_case("group") => {
+                simple(&["default-map", "umap"], rest[2])
+            }
+            (3, true)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("default-map") =>
+            {
+                simple(&["remote-name", "remote-password", "ssh-private-key"], "")
+            }
+            (4, false)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("default-map") =>
+            {
+                simple(
+                    &["remote-name", "remote-password", "ssh-private-key"],
+                    rest[3],
+                )
+            }
+            (4, true)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("default-map")
+                    && rest[3].eq_ignore_ascii_case("remote-name") =>
+            {
+                hint("<remote-user>", "Southbound SSH/NETCONF username")
+            }
+            (3, true)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("umap") =>
+            {
+                hint("<local-user>", "Northbound operator username")
+            }
+            (4, true)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("umap") =>
+            {
+                simple(&["remote-name", "remote-password", "ssh-private-key"], "")
+            }
+            (5, false)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("umap") =>
+            {
+                simple(
+                    &["remote-name", "remote-password", "ssh-private-key"],
+                    rest[4],
+                )
+            }
+            (5, true)
+                if start == 0
+                    && rest[0].eq_ignore_ascii_case("group")
+                    && rest[2].eq_ignore_ascii_case("umap")
+                    && rest[4].eq_ignore_ascii_case("remote-name") =>
+            {
+                hint("<remote-user>", "Southbound SSH/NETCONF username")
+            }
+            _ => Vec::new(),
+        });
     }
     if !is(start + 1, "device") {
         return Some(Vec::new());
@@ -306,7 +481,14 @@ pub fn completer_equipements_with_ned_ids(
         if mode == ModeCli::Configuration {
             if permitted_writing {
                 proposals.extend(complete(
-                    &["address", "port", "profile", "credentials", "device-type"],
+                    &[
+                        "address",
+                        "port",
+                        "profile",
+                        "authgroup",
+                        "credentials",
+                        "device-type",
+                    ],
                     path_prefix,
                     ProposalKind::Node,
                 ));
@@ -351,6 +533,11 @@ pub fn completer_equipements_with_ned_ids(
             complete(&["fetch-host-keys"], "", ProposalKind::Command)
         } else if sequence.len() == 2 && !termine_espace {
             complete(&["fetch-host-keys"], sequence[1], ProposalKind::Command)
+        } else if sequence.len() == 3
+            && !termine_espace
+            && sequence[1].eq_ignore_ascii_case("fetch-host-keys")
+        {
+            complete(&["replace"], sequence[2], ProposalKind::Command)
         } else {
             Vec::new()
         });
@@ -420,6 +607,9 @@ pub fn completer_equipements_with_ned_ids(
     if sequence[0].eq_ignore_ascii_case("profile") && sequence.len() == 1 && termine_espace {
         return Some(placeholder("<profile>", "Device profile name"));
     }
+    if sequence[0].eq_ignore_ascii_case("authgroup") && sequence.len() == 1 && termine_espace {
+        return Some(placeholder("<authgroup>", "Southbound authgroup name"));
+    }
     if sequence[0].eq_ignore_ascii_case("credentials") {
         if sequence.len() == 1 && termine_espace {
             return Some(placeholder(
@@ -441,7 +631,8 @@ pub fn completer_equipements_with_ned_ids(
     Some(Vec::new())
 }
 
-/// True for a `... identifiers ...` line where an argument does not have the form of a variable name:
+/// True for a `... identifiers ...` line where an argument does not have the form of a variable name,
+/// or an inline secret passed after `devices authgroups ... (remote-password | ssh-private-key)`:
 /// it may contain a secret and must enter neither the history nor a response.
 pub fn line_sensitive(line: &str) -> bool {
     let m = words(line);
@@ -450,11 +641,31 @@ pub fn line_sensitive(line: &str) -> bool {
     } else {
         0
     };
-    m.len() > start + 3
+    let bad_credentials = m.len() > start + 3
         && m[start].eq_ignore_ascii_case("devices")
         && m[start + 1].eq_ignore_ascii_case("device")
         && m[start + 3].eq_ignore_ascii_case("credentials")
-        && m[start + 4..].iter().any(|a| !valid_variable_name(a))
+        && m[start + 4..].iter().any(|a| !valid_variable_name(a));
+    if bad_credentials {
+        return true;
+    }
+    if m.len() > start + 2
+        && m[start].eq_ignore_ascii_case("devices")
+        && m[start + 1].eq_ignore_ascii_case("authgroups")
+    {
+        for (idx, word) in m[start + 2..].iter().enumerate() {
+            if (word.eq_ignore_ascii_case("remote-password")
+                || word.eq_ignore_ascii_case("remote-secondary-password")
+                || word.eq_ignore_ascii_case("ssh-private-key")
+                || word.eq_ignore_ascii_case("private-key")
+                || word.eq_ignore_ascii_case("passphrase"))
+                && start + 2 + idx + 1 < m.len()
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// True for `show devices list` and its short form `show devices` (also after `do` in configuration
@@ -483,6 +694,158 @@ pub fn is_list_line(line: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Parses `show devices authgroups [group <name>]` (including `do show ...` in config mode).
+pub fn parse_show_authgroups(line: &str) -> Option<Result<Option<String>, String>> {
+    let tokens = words(line);
+    let offset = usize::from(
+        tokens
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("do")),
+    );
+    if tokens.len() < offset + 3
+        || !tokens[offset].eq_ignore_ascii_case("show")
+        || !tokens[offset + 1].eq_ignore_ascii_case("devices")
+        || !tokens[offset + 2].eq_ignore_ascii_case("authgroups")
+    {
+        return None;
+    }
+    match &tokens[offset + 3..] {
+        [] => Some(Ok(None)),
+        [kw, name] if kw.eq_ignore_ascii_case("group") => {
+            if valid_authgroup_name(name) {
+                Some(Ok(Some((*name).to_owned())))
+            } else {
+                Some(Err(format!("invalid authgroup name '{name}'")))
+            }
+        }
+        _ => Some(Err(
+            "usage : show devices authgroups [group <name>]".to_owned()
+        )),
+    }
+}
+
+/// Renders `/tailf-ncs:devices/authgroups` from a projected [`nos_data::tree::DataTree`] into a
+/// CRLF table containing only non-secret metadata (`GROUP`, `MAP`, `REMOTE-USER`, `PASSWORD`,
+/// `SSH-KEY`, `FINGERPRINT`).
+pub fn render_authgroups_tree(
+    tree: &nos_data::tree::DataTree,
+    filter_group: Option<&str>,
+) -> String {
+    let Ok(groups_root) = nos_data::path::DataPath::parse("/tailf-ncs:devices/authgroups") else {
+        return "No authgroup configured.\r\n".to_owned();
+    };
+    let Some(authgroups_view) = tree.obtain(&groups_root) else {
+        return match filter_group {
+            Some(name) => format!("% No authgroup named {name}.\r\n"),
+            None => "No authgroup configured.\r\n".to_owned(),
+        };
+    };
+    let mut rows: Vec<[String; 6]> = Vec::new();
+    let child_val = |parent: nos_data::tree::NodeView<'_>, leaf: &str| -> Option<String> {
+        parent
+            .children()
+            .into_iter()
+            .find(|c| c.name() == leaf)
+            .and_then(|c| c.value())
+            .map(nos_data::value::DataValue::canonical_form)
+    };
+    let push_entry = |rows: &mut Vec<[String; 6]>,
+                      group_name: &str,
+                      map_label: String,
+                      entry_view: nos_data::tree::NodeView<'_>| {
+        let remote = child_val(entry_view, "remote-name").unwrap_or_else(|| "-".to_owned());
+        let has_pw = match child_val(entry_view, "password-configured").as_deref() {
+            Some("true") => "configured",
+            _ => "no",
+        };
+        let key_col = if child_val(entry_view, "ssh-key-configured").as_deref() == Some("true") {
+            child_val(entry_view, "ssh-key-algorithm").unwrap_or_else(|| "configured".to_owned())
+        } else {
+            "no".to_owned()
+        };
+        let fp = child_val(entry_view, "ssh-key-fingerprint").unwrap_or_else(|| "-".to_owned());
+        rows.push([
+            group_name.to_owned(),
+            map_label,
+            remote,
+            has_pw.to_owned(),
+            key_col,
+            fp,
+        ]);
+    };
+    for group_view in authgroups_view.children() {
+        if group_view.name() != "group" {
+            continue;
+        }
+        let Some(group_name) = child_val(group_view, "name") else {
+            continue;
+        };
+        if filter_group.is_some_and(|wanted| wanted != group_name) {
+            continue;
+        }
+        let mut had_map = false;
+        for child in group_view.children() {
+            if child.name() == "default-map" {
+                push_entry(&mut rows, &group_name, "default-map".to_owned(), child);
+                had_map = true;
+            } else if child.name() == "user" {
+                let u = child_val(child, "name").unwrap_or_else(|| "?".to_owned());
+                push_entry(&mut rows, &group_name, format!("umap:{u}"), child);
+                had_map = true;
+            }
+        }
+        if !had_map {
+            rows.push([
+                group_name,
+                "-".to_owned(),
+                "-".to_owned(),
+                "no".to_owned(),
+                "no".to_owned(),
+                "-".to_owned(),
+            ]);
+        }
+    }
+    if rows.is_empty() {
+        return match filter_group {
+            Some(name) => format!("% No authgroup named {name}.\r\n"),
+            None => "No authgroup configured.\r\n".to_owned(),
+        };
+    }
+    let titles = [
+        "GROUP",
+        "MAP",
+        "REMOTE-USER",
+        "PASSWORD",
+        "SSH-KEY",
+        "FINGERPRINT",
+    ];
+    let mut widths = titles.map(str::len);
+    for row in &rows {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let fmt_line = |vals: [&str; 6]| {
+        let mut s = String::new();
+        for (idx, (val, width)) in vals.iter().zip(widths).enumerate() {
+            s.push_str(val);
+            if idx + 1 < vals.len() {
+                let pad = width.saturating_sub(val.chars().count()) + 2;
+                s.extend(std::iter::repeat_n(' ', pad));
+            }
+        }
+        s.push_str("\r\n");
+        s
+    };
+    let mut out = fmt_line(titles);
+    for row in &rows {
+        out.push_str(&fmt_line([
+            &row[0], &row[1], &row[2], &row[3], &row[4], &row[5],
+        ]));
+    }
+    out
 }
 
 /// Parses the direct device summary command, including `do` in configuration mode.
@@ -589,6 +952,25 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
     {
         return Some(parse_bulk_migrate(&m[2..]));
     }
+    if !removal
+        && m.len() >= 2
+        && m[0].eq_ignore_ascii_case("devices")
+        && m[1].eq_ignore_ascii_case("fetch-ssh-host-keys")
+    {
+        return Some(match &m[2..] {
+            [] => Ok(DeviceLine::FetchAllHostKeys { replace: false }),
+            [flag] if flag.eq_ignore_ascii_case("replace") => {
+                Ok(DeviceLine::FetchAllHostKeys { replace: true })
+            }
+            _ => Err("usage : devices fetch-ssh-host-keys [replace]".to_owned()),
+        });
+    }
+    if m.len() >= 2
+        && m[0].eq_ignore_ascii_case("devices")
+        && m[1].eq_ignore_ascii_case("authgroups")
+    {
+        return Some(parse_authgroups_line(removal, &m[2..]));
+    }
     if !removal && m.first().is_some_and(|w| w.eq_ignore_ascii_case("devices")) && m.len() < 3 {
         return Some(Err(match m.get(1) {
             None => "incomplete command: expected `device` (type ? for help)".to_owned(),
@@ -618,13 +1000,102 @@ pub fn parse(line: &str) -> Option<Result<DeviceLine, String>> {
         ));
     };
     let kind = match word.as_str() {
-        "address" | "port" | "profile" | "credentials" | "device-type" | "ssh" | "sync-from"
-        | "load-models" | "check-sync" | "compare-config" | "generate-profile" | "migrate" => {
-            word.as_str()
-        }
+        "address" | "port" | "profile" | "authgroup" | "credentials" | "device-type" | "ssh"
+        | "sync-from" | "load-models" | "check-sync" | "compare-config" | "generate-profile"
+        | "migrate" => word.as_str(),
         _ => return None,
     };
     Some(parse_family(m[2], kind, &sequence[1..]))
+}
+
+fn parse_authgroups_line(removal: bool, args: &[&str]) -> Result<DeviceLine, String> {
+    if removal {
+        return match args {
+            [kw, group] if kw.eq_ignore_ascii_case("group") => {
+                if !valid_authgroup_name(group) {
+                    return Err("invalid authgroup name (letters, digits, '.', '_' and '-', 63 characters at most)".to_owned());
+                }
+                Ok(DeviceLine::AuthgroupDelete {
+                    group: (*group).to_owned(),
+                })
+            }
+            _ => Err("usage : no devices authgroups group <name>".to_owned()),
+        };
+    }
+    let usage = "usage : devices authgroups group <name> (default-map | umap <local-user>) (remote-name <user> | remote-password | ssh-private-key)";
+    let Some(kw) = args.first() else {
+        return Err(usage.to_owned());
+    };
+    if !kw.eq_ignore_ascii_case("group") {
+        return Err(usage.to_owned());
+    }
+    let Some(group) = args.get(1) else {
+        return Err(usage.to_owned());
+    };
+    if !valid_authgroup_name(group) {
+        return Err(
+            "invalid authgroup name (letters, digits, '.', '_' and '-', 63 characters at most)"
+                .to_owned(),
+        );
+    }
+    let (umap_user, tail) = match args.get(2) {
+        Some(map_kw) if map_kw.eq_ignore_ascii_case("default-map") => (None, &args[3..]),
+        Some(map_kw) if map_kw.eq_ignore_ascii_case("umap") => {
+            let Some(local_user) = args.get(3) else {
+                return Err(usage.to_owned());
+            };
+            if local_user.is_empty()
+                || local_user.len() > 64
+                || local_user.chars().any(char::is_control)
+            {
+                return Err("invalid local umap username".to_owned());
+            }
+            (Some((*local_user).to_owned()), &args[4..])
+        }
+        _ => return Err(usage.to_owned()),
+    };
+    let Some(leaf) = tail.first() else {
+        return Err(usage.to_owned());
+    };
+    if leaf.eq_ignore_ascii_case("remote-name") {
+        return match &tail[1..] {
+            [remote_name]
+                if !remote_name.is_empty()
+                    && remote_name.len() <= 128
+                    && !remote_name.chars().any(char::is_control) =>
+            {
+                Ok(DeviceLine::AuthgroupRemoteName {
+                    group: (*group).to_owned(),
+                    umap_user,
+                    remote_name: (*remote_name).to_owned(),
+                })
+            }
+            _ => Err(usage.to_owned()),
+        };
+    }
+    let secret_kind = if leaf.eq_ignore_ascii_case("remote-password") {
+        Some(AuthgroupSecretKind::RemotePassword)
+    } else if leaf.eq_ignore_ascii_case("ssh-private-key")
+        || leaf.eq_ignore_ascii_case("private-key")
+    {
+        Some(AuthgroupSecretKind::SshPrivateKey)
+    } else {
+        None
+    };
+    if let Some(kind) = secret_kind {
+        if tail.len() > 1 {
+            return Err(
+                "secrets must never be typed inline on the command line; enter the command without value for a non-echoed prompt"
+                    .to_owned(),
+            );
+        }
+        return Ok(DeviceLine::AuthgroupSecretPrompt {
+            group: (*group).to_owned(),
+            umap_user,
+            kind,
+        });
+    }
+    Err(usage.to_owned())
 }
 
 fn parse_bulk_migrate(args: &[&str]) -> Result<DeviceLine, String> {
@@ -702,6 +1173,16 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             }
             _ => Err(usage("devices device <name> profile <profile>")),
         },
+        "authgroup" => match args {
+            [value] if valid_authgroup_name(value) => {
+                field(DeviceField::Authgroup((*value).to_owned()))
+            }
+            [_] => Err(
+                "invalid authgroup name (letters, digits, '.', '_' and '-', 63 characters at most)"
+                    .to_owned(),
+            ),
+            _ => Err(usage("devices device <name> authgroup <authgroup>")),
+        },
         "credentials" => match args {
             [u, p] if valid_variable_name(u) && valid_variable_name(p) => {
                 field(DeviceField::Credentials((*u).to_owned(), (*p).to_owned()))
@@ -732,7 +1213,13 @@ fn parse_family(name: &str, kind: &str, args: &[&str]) -> Result<DeviceLine, Str
             [a] if a.eq_ignore_ascii_case("fetch-host-keys") => Ok(DeviceLine::Action(
                 DeviceRequest::RecoverHostKeys(ident),
             )),
-            _ => Err(usage("devices device <name> ssh fetch-host-keys")),
+            [a, r]
+                if a.eq_ignore_ascii_case("fetch-host-keys")
+                    && r.eq_ignore_ascii_case("replace") =>
+            {
+                Ok(DeviceLine::FetchHostKeysReplace(ident))
+            }
+            _ => Err(usage("devices device <name> ssh fetch-host-keys [replace]")),
         },
         "generate-profile" => match args {
             [name] if valid_profile_name(name) => Ok(DeviceLine::GenerateProfile {
@@ -868,6 +1355,9 @@ impl Waiting {
                     f.profile = Some(with_profile(f.profile.take(), p));
                 }
                 DeviceField::Credentials(u, m) => f.identifiers = Some((u, m)),
+                DeviceField::Authgroup(ag) => {
+                    f.identifiers = Some((AUTHGROUP_IDENTIFIERS_SENTINEL.to_owned(), ag));
+                }
                 DeviceField::NedId(ned_id) => {
                     f.profile = Some(with_ned_id(f.profile.take(), ned_id));
                 }
@@ -924,7 +1414,11 @@ impl Waiting {
                         }
                     }
                     if let Some((u, m)) = &f.identifiers {
-                        parts.push(format!("credentials {u} {m}"));
+                        if u == AUTHGROUP_IDENTIFIERS_SENTINEL {
+                            parts.push(format!("authgroup {m}"));
+                        } else {
+                            parts.push(format!("credentials {u} {m}"));
+                        }
                     }
                     s.push_str(&format!("devices device {id} : {}\r\n", parts.join(", ")));
                 }

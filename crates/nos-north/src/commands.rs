@@ -10310,3 +10310,1638 @@ mod tests_j8 {
         assert_eq!(ExitCode::TimeoutExceeded.value(), 23);
     }
 }
+
+// ================================================================================================
+// F2 — Industrial Southbound Onboarding one-shot CLI (`authgroup`, `fetch-host-keys`, `device add`)
+// ================================================================================================
+
+/// Maximum size in bytes of an SSH private key read from `stdin`, environment, or a `0600` file.
+const ONBOARDING_SSH_KEY_MAX_BYTES: usize = 64 * 1024;
+
+/// Maximum size in bytes of a password or passphrase read for an authgroup entry.
+const ONBOARDING_SECRET_MAX_BYTES: usize = 4 * 1024;
+
+/// Source of a secret supplied to `nos-server authgroup set`.
+///
+/// Inline command-line values (`--password`, `--ssh-key`, `--passphrase`, ...) are strictly
+/// forbidden so secrets never appear in `argv` / `/proc/<pid>/cmdline`.
+#[derive(Clone, PartialEq, Eq)]
+pub enum OnboardingSecretSource {
+    /// Read from standard input (`--*-stdin`).
+    Stdin,
+    /// Read from the named environment variable (`--*-env <VAR>`).
+    Env(String),
+    /// Read from a regular file with `0600` permissions on Unix (`--*-file <PATH>`).
+    File(PathBuf),
+}
+
+impl std::fmt::Debug for OnboardingSecretSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OnboardingSecretSource::Stdin => f.write_str("Stdin"),
+            OnboardingSecretSource::Env(_) => f.write_str("Env(***)"),
+            OnboardingSecretSource::File(path) => f.debug_tuple("File").field(path).finish(),
+        }
+    }
+}
+
+/// Credentials source selected when onboarding a device via `device <id> add`.
+#[derive(Clone, PartialEq, Eq)]
+pub enum OnboardingDeviceCredentials {
+    /// Legacy environment variable pair (`--var-user <U> --var-password <P>`).
+    Environment {
+        /// Environment variable holding the username.
+        var_user: String,
+        /// Environment variable holding the password.
+        var_password: String,
+    },
+    /// Encrypted southbound authgroup reference (`--authgroup <name>`).
+    Authgroup(String),
+}
+
+impl std::fmt::Debug for OnboardingDeviceCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OnboardingDeviceCredentials::Environment { .. } => {
+                f.write_str("Environment { var_user: \"***\", var_password: \"***\" }")
+            }
+            OnboardingDeviceCredentials::Authgroup(ag) => {
+                f.debug_tuple("Authgroup").field(ag).finish()
+            }
+        }
+    }
+}
+
+/// Host key verification source selected when onboarding a device via `device <id> add`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnboardingHostKeySource {
+    /// Explicit pinned OpenSSH SHA-256 fingerprint (`--host-fingerprint <SHA256:...>`).
+    Fingerprint(String),
+    /// Live pre-authentication SSH host-key probe (`--fetch-host-keys`, strict TOFU).
+    FetchHostKeys,
+}
+
+/// Outcome of probing and reconciling a single device's SSH host key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnboardingHostKeyOutcome {
+    /// Fingerprint stored (initial TOFU when `rotated == false`, or explicit `--replace` rotation).
+    Updated {
+        /// Newly stored `SHA256:...` fingerprint.
+        fingerprint: String,
+        /// Replaced fingerprint when `rotated == true`.
+        previous: Option<String>,
+        /// Whether an existing pinned fingerprint was rotated.
+        rotated: bool,
+    },
+    /// Probed fingerprint already matched the pinned inventory fingerprint.
+    Unchanged {
+        /// Pinned `SHA256:...` fingerprint.
+        fingerprint: String,
+    },
+    /// Probed fingerprint differed from the pinned inventory fingerprint and `--replace` was not set.
+    ChangedRefused {
+        /// Pinned fingerprint in inventory.
+        expected: String,
+        /// Fingerprint presented by the remote SSH server.
+        received: String,
+    },
+}
+
+/// Per-device outcome of `nos-server devices fetch-host-keys`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnboardingBatchHostKeyItem {
+    /// Device identifier.
+    pub device: DeviceId,
+    /// Reconciliation outcome, or a secret-free error description.
+    pub outcome: Result<OnboardingHostKeyOutcome, String>,
+}
+
+/// Parsed F2 southbound onboarding CLI command.
+#[derive(Clone, PartialEq, Eq)]
+pub enum OnboardingCommand {
+    /// `authgroup list`.
+    AuthgroupList,
+    /// `authgroup show <name>`.
+    AuthgroupShow {
+        /// Authgroup name.
+        name: String,
+    },
+    /// `authgroup set <name> --remote-user <user> [...]`.
+    AuthgroupSet {
+        /// Authgroup name.
+        name: String,
+        /// Southbound SSH/NETCONF username.
+        remote_user: String,
+        /// Optional northbound operator name (`--umap <local-user>`).
+        umap: Option<String>,
+        /// Optional primary password source.
+        password: Option<OnboardingSecretSource>,
+        /// Optional secondary password source.
+        secondary_password: Option<OnboardingSecretSource>,
+        /// Optional SSH private key PEM source.
+        ssh_key: Option<OnboardingSecretSource>,
+        /// Optional SSH private key passphrase source.
+        passphrase: Option<OnboardingSecretSource>,
+        /// Optional commit author (`--author <name>`).
+        author: Option<String>,
+    },
+    /// `authgroup remove <name> [--force] [--author <name>]`.
+    AuthgroupRemove {
+        /// Authgroup name.
+        name: String,
+        /// Force removal even if referenced by inventory devices.
+        force: bool,
+        /// Optional commit author.
+        author: Option<String>,
+    },
+    /// `device <id> add ...` using `--authgroup` and/or `--fetch-host-keys`.
+    DeviceAdd {
+        /// Unique device identifier.
+        id: DeviceId,
+        /// Hostname or IP address.
+        host: String,
+        /// Optional SSH/NETCONF port (defaults to `830`).
+        port: Option<u16>,
+        /// Device profile name.
+        profile: String,
+        /// Optional NETCONF NED identity.
+        ned_id: Option<String>,
+        /// Credentials reference (`--authgroup` or `--var-user`/`--var-password`).
+        credentials: OnboardingDeviceCredentials,
+        /// Host key source (`--host-fingerprint` or `--fetch-host-keys`).
+        host_key: OnboardingHostKeySource,
+        /// Optional commit author.
+        author: Option<String>,
+    },
+    /// `device <id> set-authgroup <ag> [--author <name>]`.
+    DeviceSetAuthgroup {
+        /// Device identifier.
+        id: DeviceId,
+        /// Authgroup name.
+        authgroup: String,
+        /// Optional commit author.
+        author: Option<String>,
+    },
+    /// `device <id> fetch-host-keys [--replace] [--author <name>]`.
+    DeviceFetchHostKeys {
+        /// Device identifier.
+        id: DeviceId,
+        /// Allow rotating an already-pinned host key.
+        replace: bool,
+        /// Optional commit author.
+        author: Option<String>,
+    },
+    /// `devices fetch-host-keys [--device <id>...] [--replace] [--max-parallel <n>] [--author <name>]`.
+    DevicesFetchHostKeys {
+        /// Target devices (empty = all SSH devices in inventory).
+        devices: Vec<DeviceId>,
+        /// Allow rotating already-pinned host keys.
+        replace: bool,
+        /// Optional concurrency bound (`1..=64`).
+        max_parallel: Option<usize>,
+        /// Optional commit author.
+        author: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for OnboardingCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OnboardingCommand::AuthgroupList => f.write_str("AuthgroupList"),
+            OnboardingCommand::AuthgroupShow { name } => {
+                f.debug_struct("AuthgroupShow").field("name", name).finish()
+            }
+            OnboardingCommand::AuthgroupSet {
+                name,
+                remote_user,
+                umap,
+                password,
+                secondary_password,
+                ssh_key,
+                passphrase,
+                author,
+            } => f
+                .debug_struct("AuthgroupSet")
+                .field("name", name)
+                .field("remote_user", remote_user)
+                .field("umap", umap)
+                .field("password", password)
+                .field("secondary_password", secondary_password)
+                .field("ssh_key", ssh_key)
+                .field("passphrase", passphrase)
+                .field("author", &author.is_some())
+                .finish(),
+            OnboardingCommand::AuthgroupRemove {
+                name,
+                force,
+                author,
+            } => f
+                .debug_struct("AuthgroupRemove")
+                .field("name", name)
+                .field("force", force)
+                .field("author", &author.is_some())
+                .finish(),
+            OnboardingCommand::DeviceAdd {
+                id,
+                host,
+                port,
+                profile,
+                ned_id,
+                credentials,
+                host_key,
+                author,
+            } => f
+                .debug_struct("DeviceAdd")
+                .field("id", id)
+                .field("host", host)
+                .field("port", port)
+                .field("profile", profile)
+                .field("ned_id", &ned_id.is_some())
+                .field("credentials", credentials)
+                .field("host_key", host_key)
+                .field("author", &author.is_some())
+                .finish(),
+            OnboardingCommand::DeviceSetAuthgroup {
+                id,
+                authgroup,
+                author,
+            } => f
+                .debug_struct("DeviceSetAuthgroup")
+                .field("id", id)
+                .field("authgroup", authgroup)
+                .field("author", &author.is_some())
+                .finish(),
+            OnboardingCommand::DeviceFetchHostKeys {
+                id,
+                replace,
+                author,
+            } => f
+                .debug_struct("DeviceFetchHostKeys")
+                .field("id", id)
+                .field("replace", replace)
+                .field("author", &author.is_some())
+                .finish(),
+            OnboardingCommand::DevicesFetchHostKeys {
+                devices,
+                replace,
+                max_parallel,
+                author,
+            } => f
+                .debug_struct("DevicesFetchHostKeys")
+                .field("devices", devices)
+                .field("replace", replace)
+                .field("max_parallel", max_parallel)
+                .field("author", &author.is_some())
+                .finish(),
+        }
+    }
+}
+
+/// Engine capabilities required by [`execute_onboarding`].
+pub trait OnboardingEngine: Engine {
+    /// Lists all configured authgroup summaries without reading or decrypting secrets.
+    fn list_authgroups(
+        &self,
+    ) -> impl Future<Output = Result<Vec<nos_devices::authgroups::AuthgroupSummary>, NorthError>> + Send;
+
+    /// Reads the non-secret summary of a single authgroup.
+    fn get_authgroup(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<nos_devices::authgroups::AuthgroupSummary>, NorthError>> + Send;
+
+    /// Inserts or updates `default-map` (`umap_user == None`) or `umap[user]` on `name`.
+    fn upsert_authgroup_entry(
+        &self,
+        name: &str,
+        umap_user: Option<&str>,
+        entry: nos_devices::authgroups::AuthgroupEntryInput,
+        author: &str,
+    ) -> impl Future<
+        Output = Result<(CommitNumber, nos_devices::authgroups::AuthgroupSummary), NorthError>,
+    > + Send;
+
+    /// Deletes an authgroup (`force == false` refuses if referenced by any device).
+    fn delete_authgroup(
+        &self,
+        name: &str,
+        force: bool,
+        author: &str,
+    ) -> impl Future<Output = Result<Option<CommitNumber>, NorthError>> + Send;
+
+    /// Binds an existing inventory device to `authgroup`.
+    fn set_device_authgroup(
+        &self,
+        id: &DeviceId,
+        authgroup: &str,
+        author: &str,
+    ) -> impl Future<Output = Result<Option<CommitNumber>, NorthError>> + Send;
+
+    /// Probes the remote SSH host key fingerprint (`SHA256:...`) without sending credentials.
+    fn probe_device_host_key(
+        &self,
+        host: &str,
+        port: u16,
+        profile: &str,
+    ) -> impl Future<Output = Result<String, NorthError>> + Send;
+
+    /// Probes and reconciles the SSH host key of an existing device (`replace == false`: TOFU strict).
+    fn fetch_device_host_key(
+        &self,
+        id: &DeviceId,
+        replace: bool,
+        author: &str,
+    ) -> impl Future<Output = Result<OnboardingHostKeyOutcome, NorthError>> + Send;
+
+    /// Probes and reconciles SSH host keys across multiple devices with bounded parallelism.
+    fn fetch_devices_host_keys(
+        &self,
+        devices: &[DeviceId],
+        replace: bool,
+        max_parallel: usize,
+        author: &str,
+    ) -> impl Future<Output = Result<Vec<OnboardingBatchHostKeyItem>, NorthError>> + Send;
+}
+
+fn is_forbidden_inline_secret_flag(opt: &str) -> bool {
+    matches!(
+        option_name(opt),
+        "--password"
+            | "--remote-password"
+            | "--secondary-password"
+            | "--remote-secondary-password"
+            | "--ssh-key"
+            | "--private-key"
+            | "--ssh-private-key"
+            | "--passphrase"
+            | "--ssh-passphrase"
+    )
+}
+
+fn valid_env_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.len() <= 64
+}
+
+/// Returns `true` when `args` (after global J1/J2 options) invokes an F2 southbound onboarding
+/// command (`authgroup ...`, `devices fetch-host-keys ...`, `device <id> set-authgroup ...`,
+/// `device <id> fetch-host-keys ...`, or `device <id> add ...` using `--authgroup` /
+/// `--fetch-host-keys` / an inline secret flag).
+pub fn is_onboarding_command(args: &[String]) -> bool {
+    let Ok((_, remains)) = separate_globals_j2(args) else {
+        return false;
+    };
+    match remains.first().map(String::as_str) {
+        Some("authgroup") => true,
+        Some("devices") => remains.get(1).map(String::as_str) == Some("fetch-host-keys"),
+        Some("device") => match remains.get(2).map(String::as_str) {
+            Some("set-authgroup" | "fetch-host-keys") => true,
+            Some("add") => remains[3..].iter().any(|arg| {
+                let flag = option_name(arg);
+                matches!(flag, "--authgroup" | "--fetch-host-keys")
+                    || is_forbidden_inline_secret_flag(arg)
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Help section describing the F2 southbound onboarding commands.
+pub fn help_onboarding() -> String {
+    [
+        "Southbound onboarding commands (F2):",
+        "  nos-server [globals] authgroup list",
+        "  nos-server [globals] authgroup show <name>",
+        "  nos-server [globals] authgroup set <name> --remote-user <user> [--umap <local-user>] [--password-stdin | --password-env <VAR> | --password-file <PATH>] [--ssh-key-file <PATH> | --ssh-key-stdin] [--passphrase-env <VAR> | --passphrase-stdin] [--secondary-password-env <VAR> | --secondary-password-stdin] [--author <name>]",
+        "  nos-server [globals] authgroup remove <name> [--force] [--author <name>]",
+        "  nos-server [globals] device <id> add --host <h> --profile <p> [--port <n>] [--ned-id <id>] (--var-user <U> --var-password <P> | --authgroup <ag>) (--host-fingerprint <SHA256:...> | --fetch-host-keys) [--author <name>]",
+        "  nos-server [globals] device <id> set-authgroup <ag> [--author <name>]",
+        "  nos-server [globals] device <id> fetch-host-keys [--replace] [--author <name>]",
+        "  nos-server [globals] devices fetch-host-keys [--device <id>...] [--replace] [--max-parallel <n>] [--author <name>]",
+    ]
+    .join("\n")
+        + "\n"
+}
+
+/// Pure parser for F2 southbound onboarding commands (no I/O, no environment reads, never echoes
+/// option values or potential secrets in errors).
+pub fn parse_arguments_onboarding(args: &[String]) -> Result<OnboardingCommand, NorthError> {
+    let (_, remains) = separate_globals_j2(args)?;
+    let Some(head) = remains.first().map(String::as_str) else {
+        return Err(usage("missing onboarding command"));
+    };
+    match head {
+        "authgroup" => parse_authgroup_cmd(&remains[1..]),
+        "devices" if remains.get(1).map(String::as_str) == Some("fetch-host-keys") => {
+            parse_devices_fetch_host_keys(&remains[2..])
+        }
+        "device" => {
+            let Some(raw_id) = remains.get(1) else {
+                return Err(usage("missing <id> argument for device command"));
+            };
+            let id = DeviceId::new(raw_id).map_err(|e| NorthError::Usage {
+                message: format!("invalid device <id>: {e}"),
+            })?;
+            let Some(sub) = remains.get(2).map(String::as_str) else {
+                return Err(usage(format!("missing subcommand for device {id}")));
+            };
+            let sub_args = &remains[3..];
+            match sub {
+                "add" => parse_device_add_onboarding(id, sub_args),
+                "set-authgroup" => parse_device_set_authgroup(id, sub_args),
+                "fetch-host-keys" => parse_device_fetch_host_keys(id, sub_args),
+                other => Err(usage(format!(
+                    "unknown device onboarding subcommand '{}'",
+                    option_name(other)
+                ))),
+            }
+        }
+        other => Err(usage(format!(
+            "unknown onboarding command '{}'",
+            option_name(other)
+        ))),
+    }
+}
+
+fn reject_if_inline_secret(opt: &str) -> Result<(), NorthError> {
+    if is_forbidden_inline_secret_flag(opt) {
+        return Err(NorthError::Usage {
+            message: format!(
+                "inline secret option '{}' is forbidden on the command line; supply secrets via --*-stdin, --*-env, or --*-file",
+                option_name(opt)
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn read_onboarding_value(
+    args: &[String],
+    idx: &mut usize,
+    opt_name: &str,
+    slot: &mut Option<String>,
+) -> Result<(), NorthError> {
+    if slot.is_some() {
+        return Err(usage(format!("option {opt_name} is given twice")));
+    }
+    let Some(val) = args.get(*idx + 1) else {
+        return Err(usage(format!("option {opt_name} expects a value")));
+    };
+    if val.starts_with("--") {
+        return Err(usage(format!("option {opt_name} expects a value")));
+    }
+    *slot = Some(val.clone());
+    *idx += 2;
+    Ok(())
+}
+
+fn read_secret_source_env(
+    args: &[String],
+    idx: &mut usize,
+    opt_name: &str,
+    field_label: &str,
+    slot: &mut Option<OnboardingSecretSource>,
+) -> Result<(), NorthError> {
+    if slot.is_some() {
+        return Err(usage(format!(
+            "only one source is allowed for {field_label}"
+        )));
+    }
+    let Some(var_name) = args.get(*idx + 1) else {
+        return Err(usage(format!(
+            "option {opt_name} expects an environment variable name"
+        )));
+    };
+    if !valid_env_var_name(var_name) {
+        return Err(usage(format!(
+            "option {opt_name} expects a valid environment variable name ([A-Za-z_][A-Za-z0-9_]*), never the secret itself"
+        )));
+    }
+    *slot = Some(OnboardingSecretSource::Env(var_name.clone()));
+    *idx += 2;
+    Ok(())
+}
+
+fn read_secret_source_file(
+    args: &[String],
+    idx: &mut usize,
+    opt_name: &str,
+    field_label: &str,
+    slot: &mut Option<OnboardingSecretSource>,
+) -> Result<(), NorthError> {
+    if slot.is_some() {
+        return Err(usage(format!(
+            "only one source is allowed for {field_label}"
+        )));
+    }
+    let Some(path) = args.get(*idx + 1) else {
+        return Err(usage(format!("option {opt_name} expects a file path")));
+    };
+    if path.starts_with("--") || path.is_empty() {
+        return Err(usage(format!("option {opt_name} expects a file path")));
+    }
+    *slot = Some(OnboardingSecretSource::File(PathBuf::from(path)));
+    *idx += 2;
+    Ok(())
+}
+
+fn set_secret_source_stdin(
+    idx: &mut usize,
+    field_label: &str,
+    slot: &mut Option<OnboardingSecretSource>,
+) -> Result<(), NorthError> {
+    if slot.is_some() {
+        return Err(usage(format!(
+            "only one source is allowed for {field_label}"
+        )));
+    }
+    *slot = Some(OnboardingSecretSource::Stdin);
+    *idx += 1;
+    Ok(())
+}
+
+fn validate_authgroup_cli_name(raw: &str) -> Result<String, NorthError> {
+    nos_devices::authgroups::AuthgroupName::new(raw)
+        .map(|n| n.as_str().to_owned())
+        .map_err(|_| {
+            usage(
+                "invalid authgroup name: expected 1..=64 ASCII characters in [A-Za-z0-9._-], starting with an alphanumeric character",
+            )
+        })
+}
+
+fn parse_authgroup_cmd(args: &[String]) -> Result<OnboardingCommand, NorthError> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(usage(
+            "authgroup expects a subcommand (list, show, set, or remove)",
+        ));
+    };
+    match sub {
+        "list" => {
+            if let Some(extra) = args.get(1) {
+                reject_if_inline_secret(extra)?;
+                if extra.starts_with('-') {
+                    return Err(usage(format!(
+                        "unknown option '{}' for authgroup list",
+                        option_name(extra)
+                    )));
+                }
+                return Err(usage("unexpected argument for authgroup list"));
+            }
+            Ok(OnboardingCommand::AuthgroupList)
+        }
+        "show" => {
+            let Some(raw_name) = args.get(1) else {
+                return Err(usage("authgroup show expects <name>"));
+            };
+            reject_if_inline_secret(raw_name)?;
+            if raw_name.starts_with('-') {
+                return Err(usage(format!(
+                    "unknown option '{}' for authgroup show",
+                    option_name(raw_name)
+                )));
+            }
+            if let Some(extra) = args.get(2) {
+                reject_if_inline_secret(extra)?;
+                if extra.starts_with('-') {
+                    return Err(usage(format!(
+                        "unknown option '{}' for authgroup show",
+                        option_name(extra)
+                    )));
+                }
+                return Err(usage("unexpected argument for authgroup show"));
+            }
+            let name = validate_authgroup_cli_name(raw_name)?;
+            Ok(OnboardingCommand::AuthgroupShow { name })
+        }
+        "remove" | "delete" => {
+            let Some(raw_name) = args.get(1) else {
+                return Err(usage("authgroup remove expects <name>"));
+            };
+            reject_if_inline_secret(raw_name)?;
+            if raw_name.starts_with('-') {
+                return Err(usage(format!(
+                    "unknown option '{}' for authgroup remove",
+                    option_name(raw_name)
+                )));
+            }
+            let name = validate_authgroup_cli_name(raw_name)?;
+            let mut force = false;
+            let mut author = None;
+            let rest = &args[2..];
+            let mut idx = 0usize;
+            while let Some(arg) = rest.get(idx) {
+                reject_if_inline_secret(arg)?;
+                match arg.as_str() {
+                    "--force" => {
+                        if force {
+                            return Err(usage("option --force is given twice"));
+                        }
+                        force = true;
+                        idx += 1;
+                    }
+                    "--author" => read_onboarding_value(rest, &mut idx, "--author", &mut author)?,
+                    opt if opt.starts_with('-') => {
+                        return Err(usage(format!(
+                            "unknown option '{}' for authgroup remove",
+                            option_name(opt)
+                        )));
+                    }
+                    _ => return Err(usage("unexpected positional argument for authgroup remove")),
+                }
+            }
+            Ok(OnboardingCommand::AuthgroupRemove {
+                name,
+                force,
+                author,
+            })
+        }
+        "set" => {
+            let Some(raw_name) = args.get(1) else {
+                return Err(usage("authgroup set expects <name>"));
+            };
+            reject_if_inline_secret(raw_name)?;
+            if raw_name.starts_with('-') {
+                return Err(usage(format!(
+                    "authgroup set expects <name> before option '{}'",
+                    option_name(raw_name)
+                )));
+            }
+            let name = validate_authgroup_cli_name(raw_name)?;
+            let mut remote_user = None;
+            let mut umap = None;
+            let mut password = None;
+            let mut secondary_password = None;
+            let mut ssh_key = None;
+            let mut passphrase = None;
+            let mut author = None;
+            let rest = &args[2..];
+            let mut idx = 0usize;
+            while let Some(arg) = rest.get(idx) {
+                reject_if_inline_secret(arg)?;
+                match arg.as_str() {
+                    "--remote-user" => {
+                        read_onboarding_value(rest, &mut idx, "--remote-user", &mut remote_user)?
+                    }
+                    "--umap" => read_onboarding_value(rest, &mut idx, "--umap", &mut umap)?,
+                    "--password-stdin" => {
+                        set_secret_source_stdin(&mut idx, "password", &mut password)?
+                    }
+                    "--password-env" => read_secret_source_env(
+                        rest,
+                        &mut idx,
+                        "--password-env",
+                        "password",
+                        &mut password,
+                    )?,
+                    "--password-file" => read_secret_source_file(
+                        rest,
+                        &mut idx,
+                        "--password-file",
+                        "password",
+                        &mut password,
+                    )?,
+                    "--secondary-password-stdin" => set_secret_source_stdin(
+                        &mut idx,
+                        "secondary-password",
+                        &mut secondary_password,
+                    )?,
+                    "--secondary-password-env" => read_secret_source_env(
+                        rest,
+                        &mut idx,
+                        "--secondary-password-env",
+                        "secondary-password",
+                        &mut secondary_password,
+                    )?,
+                    "--ssh-key-stdin" => {
+                        set_secret_source_stdin(&mut idx, "ssh-key", &mut ssh_key)?
+                    }
+                    "--ssh-key-file" => read_secret_source_file(
+                        rest,
+                        &mut idx,
+                        "--ssh-key-file",
+                        "ssh-key",
+                        &mut ssh_key,
+                    )?,
+                    "--passphrase-stdin" => {
+                        set_secret_source_stdin(&mut idx, "passphrase", &mut passphrase)?
+                    }
+                    "--passphrase-env" => read_secret_source_env(
+                        rest,
+                        &mut idx,
+                        "--passphrase-env",
+                        "passphrase",
+                        &mut passphrase,
+                    )?,
+                    "--author" => read_onboarding_value(rest, &mut idx, "--author", &mut author)?,
+                    opt if opt.starts_with('-') => {
+                        return Err(usage(format!(
+                            "unknown option '{}' for authgroup set",
+                            option_name(opt)
+                        )));
+                    }
+                    _ => {
+                        return Err(usage(
+                            "unexpected positional argument for authgroup set (secrets must never be passed as positional arguments)",
+                        ));
+                    }
+                }
+            }
+            let remote_user = remote_user.ok_or_else(|| {
+                usage("mandatory option --remote-user is missing for authgroup set")
+            })?;
+            if remote_user.trim().is_empty() || remote_user.chars().any(char::is_control) {
+                return Err(usage("--remote-user must be a non-empty username"));
+            }
+            if let Some(ref u) = umap
+                && (u.trim().is_empty() || u.chars().any(char::is_control))
+            {
+                return Err(usage("--umap must be a non-empty local username"));
+            }
+            if password.is_none() && ssh_key.is_none() {
+                return Err(usage(
+                    "authgroup set requires at least one credential source (--password-stdin|--password-env|--password-file or --ssh-key-file|--ssh-key-stdin)",
+                ));
+            }
+            if passphrase.is_some() && ssh_key.is_none() {
+                return Err(usage(
+                    "--passphrase-env / --passphrase-stdin requires an SSH private key (--ssh-key-file or --ssh-key-stdin)",
+                ));
+            }
+            let stdin_count = [&password, &secondary_password, &ssh_key, &passphrase]
+                .into_iter()
+                .filter(|src| matches!(src, Some(OnboardingSecretSource::Stdin)))
+                .count();
+            if stdin_count > 1 {
+                return Err(usage(
+                    "at most one --*-stdin secret source may be used per authgroup set command; combine stdin with --*-env or --*-file for additional fields",
+                ));
+            }
+            Ok(OnboardingCommand::AuthgroupSet {
+                name,
+                remote_user,
+                umap,
+                password,
+                secondary_password,
+                ssh_key,
+                passphrase,
+                author,
+            })
+        }
+        other => Err(usage(format!(
+            "unknown authgroup subcommand '{}'",
+            option_name(other)
+        ))),
+    }
+}
+
+fn parse_device_add_onboarding(
+    id: DeviceId,
+    sub_args: &[String],
+) -> Result<OnboardingCommand, NorthError> {
+    let mut host = None;
+    let mut port = None;
+    let mut profile = None;
+    let mut ned_id = None;
+    let mut var_user = None;
+    let mut var_password = None;
+    let mut authgroup = None;
+    let mut host_fingerprint = None;
+    let mut fetch_host_keys = false;
+    let mut author = None;
+
+    let mut idx = 0usize;
+    while let Some(arg) = sub_args.get(idx) {
+        reject_if_inline_secret(arg)?;
+        match arg.as_str() {
+            "--host" => read_onboarding_value(sub_args, &mut idx, "--host", &mut host)?,
+            "--port" => {
+                if port.is_some() {
+                    return Err(usage("option --port is given twice"));
+                }
+                let mut raw = None;
+                read_onboarding_value(sub_args, &mut idx, "--port", &mut raw)?;
+                if let Some(v) = raw {
+                    let p: u16 =
+                        v.parse().ok().filter(|p| *p != 0).ok_or_else(|| {
+                            usage("option --port expects an integer from 1 to 65535")
+                        })?;
+                    port = Some(p);
+                }
+            }
+            "--profile" => read_onboarding_value(sub_args, &mut idx, "--profile", &mut profile)?,
+            "--ned-id" => read_onboarding_value(sub_args, &mut idx, "--ned-id", &mut ned_id)?,
+            "--var-user" => read_onboarding_value(sub_args, &mut idx, "--var-user", &mut var_user)?,
+            "--var-password" => {
+                read_onboarding_value(sub_args, &mut idx, "--var-password", &mut var_password)?
+            }
+            "--authgroup" => {
+                read_onboarding_value(sub_args, &mut idx, "--authgroup", &mut authgroup)?
+            }
+            "--host-fingerprint" => read_onboarding_value(
+                sub_args,
+                &mut idx,
+                "--host-fingerprint",
+                &mut host_fingerprint,
+            )?,
+            "--fetch-host-keys" => {
+                if fetch_host_keys {
+                    return Err(usage("option --fetch-host-keys is given twice"));
+                }
+                fetch_host_keys = true;
+                idx += 1;
+            }
+            "--author" => read_onboarding_value(sub_args, &mut idx, "--author", &mut author)?,
+            opt if opt.starts_with('-') => {
+                return Err(usage(format!(
+                    "unknown option '{}' for device add",
+                    option_name(opt)
+                )));
+            }
+            _ => return Err(usage("unexpected argument for device add")),
+        }
+    }
+
+    let host = host.ok_or_else(|| usage("mandatory option --host is missing for device add"))?;
+    let profile = profile
+        .or_else(|| ned_id.as_ref().map(|_| NED_ID_DEFAULT_PROFILE.to_owned()))
+        .ok_or_else(|| usage("mandatory option --profile is missing for device add"))?;
+
+    let credentials = match (authgroup, var_user, var_password) {
+        (Some(ag), None, None) => {
+            OnboardingDeviceCredentials::Authgroup(validate_authgroup_cli_name(&ag)?)
+        }
+        (Some(_), _, _) => {
+            return Err(usage(
+                "--authgroup cannot be combined with --var-user or --var-password",
+            ));
+        }
+        (None, Some(u), Some(p)) => {
+            if !valid_env_var_name(&u) || !valid_env_var_name(&p) {
+                return Err(usage(
+                    "--var-user and --var-password expect environment variable names ([A-Za-z_][A-Za-z0-9_]*)",
+                ));
+            }
+            OnboardingDeviceCredentials::Environment {
+                var_user: u,
+                var_password: p,
+            }
+        }
+        (None, _, _) => {
+            return Err(usage(
+                "device add requires either --authgroup <name> or both --var-user <VAR> and --var-password <VAR>",
+            ));
+        }
+    };
+
+    let host_key = match (host_fingerprint, fetch_host_keys) {
+        (Some(_), true) => {
+            return Err(usage(
+                "--host-fingerprint and --fetch-host-keys are mutually exclusive",
+            ));
+        }
+        (Some(fp), false) => OnboardingHostKeySource::Fingerprint(fp),
+        (None, true) => OnboardingHostKeySource::FetchHostKeys,
+        (None, false) => {
+            return Err(usage(
+                "device add requires either --host-fingerprint <SHA256:...> or --fetch-host-keys",
+            ));
+        }
+    };
+
+    Ok(OnboardingCommand::DeviceAdd {
+        id,
+        host,
+        port,
+        profile,
+        ned_id,
+        credentials,
+        host_key,
+        author,
+    })
+}
+
+fn parse_device_set_authgroup(
+    id: DeviceId,
+    sub_args: &[String],
+) -> Result<OnboardingCommand, NorthError> {
+    let Some(raw_ag) = sub_args.first() else {
+        return Err(usage("device <id> set-authgroup expects <authgroup>"));
+    };
+    reject_if_inline_secret(raw_ag)?;
+    if raw_ag.starts_with('-') {
+        return Err(usage(format!(
+            "device <id> set-authgroup expects <authgroup>, found option '{}'",
+            option_name(raw_ag)
+        )));
+    }
+    let authgroup = validate_authgroup_cli_name(raw_ag)?;
+    let mut author = None;
+    let rest = &sub_args[1..];
+    let mut idx = 0usize;
+    while let Some(arg) = rest.get(idx) {
+        reject_if_inline_secret(arg)?;
+        match arg.as_str() {
+            "--author" => read_onboarding_value(rest, &mut idx, "--author", &mut author)?,
+            opt if opt.starts_with('-') => {
+                return Err(usage(format!(
+                    "unknown option '{}' for device set-authgroup",
+                    option_name(opt)
+                )));
+            }
+            _ => return Err(usage("unexpected argument for device set-authgroup")),
+        }
+    }
+    Ok(OnboardingCommand::DeviceSetAuthgroup {
+        id,
+        authgroup,
+        author,
+    })
+}
+
+fn parse_device_fetch_host_keys(
+    id: DeviceId,
+    sub_args: &[String],
+) -> Result<OnboardingCommand, NorthError> {
+    let mut replace = false;
+    let mut author = None;
+    let mut idx = 0usize;
+    while let Some(arg) = sub_args.get(idx) {
+        reject_if_inline_secret(arg)?;
+        match arg.as_str() {
+            "--replace" => {
+                if replace {
+                    return Err(usage("option --replace is given twice"));
+                }
+                replace = true;
+                idx += 1;
+            }
+            "--author" => read_onboarding_value(sub_args, &mut idx, "--author", &mut author)?,
+            opt if opt.starts_with('-') => {
+                return Err(usage(format!(
+                    "unknown option '{}' for device fetch-host-keys",
+                    option_name(opt)
+                )));
+            }
+            _ => return Err(usage("unexpected argument for device fetch-host-keys")),
+        }
+    }
+    Ok(OnboardingCommand::DeviceFetchHostKeys {
+        id,
+        replace,
+        author,
+    })
+}
+
+fn parse_devices_fetch_host_keys(sub_args: &[String]) -> Result<OnboardingCommand, NorthError> {
+    let mut devices = Vec::new();
+    let mut replace = false;
+    let mut max_parallel = None;
+    let mut author = None;
+    let mut idx = 0usize;
+    while let Some(arg) = sub_args.get(idx) {
+        reject_if_inline_secret(arg)?;
+        match arg.as_str() {
+            "--device" => {
+                let Some(raw) = sub_args.get(idx + 1) else {
+                    return Err(usage("option --device expects a device <id>"));
+                };
+                if raw.starts_with("--") {
+                    return Err(usage("option --device expects a device <id>"));
+                }
+                let id = DeviceId::new(raw).map_err(|e| NorthError::Usage {
+                    message: format!("invalid device <id>: {e}"),
+                })?;
+                devices.push(id);
+                idx += 2;
+            }
+            "--replace" => {
+                if replace {
+                    return Err(usage("option --replace is given twice"));
+                }
+                replace = true;
+                idx += 1;
+            }
+            "--max-parallel" => {
+                if max_parallel.is_some() {
+                    return Err(usage("option --max-parallel is given twice"));
+                }
+                let mut raw = None;
+                read_onboarding_value(sub_args, &mut idx, "--max-parallel", &mut raw)?;
+                if let Some(v) = raw {
+                    let n: usize =
+                        v.parse()
+                            .ok()
+                            .filter(|n| (1..=64).contains(n))
+                            .ok_or_else(|| {
+                                usage("option --max-parallel expects an integer from 1 to 64")
+                            })?;
+                    max_parallel = Some(n);
+                }
+            }
+            "--author" => read_onboarding_value(sub_args, &mut idx, "--author", &mut author)?,
+            opt if opt.starts_with('-') => {
+                return Err(usage(format!(
+                    "unknown option '{}' for devices fetch-host-keys",
+                    option_name(opt)
+                )));
+            }
+            _ => return Err(usage("unexpected argument for devices fetch-host-keys")),
+        }
+    }
+    Ok(OnboardingCommand::DevicesFetchHostKeys {
+        devices,
+        replace,
+        max_parallel,
+        author,
+    })
+}
+
+fn read_single_line_secret<I: Read + ?Sized>(
+    source: &OnboardingSecretSource,
+    field_label: &str,
+    entry: &mut I,
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<nos_devices::authgroups::SecretBuffer, NorthError> {
+    let mut raw = match source {
+        OnboardingSecretSource::Stdin => {
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while buf.len() <= ONBOARDING_SECRET_MAX_BYTES + 1 {
+                match entry.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if byte[0] == b'\n' {
+                            break;
+                        }
+                        buf.push(byte[0]);
+                    }
+                    Err(e) => {
+                        return Err(NorthError::Io {
+                            path: PathBuf::from("standard input"),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            if buf.len() > ONBOARDING_SECRET_MAX_BYTES {
+                buf.fill(0);
+                std::hint::black_box(buf.as_slice());
+                return Err(usage(format!(
+                    "{field_label} read from standard input exceeds {ONBOARDING_SECRET_MAX_BYTES} bytes"
+                )));
+            }
+            let s = String::from_utf8(buf).map_err(|_| {
+                usage(format!(
+                    "{field_label} read from standard input is not UTF-8"
+                ))
+            })?;
+            s.trim_end_matches('\r').to_owned()
+        }
+        OnboardingSecretSource::Env(var_name) => env_lookup(var_name)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                usage(format!(
+                    "environment variable '{var_name}' for {field_label} is unset or empty"
+                ))
+            })?,
+        OnboardingSecretSource::File(path) => {
+            let mut bytes = read_bounded_file(path, ONBOARDING_SECRET_MAX_BYTES + 2, true)?;
+            let end = bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .unwrap_or(bytes.len());
+            bytes.truncate(end);
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            String::from_utf8(bytes).map_err(|_| NorthError::Io {
+                path: path.clone(),
+                message: format!("{field_label} file is not valid UTF-8"),
+            })?
+        }
+    };
+    if raw.is_empty() {
+        return Err(usage(format!("{field_label} must not be empty")));
+    }
+    if raw.len() > ONBOARDING_SECRET_MAX_BYTES {
+        let mut bytes = std::mem::take(&mut raw).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+        return Err(usage(format!(
+            "{field_label} exceeds {ONBOARDING_SECRET_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(nos_devices::authgroups::SecretBuffer::new(raw))
+}
+
+fn read_multiline_key_secret<I: Read + ?Sized>(
+    source: &OnboardingSecretSource,
+    entry: &mut I,
+) -> Result<nos_devices::authgroups::SecretBuffer, NorthError> {
+    let bytes = match source {
+        OnboardingSecretSource::Stdin => {
+            let mut buf = Vec::new();
+            entry
+                .take((ONBOARDING_SSH_KEY_MAX_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| NorthError::Io {
+                    path: PathBuf::from("standard input"),
+                    message: e.to_string(),
+                })?;
+            if buf.len() > ONBOARDING_SSH_KEY_MAX_BYTES {
+                let mut z = buf;
+                z.fill(0);
+                std::hint::black_box(&z);
+                return Err(usage(format!(
+                    "SSH private key read from standard input exceeds {ONBOARDING_SSH_KEY_MAX_BYTES} bytes"
+                )));
+            }
+            buf
+        }
+        OnboardingSecretSource::File(path) => {
+            read_bounded_file(path, ONBOARDING_SSH_KEY_MAX_BYTES, true)?
+        }
+        OnboardingSecretSource::Env(_) => {
+            return Err(usage(
+                "SSH private key does not accept an environment source",
+            ));
+        }
+    };
+    let text = String::from_utf8(bytes).map_err(|_| usage("SSH private key is not valid UTF-8"))?;
+    if text.trim().is_empty() {
+        return Err(usage("SSH private key must not be empty"));
+    }
+    Ok(nos_devices::authgroups::SecretBuffer::new(text))
+}
+
+/// Resolves any client-side secret inputs (`stdin`, `env`, `0600` files) for an onboarding command
+/// into an ephemeral map suitable for transmission over a local `0600` Unix control socket.
+pub fn pre_resolve_onboarding_secrets<I: Read + ?Sized>(
+    args: &[String],
+    entry: &mut I,
+) -> Result<std::collections::BTreeMap<String, String>, NorthError> {
+    pre_resolve_onboarding_secrets_with_env(args, entry, &|k| std::env::var(k).ok())
+}
+
+/// Like [`pre_resolve_onboarding_secrets`], with an injected environment lookup closure.
+pub fn pre_resolve_onboarding_secrets_with_env<I: Read + ?Sized>(
+    args: &[String],
+    entry: &mut I,
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<std::collections::BTreeMap<String, String>, NorthError> {
+    let cmd = parse_arguments_onboarding(args)?;
+    let mut map = std::collections::BTreeMap::new();
+    if let OnboardingCommand::AuthgroupSet {
+        password,
+        secondary_password,
+        ssh_key,
+        passphrase,
+        ..
+    } = cmd
+    {
+        if let Some(src) = password {
+            let sec = read_single_line_secret(&src, "password", entry, env_lookup)?;
+            map.insert("password".to_owned(), sec.expose().to_owned());
+        }
+        if let Some(src) = secondary_password {
+            let sec = read_single_line_secret(&src, "secondary-password", entry, env_lookup)?;
+            map.insert("secondary_password".to_owned(), sec.expose().to_owned());
+        }
+        if let Some(src) = ssh_key {
+            let sec = read_multiline_key_secret(&src, entry)?;
+            map.insert("ssh_key".to_owned(), sec.expose().to_owned());
+        }
+        if let Some(src) = passphrase {
+            let sec = read_single_line_secret(&src, "passphrase", entry, env_lookup)?;
+            map.insert("passphrase".to_owned(), sec.expose().to_owned());
+        }
+    }
+    Ok(map)
+}
+
+fn format_authgroup_entry_line(
+    label: &str,
+    summary: &nos_devices::authgroups::AuthgroupEntrySummary,
+) -> String {
+    let algo = summary.ssh_key_algorithm.as_deref().unwrap_or("-");
+    let fp = summary.ssh_public_key_fingerprint.as_deref().unwrap_or("-");
+    format!(
+        "  {label}: remote-user={} password={} secondary-password={} ssh-key={} algorithm={algo} fingerprint={fp}\n",
+        summary.remote_name,
+        yes_no(summary.has_password),
+        yes_no(summary.has_secondary_password),
+        yes_no(summary.has_ssh_key),
+    )
+}
+
+fn format_authgroup_detail(summary: &nos_devices::authgroups::AuthgroupSummary) -> String {
+    let mut out = format!("authgroup {}\n", summary.name);
+    if let Some(def) = &summary.default_map {
+        out.push_str(&format_authgroup_entry_line("default-map", def));
+    } else {
+        out.push_str("  default-map: none\n");
+    }
+    for (local_user, u_sum) in &summary.umap {
+        out.push_str(&format_authgroup_entry_line(
+            &format!("umap[{local_user}]"),
+            u_sum,
+        ));
+    }
+    out
+}
+
+/// Executes an F2 southbound onboarding command, resolving secrets from `entry` and the process
+/// environment.
+pub async fn execute_onboarding<
+    M: OnboardingEngine,
+    I: Read + ?Sized,
+    S: Write + ?Sized,
+    E: Write + ?Sized,
+>(
+    args: &[String],
+    engine: &M,
+    entry: &mut I,
+    output: &mut S,
+    errors: &mut E,
+) -> ExitCode {
+    let resolved = match pre_resolve_onboarding_secrets(args, entry) {
+        Ok(map) => map,
+        Err(e) => return failure(errors, e),
+    };
+    execute_onboarding_resolved(args, engine, &resolved, output, errors).await
+}
+
+/// Executes an F2 southbound onboarding command with a custom environment lookup function.
+pub async fn execute_onboarding_with_env<
+    M: OnboardingEngine,
+    I: Read + ?Sized,
+    S: Write + ?Sized,
+    E: Write + ?Sized,
+>(
+    args: &[String],
+    engine: &M,
+    entry: &mut I,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Sync),
+    output: &mut S,
+    errors: &mut E,
+) -> ExitCode {
+    let resolved = { pre_resolve_onboarding_secrets_with_env(args, entry, env_lookup) };
+    let resolved = match resolved {
+        Ok(map) => map,
+        Err(e) => return failure(errors, e),
+    };
+    execute_onboarding_resolved(args, engine, &resolved, output, errors).await
+}
+
+/// Executes an F2 southbound onboarding command using pre-resolved client secrets (used both
+/// directly and by the `control_socket` daemon handler).
+pub async fn execute_onboarding_resolved<
+    M: OnboardingEngine,
+    S: Write + ?Sized,
+    E: Write + ?Sized,
+>(
+    args: &[String],
+    engine: &M,
+    resolved_secrets: &std::collections::BTreeMap<String, String>,
+    output: &mut S,
+    errors: &mut E,
+) -> ExitCode {
+    let cmd = match parse_arguments_onboarding(args) {
+        Ok(c) => c,
+        Err(e) => return failure(errors, e),
+    };
+    let default_author = engine.author_by_default();
+
+    match cmd {
+        OnboardingCommand::AuthgroupList => match engine.list_authgroups().await {
+            Ok(mut list) => {
+                list.sort_by(|a, b| a.name.cmp(&b.name));
+                for item in &list {
+                    let def_user = item
+                        .default_map
+                        .as_ref()
+                        .map_or("-", |d| d.remote_name.as_str());
+                    let has_pw = item.default_map.as_ref().is_some_and(|d| d.has_password);
+                    let has_key = item.default_map.as_ref().is_some_and(|d| d.has_ssh_key);
+                    let fp = item
+                        .default_map
+                        .as_ref()
+                        .and_then(|d| d.ssh_public_key_fingerprint.as_deref())
+                        .unwrap_or("-");
+                    let umaps = if item.umap.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        item.umap.keys().cloned().collect::<Vec<_>>().join(",")
+                    };
+                    let _ = writeln!(
+                        output,
+                        "{}  default-user={}  password={}  ssh-key={}  fingerprint={}  umap={}",
+                        item.name,
+                        def_user,
+                        yes_no(has_pw),
+                        yes_no(has_key),
+                        fp,
+                        umaps
+                    );
+                }
+                ExitCode::Success
+            }
+            Err(e) => failure(errors, e),
+        },
+        OnboardingCommand::AuthgroupShow { name } => match engine.get_authgroup(&name).await {
+            Ok(Some(summary)) => {
+                let _ = write!(output, "{}", format_authgroup_detail(&summary));
+                ExitCode::Success
+            }
+            Ok(None) => failure(
+                errors,
+                NorthError::Device(Box::new(
+                    nos_devices::errors::DeviceError::UnknownAuthgroup {
+                        authgroup: name,
+                        device: None,
+                    },
+                )),
+            ),
+            Err(e) => failure(errors, e),
+        },
+        OnboardingCommand::AuthgroupSet {
+            name,
+            remote_user,
+            umap,
+            password,
+            secondary_password,
+            ssh_key,
+            passphrase,
+            author,
+        } => {
+            let get_secret = |key: &str, expected: bool| {
+                if !expected {
+                    return Ok(None);
+                }
+                resolved_secrets
+                    .get(key)
+                    .map(|s| Some(nos_devices::authgroups::SecretBuffer::new(s.clone())))
+                    .ok_or_else(|| usage(format!("missing pre-resolved secret for {key}")))
+            };
+            let entry_input = nos_devices::authgroups::AuthgroupEntryInput {
+                remote_name: remote_user,
+                remote_password: match get_secret("password", password.is_some()) {
+                    Ok(v) => v,
+                    Err(e) => return failure(errors, e),
+                },
+                remote_secondary_password: match get_secret(
+                    "secondary_password",
+                    secondary_password.is_some(),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return failure(errors, e),
+                },
+                ssh_private_key_pem: match get_secret("ssh_key", ssh_key.is_some()) {
+                    Ok(v) => v,
+                    Err(e) => return failure(errors, e),
+                },
+                ssh_passphrase: match get_secret("passphrase", passphrase.is_some()) {
+                    Ok(v) => v,
+                    Err(e) => return failure(errors, e),
+                },
+            };
+            let aut = author.as_deref().unwrap_or(&default_author);
+            match engine
+                .upsert_authgroup_entry(&name, umap.as_deref(), entry_input, aut)
+                .await
+            {
+                Ok((commit, summary)) => {
+                    let entry_sum = match umap.as_deref() {
+                        Some(u) => summary.umap.get(u),
+                        None => summary.default_map.as_ref(),
+                    };
+                    let fp_note = entry_sum
+                        .and_then(|s| s.ssh_public_key_fingerprint.as_deref())
+                        .map(|fp| format!(", ssh-key {fp}"))
+                        .unwrap_or_default();
+                    let target_note = match umap.as_deref() {
+                        Some(u) => format!("umap[{u}]"),
+                        None => "default-map".to_owned(),
+                    };
+                    let _ = writeln!(
+                        output,
+                        "authgroup {}: {} stored (encrypted, commit {commit}{fp_note})",
+                        summary.name, target_note
+                    );
+                    ExitCode::Success
+                }
+                Err(e) => failure(errors, e),
+            }
+        }
+        OnboardingCommand::AuthgroupRemove {
+            name,
+            force,
+            author,
+        } => {
+            let aut = author.as_deref().unwrap_or(&default_author);
+            match engine.delete_authgroup(&name, force, aut).await {
+                Ok(Some(commit)) => {
+                    let _ = writeln!(output, "authgroup {name}: removed (commit {commit})");
+                    ExitCode::Success
+                }
+                Ok(None) => failure(
+                    errors,
+                    NorthError::Device(Box::new(
+                        nos_devices::errors::DeviceError::UnknownAuthgroup {
+                            authgroup: name,
+                            device: None,
+                        },
+                    )),
+                ),
+                Err(e) => failure(errors, e),
+            }
+        }
+        OnboardingCommand::DeviceAdd {
+            id,
+            host,
+            port,
+            profile,
+            ned_id,
+            credentials,
+            host_key,
+            author,
+        } => {
+            let effective_port = port.unwrap_or(830);
+            let identifiers = match credentials {
+                OnboardingDeviceCredentials::Environment {
+                    var_user,
+                    var_password,
+                } => nos_devices::inventory::CredentialsSource::Environment {
+                    user: var_user,
+                    password: var_password,
+                },
+                OnboardingDeviceCredentials::Authgroup(ag) => {
+                    match engine.get_authgroup(&ag).await {
+                        Ok(Some(_)) => nos_devices::inventory::CredentialsSource::Authgroup(ag),
+                        Ok(None) => {
+                            return failure(
+                                errors,
+                                NorthError::Device(Box::new(
+                                    nos_devices::errors::DeviceError::UnknownAuthgroup {
+                                        authgroup: ag,
+                                        device: Some(id),
+                                    },
+                                )),
+                            );
+                        }
+                        Err(e) => return failure(errors, e),
+                    }
+                }
+            };
+            let fingerprint_host = match host_key {
+                OnboardingHostKeySource::Fingerprint(fp) => fp,
+                OnboardingHostKeySource::FetchHostKeys => {
+                    match engine
+                        .probe_device_host_key(&host, effective_port, &profile)
+                        .await
+                    {
+                        Ok(fp) => fp,
+                        Err(e) => return failure(errors, e),
+                    }
+                }
+            };
+            let device = Device {
+                id: id.clone(),
+                host,
+                port: effective_port,
+                profile,
+                identifiers,
+                fingerprint_host: fingerprint_host.clone(),
+                capabilities: Vec::new(),
+            };
+            let aut = author.as_deref().unwrap_or(&default_author);
+            let res = match ned_id {
+                Some(ned) => engine.add_device_with_ned_id(device, &ned, aut).await,
+                None => engine.add_device(device, aut).await,
+            };
+            match res {
+                Ok(commit) => {
+                    let _ = writeln!(
+                        output,
+                        "{id}: added (commit {commit}, host-key {fingerprint_host})"
+                    );
+                    ExitCode::Success
+                }
+                Err(e) => failure(errors, e),
+            }
+        }
+        OnboardingCommand::DeviceSetAuthgroup {
+            id,
+            authgroup,
+            author,
+        } => {
+            let aut = author.as_deref().unwrap_or(&default_author);
+            match engine.set_device_authgroup(&id, &authgroup, aut).await {
+                Ok(Some(commit)) => {
+                    let _ = writeln!(
+                        output,
+                        "{id}: authgroup set to {authgroup} (commit {commit})"
+                    );
+                    ExitCode::Success
+                }
+                Ok(None) => {
+                    let _ = writeln!(output, "{id}: authgroup unchanged ({authgroup})");
+                    ExitCode::Success
+                }
+                Err(e) => failure(errors, e),
+            }
+        }
+        OnboardingCommand::DeviceFetchHostKeys {
+            id,
+            replace,
+            author,
+        } => {
+            let aut = author.as_deref().unwrap_or(&default_author);
+            match engine.fetch_device_host_key(&id, replace, aut).await {
+                Ok(OnboardingHostKeyOutcome::Updated {
+                    fingerprint,
+                    previous: Some(prev),
+                    rotated: true,
+                }) => {
+                    let _ = writeln!(
+                        output,
+                        "{id}: SSH host key rotated ({prev} -> {fingerprint})"
+                    );
+                    ExitCode::Success
+                }
+                Ok(OnboardingHostKeyOutcome::Updated { fingerprint, .. }) => {
+                    let _ = writeln!(output, "{id}: SSH host key recorded ({fingerprint})");
+                    ExitCode::Success
+                }
+                Ok(OnboardingHostKeyOutcome::Unchanged { fingerprint }) => {
+                    let _ = writeln!(output, "{id}: SSH host key unchanged ({fingerprint})");
+                    ExitCode::Success
+                }
+                Ok(OnboardingHostKeyOutcome::ChangedRefused { expected, received }) => {
+                    let _ = writeln!(
+                        errors,
+                        "error: {id}: SSH host key changed (expected {expected}, received {received}); refused by strict TOFU policy (re-run with --replace to rotate)"
+                    );
+                    ExitCode::Device
+                }
+                Err(e) => failure(errors, e),
+            }
+        }
+        OnboardingCommand::DevicesFetchHostKeys {
+            devices,
+            replace,
+            max_parallel,
+            author,
+        } => {
+            let aut = author.as_deref().unwrap_or(&default_author);
+            let par = max_parallel.unwrap_or(16);
+            match engine
+                .fetch_devices_host_keys(&devices, replace, par, aut)
+                .await
+            {
+                Ok(items) => {
+                    let mut any_failed = false;
+                    for item in items {
+                        let id = &item.device;
+                        match item.outcome {
+                            Ok(OnboardingHostKeyOutcome::Updated {
+                                fingerprint,
+                                previous: Some(prev),
+                                rotated: true,
+                            }) => {
+                                let _ = writeln!(output, "{id}: rotated ({prev} -> {fingerprint})");
+                            }
+                            Ok(OnboardingHostKeyOutcome::Updated { fingerprint, .. }) => {
+                                let _ = writeln!(output, "{id}: updated ({fingerprint})");
+                            }
+                            Ok(OnboardingHostKeyOutcome::Unchanged { fingerprint }) => {
+                                let _ = writeln!(output, "{id}: unchanged ({fingerprint})");
+                            }
+                            Ok(OnboardingHostKeyOutcome::ChangedRefused { expected, received }) => {
+                                any_failed = true;
+                                let _ = writeln!(
+                                    errors,
+                                    "error: {id}: changed-refused (expected {expected}, received {received}; pass --replace to rotate)"
+                                );
+                            }
+                            Err(reason) => {
+                                any_failed = true;
+                                let _ = writeln!(errors, "error: {id}: {reason}");
+                            }
+                        }
+                    }
+                    if any_failed {
+                        ExitCode::Device
+                    } else {
+                        ExitCode::Success
+                    }
+                }
+                Err(e) => failure(errors, e),
+            }
+        }
+    }
+}

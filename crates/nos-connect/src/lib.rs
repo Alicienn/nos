@@ -4,6 +4,7 @@ pub mod errors;
 pub mod generic_cli;
 pub mod generic_cli_plugin;
 pub mod gnmi;
+pub mod local_schemas;
 pub mod netconf_client;
 pub mod netconf_transport;
 pub mod notifications;

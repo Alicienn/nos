@@ -210,8 +210,15 @@ fn current_traceparent() -> Option<String> {
 
 mod devices_projection;
 mod multi_device_plan;
+pub mod onboarding;
 mod preview_mask;
 mod service_north;
+
+pub use onboarding::{
+    CompiledSchemaCache, DEFAULT_COMPILED_SCHEMA_CACHE_CAPACITY,
+    DEFAULT_FETCH_HOST_KEYS_PARALLELISM, HostKeyBatchItem, HostKeyFetchOutcome, HostKeyFetchPolicy,
+    MAX_FETCH_HOST_KEYS_PARALLELISM, SharedSchemaKey, probe_host_key,
+};
 
 use crate::config::{AdaptersConfig, Configuration};
 
@@ -265,6 +272,10 @@ pub struct ServerCore {
     /// Planned inventory `ned-id` updates keyed by synthetic northbound plan id.
     inventory_ned_plans:
         Mutex<HashMap<nos_txn::tracked::IdTransaction, devices_projection::InventoryNedPlan>>,
+    /// Pending intercepted onboarding edits (`authgroups` and device `authgroup` bindings).
+    onboarding_candidate: Mutex<onboarding::OnboardingCandidateState>,
+    /// Planned onboarding writes keyed by synthetic northbound plan id.
+    onboarding_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, onboarding::OnboardingPlan>>,
 }
 
 /// Reads back, from the service properties annexes, what the callbacks kept with their instances.
@@ -578,6 +589,8 @@ impl ServerCore {
             rollback_annexes: Mutex::new(Vec::new()),
             inventory_ned_candidate: Mutex::new(BTreeMap::new()),
             inventory_ned_plans: Mutex::new(HashMap::new()),
+            onboarding_candidate: Mutex::new(onboarding::OnboardingCandidateState::default()),
+            onboarding_plans: Mutex::new(HashMap::new()),
         }
     }
 
@@ -2103,6 +2116,19 @@ impl ServerCore {
             ned_plans.remove(id);
         }
         expired.extend(expired_ned);
+        let mut onb_plans = self
+            .onboarding_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let expired_onb: Vec<_> = onb_plans
+            .iter()
+            .filter(|(_, plan)| plan.from_candidate)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &expired_onb {
+            onb_plans.remove(id);
+        }
+        expired.extend(expired_onb);
         self.candidate_plan_texts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -3199,12 +3225,25 @@ impl nos_north::tls::Core for ServerCore {
                                 }
                                 return self.register_inventory_ned_plan(ned_updates, false);
                             }
+                            let (onb_edits, remaining_after_onb) =
+                                self.split_onboarding_edition(edition)?;
+                            if !onb_edits.is_empty() {
+                                if remaining_after_onb.is_some() {
+                                    return Err(mixed_service_edit_error());
+                                }
+                                return self.register_onboarding_plan(onb_edits, false);
+                            }
                         }
                         ModificationTarget::Wanted(wanted) => {
                             if let Some(ned_updates) =
                                 self.extract_inventory_ned_wanted(wanted).await?
                             {
                                 return self.register_inventory_ned_plan(ned_updates, false);
+                            }
+                            if let Some(onb_edits) =
+                                self.extract_onboarding_wanted(wanted).await?
+                            {
+                                return self.register_onboarding_plan(onb_edits, false);
                             }
                         }
                     }
@@ -3344,6 +3383,10 @@ impl nos_north::tls::Core for ServerCore {
                     let pending_ned = self.pending_inventory_ned_updates();
                     if !pending_ned.is_empty() && server_config_write.is_none() {
                         return self.register_inventory_ned_plan(pending_ned, true);
+                    }
+                    let pending_onb = self.pending_onboarding_candidate();
+                    if !pending_onb.is_empty() && server_config_write.is_none() {
+                        return self.register_onboarding_plan(pending_onb, true);
                     }
                     if let Some(bytes) = server_config_write {
                         let plan = self.server_only_north_plan()?;
@@ -3566,6 +3609,16 @@ impl nos_north::tls::Core for ServerCore {
                     return self.apply_inventory_ned_plan(
                         plan.plan.id,
                         ned_plan,
+                        &identity,
+                        &options,
+                    );
+                }
+                if let Some(onboarding_plan) =
+                    self.take_onboarding_plan(&plan.plan.id, options.without_effect)
+                {
+                    return self.apply_onboarding_plan(
+                        plan.plan.id,
+                        onboarding_plan,
                         &identity,
                         &options,
                     );
@@ -4069,8 +4122,25 @@ impl nos_north::tls::Core for ServerCore {
                         }
                         handled_ned = true;
                     }
-                    let Some(edition_ref) = remaining_after_ned.as_ref() else {
+                    let Some(edition_after_ned) = remaining_after_ned.as_ref() else {
                         if handled_ned {
+                            modification.target =
+                                ModificationTarget::Edition(nos_data::merge::Edition {
+                                    schema: Arc::clone(&edition.schema),
+                                    roots: Vec::new(),
+                                });
+                        }
+                        continue;
+                    };
+                    let (onb_edits, remaining_after_onb) =
+                        self.split_onboarding_edition(edition_after_ned)?;
+                    let mut handled_onb = false;
+                    if !onb_edits.is_empty() {
+                        self.absorb_onboarding_candidate(onb_edits);
+                        handled_onb = true;
+                    }
+                    let Some(edition_ref) = remaining_after_onb.as_ref() else {
+                        if handled_ned || handled_onb {
                             modification.target =
                                 ModificationTarget::Edition(nos_data::merge::Edition {
                                     schema: Arc::clone(&edition.schema),
@@ -4087,7 +4157,7 @@ impl nos_north::tls::Core for ServerCore {
                         // schema, unmatched data belongs to the server configuration candidate.
                         continue;
                     }
-                    let handled = handled_ned || service.is_some() || other.is_some();
+                    let handled = handled_ned || handled_onb || service.is_some() || other.is_some();
                     if let Some(service) = service {
                         self.edit_service_candidate(&service)?;
                     }
@@ -4304,6 +4374,11 @@ impl nos_north::tls::Core for ServerCore {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
+            *self
+                .onboarding_candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                onboarding::OnboardingCandidateState::default();
             self.clear_service_candidate();
             self.invalidate_candidate_plans();
             Ok(())
@@ -4675,6 +4750,18 @@ impl nos_north::tls::Core for ServerCore {
                         .await;
                 }
                 let id = device.or(id_path);
+                if let Some(output) = self
+                    .try_execute_onboarding_operation(
+                        &identity,
+                        id.as_ref(),
+                        op_module.as_deref(),
+                        &name,
+                        &entry,
+                    )
+                    .await?
+                {
+                    return Ok(output);
+                }
                 match name.as_str() {
                     "sync-from" => {
                         self.keep_cluster_write()?;
@@ -6870,7 +6957,18 @@ impl ServerCore {
         }
         match request {
             DeviceRequest::Declare(record) => {
-                self.server.declare_device_cli(record, &author).map(simple)
+                let pending_ag = self
+                    .onboarding_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .authgroups
+                    .iter()
+                    .filter(|(_, edit)| !edit.deleted)
+                    .map(|(name, _)| name.clone())
+                    .collect::<BTreeSet<_>>();
+                self.server
+                    .declare_device_cli(record, &author, &pending_ag)
+                    .map(simple)
             }
             DeviceRequest::Remove(id) => {
                 let number_value = Engine::remove_device(&engine, &id, &author).await?;
@@ -7046,7 +7144,7 @@ impl Server {
             )
         })?;
         let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
-        let target = ssh_target_keyed(&eq)?;
+        let target = self.resolve_device_ssh_target(&eq, Some(author))?;
         let connector = NetconfConnector::per_profile(
             self.profile_for_device(&eq, profile)
                 .map_err(NorthError::Device)?,
@@ -7131,14 +7229,33 @@ impl Server {
         &self,
         mut record: nos_north::tls::NorthDeviceRecord,
         author: &str,
+        pending_authgroups: &BTreeSet<String>,
     ) -> Result<String, NorthError> {
         use nos_devices::inventory::{CredentialsSource, DeviceModification};
         let error = |e: DeviceError| NorthError::Device(Box::new(e));
         let inventory = Inventory::on(&self.store);
         let profiles = self.profile_names();
-        let source =
-            |(user, password): (String, String)| CredentialsSource::Environment { user, password };
         let id = record.id.clone();
+        let source = |(user, password): (String, String)| -> Result<CredentialsSource, NorthError> {
+            if user == "\u{1f}AUTHGROUP" {
+                let ag_name =
+                    nos_devices::authgroups::AuthgroupName::new(&password).map_err(error)?;
+                let exists = nos_devices::authgroups::AuthgroupStore::on(&self.store)
+                    .get_summary(&ag_name)
+                    .map_err(error)?
+                    .is_some()
+                    || pending_authgroups.contains(ag_name.as_str());
+                if !exists {
+                    return Err(error(DeviceError::UnknownAuthgroup {
+                        device: Some(id.clone()),
+                        authgroup: password,
+                    }));
+                }
+                Ok(CredentialsSource::Authgroup(password))
+            } else {
+                Ok(CredentialsSource::Environment { user, password })
+            }
+        };
         let pending_ned_id = match record.profile.take() {
             Some(value) => match value
                 .strip_prefix("\u{1f}NEDID:")
@@ -7183,7 +7300,7 @@ impl Server {
                 id.as_str(),
                 &address,
                 &profile,
-                source(identifiers),
+                source(identifiers)?,
                 FINGERPRINT_TO_RECOVER,
             )
             .map_err(error)?;
@@ -7212,7 +7329,7 @@ impl Server {
             port: record.port,
             profile: record.profile,
             fingerprint_host: None,
-            identifiers: record.identifiers.map(source),
+            identifiers: record.identifiers.map(source).transpose()?,
         };
         let changed = if let Some(ned_id) = ned_id.as_deref() {
             inventory.modify_and_set_ned_id(&id, modification, ned_id, &profiles, author, now())
@@ -7357,68 +7474,32 @@ impl Server {
         }
     }
 
-    /// `ssh fetch-host-keys`: reads the host key (verification happens **before** any authentication
-    /// and refuses the dummy fingerprint: the received key is in the error), then records its fingerprint.
+    /// `ssh fetch-host-keys`: probes the remote SSH host key without sending credentials and
+    /// reconciles it under strict TOFU policy.
     async fn recover_host_keys_cli(
         &self,
         id: &DeviceId,
         author: &str,
     ) -> Result<String, NorthError> {
-        use nos_connect::errors::ConnectionError;
-        use nos_connect::netconf_transport::{
-            Authentication, HostVerification, Secret, SshTarget, TransportNetconf,
-            TransportTimeouts,
-        };
-        use nos_devices::inventory::DeviceModification;
-        let error = |e: DeviceError| NorthError::Device(Box::new(e));
-        let inventory = Inventory::on(&self.store);
-        let device = inventory
-            .obtain(id)
-            .map_err(error)?
-            .ok_or_else(|| error(DeviceError::UnknownDevice { id: id.clone() }))?;
-        if self
-            .profiles
-            .obtain(&device.profile)
-            .and_then(adapter_settings)
-            .is_some()
+        match self
+            .fetch_device_host_key(id, onboarding::HostKeyFetchPolicy::TofuStrict, author)
+            .await?
         {
-            return Err(device_cli_error(format!(
-                "{id}: a device managed through an adapter has no SSH host key"
-            )));
+            onboarding::HostKeyFetchOutcome::Updated { fingerprint, .. } => {
+                Ok(format!("{id} : host key recorded {fingerprint}\n"))
+            }
+            onboarding::HostKeyFetchOutcome::Unchanged { fingerprint } => {
+                Ok(format!("{id} : host key unchanged {fingerprint}\n"))
+            }
+            onboarding::HostKeyFetchOutcome::ChangedRefused { expected, received } => {
+                Err(onboarding::onboarding_protocol_error(
+                    nos_north::errors::ErrorLabel::OperationFailed,
+                    format!(
+                        "{id} : host key changed (expected {expected}, received {received}); rerun with replace to rotate"
+                    ),
+                ))
+            }
         }
-        let mut target = SshTarget::new_value(
-            &device.host,
-            "nos-empreinte",
-            Authentication::Password(Secret::new(String::new())),
-            HostVerification::Fingerprint(FINGERPRINT_TO_RECOVER.to_owned()),
-        );
-        target.port = device.port;
-        let received_entry =
-            match TransportNetconf::connect_ssh(&target, TransportTimeouts::default()).await {
-                Err(e) => match e.cause() {
-                    ConnectionError::HostKeyRefused {
-                        fingerprint_received,
-                        ..
-                    } => fingerprint_received.clone(),
-                    _ => return Err(error(DeviceError::from_connection(id.clone(), e))),
-                },
-                Ok(_) => {
-                    return Err(device_cli_error(format!(
-                        "{id} : the host key could not be read"
-                    )));
-                }
-            };
-        if received_entry == device.fingerprint_host {
-            return Ok(format!("{id} : host key unchanged {received_entry}\n"));
-        }
-        let modification = DeviceModification {
-            fingerprint_host: Some(received_entry.clone()),
-            ..DeviceModification::default()
-        };
-        inventory
-            .modify(id, modification, &self.profile_names(), author, now())
-            .map_err(error)?;
-        Ok(format!("{id} : host key recorded {received_entry}\n"))
     }
 }
 
@@ -7487,6 +7568,10 @@ pub struct Server {
     profiles: ProfileRegistry,
     rejected_profiles: BTreeMap<String, String>,
     profiles_dir: PathBuf,
+    local_models_roots: Vec<PathBuf>,
+    yang_file_max_mib: u64,
+    compiled_schemas: onboarding::CompiledSchemaCache,
+    master_key_override: Mutex<Option<Arc<MasterKey>>>,
     cache: CacheSchemas,
     schemas: Mutex<SchemasState>,
     locks: LockManager,
@@ -7576,6 +7661,27 @@ impl Server {
     /// Returns a counted reference to the store for starting the Raft transport.
     pub fn shared_store(&self) -> Arc<Store> {
         Arc::clone(&self.store)
+    }
+
+    /// Configures an in-memory [`MasterKey`] on this server instance (used when embedding `Server`
+    /// without process-wide environment variables).
+    pub fn set_master_key(&self, key: MasterKey) {
+        *self
+            .master_key_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(key));
+    }
+
+    pub(super) fn effective_master_key(&self) -> Result<Option<Arc<MasterKey>>, NorthError> {
+        if let Some(key) = self
+            .master_key_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(Some(key));
+        }
+        optional_master_key().map(|opt| opt.map(Arc::new))
     }
 
     /// Attaches a package loader for commands run outside the daemon.
@@ -7687,7 +7793,7 @@ impl Server {
                     "NED migration requires a NETCONF device",
                 ));
             }
-            let target = ssh_target_keyed(&eq)?;
+            let target = self.resolve_device_ssh_target(&eq, Some(author))?;
             let connector = NetconfConnector::per_profile(profile.clone());
             let mut session =
                 tokio::time::timeout(Duration::from_secs(20), connector.open(&target, None))
@@ -8105,6 +8211,10 @@ impl Server {
             profiles,
             rejected_profiles,
             profiles_dir: configuration.profiles.clone(),
+            local_models_roots: configuration.local_models_roots.clone(),
+            yang_file_max_mib: configuration.yang_file_max_mib,
+            compiled_schemas: onboarding::CompiledSchemaCache::default(),
+            master_key_override: Mutex::new(None),
             cache,
             schemas: Mutex::new(SchemasState::default()),
             locks: LockManager::new(),
@@ -8189,7 +8299,7 @@ impl Server {
                 .map_err(NorthError::Device)?
                 .is_some()
         {
-            let target = ssh_target_keyed(&record)?;
+            let target = self.resolve_device_ssh_target(&record, Some(author))?;
             let connector = NetconfConnector::per_profile(
                 self.profile_for_device(&record, profile)
                     .map_err(NorthError::Device)?,
@@ -8657,6 +8767,9 @@ impl Server {
             self.publish_service_schema(&eq.id, &canonical);
             return Ok(canonical);
         }
+        if profile.modules.source == ModelSource::LocalDir {
+            return self.obtain_or_rebuild_local_dir_schema(eq, profile);
+        }
         if eq.capabilities.is_empty() {
             self.lock_schemas().by_device.remove(&eq.id);
             return Err(Box::new(DeviceError::UnknownCapabilities {
@@ -8887,7 +9000,26 @@ impl Server {
                 .obtain_or_rebuild_schema(&eq, profile)
                 .map_err(NorthError::Device);
         }
-        let target = ssh_target_keyed(&eq)?;
+        if profile.modules.source == ModelSource::LocalDir
+            && profile
+                .extensions
+                .local_models
+                .as_ref()
+                .is_some_and(|lm| !lm.fallback_get_schema)
+            && (eq.fingerprint_host.trim().is_empty()
+                || eq.fingerprint_host == FINGERPRINT_TO_RECOVER)
+        {
+            let schema = self
+                .load_models_from_local_dir::<<NetconfConnector as Connector>::Session>(
+                    &eq.id,
+                    profile,
+                    None,
+                    &eq.capabilities,
+                )
+                .await?;
+            return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), schema));
+        }
+        let target = self.resolve_device_ssh_target(&eq, Some(author))?;
         let connector = NetconfConnector::per_profile(
             self.profile_for_device(&eq, profile)
                 .map_err(NorthError::Device)?,
@@ -8908,6 +9040,23 @@ impl Server {
             Ok(schema)
         } else if let Some(ctx) = schema_existing {
             Ok(ctx)
+        } else if profile.modules.source == ModelSource::LocalDir {
+            match self
+                .load_models_from_local_dir(&eq.id, profile, Some(&mut session), &caps)
+                .await
+            {
+                Ok(ctx) => Ok(ctx),
+                Err(err) => {
+                    if let Err(close_err) = session.close().await {
+                        tracing::warn!(
+                            device = %eq.id,
+                            error = %close_err,
+                            "failed to close NETCONF session"
+                        );
+                    }
+                    return Err(err);
+                }
+            }
         } else {
             let mut cache = self.cache.clone();
             nos_devices::sync::load_models(&eq.id, &mut session, profile, &mut cache).await
@@ -9007,7 +9156,7 @@ impl Server {
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.sync_from_adapter(&eq, adapter, author).await;
         }
-        let target = ssh_target_keyed(&eq)?;
+        let target = self.resolve_device_ssh_target(&eq, Some(author))?;
         let connector = NetconfConnector::per_profile(
             self.profile_for_device(&eq, profile)
                 .map_err(NorthError::Device)?,
@@ -9033,6 +9182,24 @@ impl Server {
 
         let schema = match schema_already_ready {
             Some(ctx) => ctx,
+            None if profile.modules.source == ModelSource::LocalDir => {
+                match self
+                    .load_models_from_local_dir(&eq.id, profile, Some(&mut session), &caps_session)
+                    .await
+                {
+                    Ok(ctx) => ctx,
+                    Err(err) => {
+                        if let Err(err_ferm) = session.close().await {
+                            tracing::warn!(
+                                device = %eq.id,
+                                error = %err_ferm,
+                                "failed to close NETCONF session"
+                            );
+                        }
+                        return Err(err);
+                    }
+                }
+            }
             None => {
                 let mut cache = self.cache.clone();
                 match nos_devices::sync::load_models(&eq.id, &mut session, profile, &mut cache)
@@ -9161,14 +9328,14 @@ impl Server {
             self.profile_for_device(&eq, profile)
                 .map_err(NorthError::Device)?,
         );
-        let key = optional_master_key()?;
+        let key = self.effective_master_key()?;
         nos_devices::drifts::verify_drifts_with_key(
             &connector,
             &eq,
             None,
             &schema,
             &self.store,
-            key.as_ref(),
+            key.as_deref(),
         )
         .await
         .map_err(|e| NorthError::Device(Box::new(e)))
@@ -9347,7 +9514,7 @@ impl Server {
             message: message.to_owned(),
             schema: Arc::clone(&schema),
             settings,
-            master_key: optional_master_key()?.map(Arc::new),
+            master_key: self.effective_master_key()?,
         };
         // This path explicitly calls `NetconfConnector`; the other transports are
         // wired by later packages, even if the profile declares several.
@@ -9742,6 +9909,7 @@ impl Server {
             .collect();
         let mut lines = Vec::with_capacity(devices.len());
         let mut ned_ids = BTreeMap::<String, String>::new();
+        let mut dev_authgroups = BTreeMap::<String, String>::new();
         for device in devices {
             if let Ok(Some(ned_id)) = Inventory::on(&self.store).ned_id(&device.id)
                 && let Some((namespace, _)) = ned_id.rsplit_once(':')
@@ -9749,6 +9917,12 @@ impl Server {
             {
                 ned_ids.insert(device.id.as_str().to_owned(), ned_id);
             }
+            let ag = match &device.identifiers {
+                nos_devices::inventory::CredentialsSource::Authgroup(name) => name.clone(),
+                nos_devices::inventory::CredentialsSource::Environment { .. }
+                | nos_devices::inventory::CredentialsSource::Digits(_) => "default".to_owned(),
+            };
+            dev_authgroups.insert(device.id.as_str().to_owned(), ag);
             lines.push(nos_compat::ncs_models::InventoryLine {
                 name: device.id.as_str().to_owned(),
                 address: device.host,
@@ -9772,7 +9946,11 @@ impl Server {
                 if has_authgroup
                     && let Ok(path) = nos_data::path::DataPath::parse(&format!("{base}/authgroup"))
                 {
-                    let _ = data.define_text(&path, "default");
+                    let ag = dev_authgroups
+                        .get(&line.name)
+                        .map(String::as_str)
+                        .unwrap_or("default");
+                    let _ = data.define_text(&path, ag);
                 }
                 if has_admin_state
                     && let Ok(path) =
@@ -11558,7 +11736,7 @@ impl Server {
             let schema_device = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(NorthError::Device)?;
-            let target = ssh_target_keyed(&record)?;
+            let target = self.resolve_device_ssh_target(&record, None)?;
             let connector = NetconfConnector::per_profile(
                 self.profile_for_device(&record, profile)
                     .map_err(NorthError::Device)?,
@@ -11846,15 +12024,6 @@ fn read_mandatory_annex(store: &Store, key: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| anyhow::anyhow!("memory annex listed but missing : {key}"))
 }
 
-/// SSH target of a device, with the master key when one is configured: encrypted credentials
-/// work for every command that opens a connection (sync-from, check-sync, load-models...).
-fn ssh_target_keyed(
-    device: &Device,
-) -> Result<nos_connect::netconf_transport::SshTarget, NorthError> {
-    let key = optional_master_key()?;
-    Inventory::ssh_target_opt(device, key.as_ref()).map_err(|e| NorthError::Device(Box::new(e)))
-}
-
 fn optional_master_key() -> Result<Option<MasterKey>, NorthError> {
     let configured = std::env::var_os(nos_devices::identifiers::MASTER_KEY_VARIABLE).is_some()
         || std::env::var_os(nos_devices::identifiers::MASTER_KEY_FILE_VARIABLE).is_some();
@@ -11967,14 +12136,10 @@ impl TransactionExecutor for Server {
         if let Some(actor) = rules_actor.as_ref() {
             context = self.with_security_rules(context, actor, plan);
         }
-        let key = if std::env::var_os(nos_devices::identifiers::MASTER_KEY_VARIABLE).is_some()
-            || std::env::var_os(nos_devices::identifiers::MASTER_KEY_FILE_VARIABLE).is_some()
-        {
-            Some(MasterKey::from_environment().map_err(|e| memory_storage_error(e.to_string()))?)
-        } else {
-            None
-        };
-        if let Some(key) = key.as_ref() {
+        let key = self
+            .effective_master_key()
+            .map_err(|e| memory_storage_error(e.to_string()))?;
+        if let Some(key) = key.as_deref() {
             context = context.with_master_key(key);
         }
         let ids: Vec<DeviceId> = plan
@@ -14223,13 +14388,20 @@ impl crate::lsa_wiring::LowerTargets for Server {
         let target = match &record.identifiers {
             CredentialsSource::Environment { .. } => Inventory::ssh_target(&record),
             CredentialsSource::Digits(_) => {
-                let key = optional_master_key()
+                let key = self
+                    .effective_master_key()
                     .map_err(|error| describe_failure(&error))?
                     .ok_or_else(|| {
                         "the credentials of the lower node are encrypted and no master key is configured"
                             .to_owned()
                     })?;
                 Inventory::ssh_target_with(&record, &key)
+            }
+            CredentialsSource::Authgroup(_) => {
+                let key = self
+                    .effective_master_key()
+                    .map_err(|error| describe_failure(&error))?;
+                Inventory::on(&self.store).resolve_ssh_target(&record, key.as_deref(), None)
             }
         }
         .map_err(|error| describe_failure(&error))?;
@@ -14350,8 +14522,8 @@ impl Server {
             TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
                 .with_audit(&self.audit_log)
                 .with_settings(self.settings.clone());
-        let key = optional_master_key()?;
-        if let Some(key) = key.as_ref() {
+        let key = self.effective_master_key()?;
+        if let Some(key) = key.as_deref() {
             context = context.with_master_key(key);
         }
         let ids: Vec<DeviceId> = targets.iter().map(|(id, _)| id.clone()).collect();
@@ -14418,8 +14590,8 @@ impl TransactionsEngine for Server {
         if let Some(actor) = rules_actor.as_ref() {
             context = self.with_security_rules(context, actor, plan);
         }
-        let key = optional_master_key()?;
-        if let Some(key) = key.as_ref() {
+        let key = self.effective_master_key()?;
+        if let Some(key) = key.as_deref() {
             context = context.with_master_key(key);
         }
         let ids: Vec<DeviceId> = plan
@@ -14466,8 +14638,8 @@ impl TransactionsEngine for Server {
         let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
             .with_audit(&self.audit_log)
             .with_settings(self.settings.clone());
-        let key = optional_master_key()?;
-        if let Some(key) = key.as_ref() {
+        let key = self.effective_master_key()?;
+        if let Some(key) = key.as_deref() {
             ctx = ctx.with_master_key(key);
         }
         let identifier = self
@@ -14517,8 +14689,8 @@ impl TransactionsEngine for Server {
             .with_audit(&self.audit_log)
             .with_settings(self.settings.clone())
             .with_return_verifier(self);
-        let key = optional_master_key()?;
-        if let Some(key) = key.as_ref() {
+        let key = self.effective_master_key()?;
+        if let Some(key) = key.as_deref() {
             ctx = ctx.with_master_key(key);
         }
         nos_txn::transaction::resume_transactions(&ctx, author, overwrite)
@@ -15427,6 +15599,14 @@ impl Server {
                     secret_vars.insert("password".to_owned(), GNMI_DIGITS_PASS_KEY.to_owned());
                     digits = Some(encrypted.clone());
                 }
+                nos_devices::inventory::CredentialsSource::Authgroup(name) => {
+                    return Err(Box::new(DeviceError::IncompatibleProfile {
+                        device: eq.id.clone(),
+                        reason: format!(
+                            "gNMI adapter credentials do not use SSH authgroup '{name}'"
+                        ),
+                    }));
+                }
             }
         }
         Ok(Some(AdapterDevice {
@@ -15510,7 +15690,7 @@ impl Server {
         id: &DeviceId,
         digits: &nos_devices::identifiers::EncryptedCredentials,
     ) -> Result<nos_adapter::credentials::Credentials, NorthError> {
-        let key = optional_master_key()?.ok_or_else(|| {
+        let key = self.effective_master_key()?.ok_or_else(|| {
             NorthError::Device(Box::new(DeviceError::AbsentCredentials {
                 device: id.clone(),
                 variable: nos_devices::identifiers::MASTER_KEY_VARIABLE.to_owned(),
@@ -16437,8 +16617,8 @@ impl Server {
         let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
             .with_audit(&self.audit_log)
             .with_settings(self.settings.clone());
-        let key = optional_master_key()?;
-        if let Some(key) = key.as_ref() {
+        let key = self.effective_master_key()?;
+        if let Some(key) = key.as_deref() {
             ctx = ctx.with_master_key(key);
         }
         let identifier = self

@@ -759,6 +759,11 @@ pub fn exit_code_device(error: &DeviceError) -> ExitCode {
         DeviceError::InvalidMasterKey { .. } | DeviceError::InvalidModification { .. } => {
             ExitCode::Usage
         }
+        // F2 (Southbound Onboarding authgroups).
+        DeviceError::UnknownAuthgroup { .. } => ExitCode::UnknownDevice,
+        DeviceError::InvalidAuthgroup { .. } | DeviceError::AuthgroupInUse { .. } => {
+            ExitCode::Usage
+        }
     }
 }
 

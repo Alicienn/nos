@@ -84,6 +84,7 @@ impl ServerCore {
         }
         let mut lines = Vec::<InventoryLine>::new();
         let mut ned_ids = std::collections::BTreeMap::<String, String>::new();
+        let mut authgroups = std::collections::BTreeMap::<String, String>::new();
         for device in self.server.list_devices().await? {
             let ned_id = nos_devices::inventory::Inventory::on(&self.server.store)
                 .ned_id(&device.id)
@@ -91,6 +92,10 @@ impl ServerCore {
             if let Some(ned_id) = ned_id {
                 ned_ids.insert(device.id.as_str().to_owned(), ned_id);
             }
+            authgroups.insert(
+                device.id.as_str().to_owned(),
+                self.projected_device_authgroup(&device, candidate),
+            );
             lines.push(InventoryLine {
                 name: device.id.as_str().to_owned(),
                 address: device.host,
@@ -139,7 +144,11 @@ impl ServerCore {
                 .is_ok()
                 && let Ok(path) = DataPath::parse(&format!("{base}/authgroup"))
             {
-                let _ = tree.define_text(&path, "default");
+                let ag = authgroups
+                    .get(&line.name)
+                    .map(String::as_str)
+                    .unwrap_or("default");
+                let _ = tree.define_text(&path, ag);
             }
             if let Ok(id) = DeviceId::new(&line.name)
                 && let Some(warning) = self.server.ned_warning_text(&id)
@@ -156,6 +165,9 @@ impl ServerCore {
                 continue;
             }
             self.add_device_config(tree, &line.name, &base).await?;
+        }
+        if wanted.is_none() {
+            self.project_authgroups_into(tree, candidate)?;
         }
         Ok(())
     }

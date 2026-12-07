@@ -236,6 +236,36 @@ pub enum DeviceError {
         /// Rule not respected.
         reason: String,
     },
+
+    /// F2: the requested authgroup does not exist in `nos-store`.
+    #[error("authgroup '{authgroup}' not found{}", device_option_text(.device))]
+    UnknownAuthgroup {
+        /// Name of the missing authgroup.
+        authgroup: String,
+        /// Referencing device, when resolved for a specific device.
+        device: Option<DeviceId>,
+    },
+
+    /// F2: an authgroup definition, name, or entry is invalid (never repeats a secret).
+    #[error("invalid authgroup '{authgroup}': {reason}")]
+    InvalidAuthgroup {
+        /// Name of the authgroup (or input string if name validation failed).
+        authgroup: String,
+        /// Validation failure reason, without secrets.
+        reason: String,
+    },
+
+    /// F2: deleting an authgroup without `force` was refused because devices still reference it.
+    #[error(
+        "authgroup '{authgroup}' is in use by device(s): {}",
+        format_device_list(.devices)
+    )]
+    AuthgroupInUse {
+        /// Name of the referenced authgroup.
+        authgroup: String,
+        /// Sorted list of devices referencing this authgroup.
+        devices: Vec<DeviceId>,
+    },
 }
 
 /// Fleet scheduling errors specific to J8. They remain distinct from [`DeviceError`] to preserve the
@@ -326,6 +356,14 @@ fn device_option_text(e: &Option<DeviceId>) -> String {
         Some(id) => format!(" (device {id})"),
         None => String::new(),
     }
+}
+
+fn format_device_list(devices: &[DeviceId]) -> String {
+    devices
+        .iter()
+        .map(DeviceId::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl DeviceError {

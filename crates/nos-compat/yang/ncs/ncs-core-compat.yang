@@ -275,6 +275,29 @@ module tailf-ncs {
         leaf ned-warning { type string; }
       }
       anydata config;
+      container ssh {
+        action fetch-host-keys {
+          input {
+            leaf replace {
+              type boolean;
+              default false;
+            }
+          }
+          output {
+            leaf fetch-result {
+              type enumeration {
+                enum updated;
+                enum unchanged;
+                enum changed-refused;
+                enum failed;
+              }
+            }
+            leaf fingerprint { type string; }
+            leaf previous-fingerprint { type string; }
+            leaf info { type string; }
+          }
+        }
+      }
       action migrate {
         input { uses ned-migration-input; }
         output { uses ned-migration-output; }
@@ -346,6 +369,38 @@ module tailf-ncs {
         uses ned-migration-output;
       }
     }
+    action fetch-ssh-host-keys {
+      input {
+        leaf-list device {
+          type leafref { path "/ncs:devices/ncs:device/ncs:name"; }
+        }
+        leaf replace {
+          type boolean;
+          default false;
+        }
+        leaf max-parallel {
+          type uint16 { range "1..64"; }
+          default 16;
+        }
+      }
+      output {
+        list fetch-result {
+          key device;
+          leaf device { type string; }
+          leaf result {
+            type enumeration {
+              enum updated;
+              enum unchanged;
+              enum changed-refused;
+              enum failed;
+            }
+          }
+          leaf fingerprint { type string; }
+          leaf previous-fingerprint { type string; }
+          leaf info { type string; }
+        }
+      }
+    }
     list device-group {
       key name;
       leaf name { type string; }
@@ -357,12 +412,85 @@ module tailf-ncs {
         key name;
         leaf name { type string; }
         leaf umap { type string; }
+        container default-map {
+          leaf remote-name { type string; }
+          leaf remote-password {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf remote-secondary-password {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf private-key {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf passphrase {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf password-configured {
+            type boolean;
+            config false;
+          }
+          leaf secondary-password-configured {
+            type boolean;
+            config false;
+          }
+          leaf ssh-key-configured {
+            type boolean;
+            config false;
+          }
+          leaf ssh-key-algorithm {
+            type string;
+            config false;
+          }
+          leaf ssh-key-fingerprint {
+            type string;
+            config false;
+          }
+        }
         list user {
           key name;
           leaf name { type string; }
           leaf remote-name { type string; }
-          leaf remote-password { type string; }
-          leaf remote-secondary-password { type string; }
+          leaf remote-password {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf remote-secondary-password {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf private-key {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf passphrase {
+            type string;
+            tailf:suppress-echo;
+          }
+          leaf password-configured {
+            type boolean;
+            config false;
+          }
+          leaf secondary-password-configured {
+            type boolean;
+            config false;
+          }
+          leaf ssh-key-configured {
+            type boolean;
+            config false;
+          }
+          leaf ssh-key-algorithm {
+            type string;
+            config false;
+          }
+          leaf ssh-key-fingerprint {
+            type string;
+            config false;
+          }
         }
       }
     }
