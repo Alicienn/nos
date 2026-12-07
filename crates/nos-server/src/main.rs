@@ -201,10 +201,10 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
             .await
             .map_err(|e| anyhow::anyhow!("loading packages : {e}"))?;
         server.attach_loader_j6(loader);
-    } else if j6
-        && command.first().map(String::as_str) == Some("packages")
-        && command.get(1).map(String::as_str) == Some("list")
-        && !configuration.effective_package_paths().is_empty()
+    } else if matches!(
+        command.as_slice(),
+        [first, second, ..] if first == "packages" && second == "list"
+    ) && !configuration.effective_package_paths().is_empty()
     {
         static NEXT_OFFLINE_J6: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let temp_state = std::env::temp_dir().join(format!(
@@ -1208,13 +1208,11 @@ fn read_bounded_tls_file(path: &std::path::Path, nature: &str) -> anyhow::Result
 }
 
 fn is_serve_invocation(arguments: &[String]) -> bool {
-    let mut index = 0;
-    while index < arguments.len() {
-        match arguments[index].as_str() {
+    let mut iter = arguments.iter().map(String::as_str);
+    while let Some(argument) = iter.next() {
+        match argument {
             "serve" => return true,
-            "--with-package-reload" | "--with-package-reload-force" | "--with-reload-packages" => {
-                index += 1;
-            }
+            "--with-package-reload" | "--with-package-reload-force" | "--with-reload-packages" => {}
             "--config"
             | "--data"
             | "--schema-cache"
@@ -1229,7 +1227,9 @@ fn is_serve_invocation(arguments: &[String]) -> bool {
             | "--confirm-timeout"
             | "--lock-timeout"
             | "--parallelism" => {
-                index += 2;
+                if iter.next().is_none() {
+                    return false;
+                }
             }
             _ => return false,
         }
@@ -1238,15 +1238,15 @@ fn is_serve_invocation(arguments: &[String]) -> bool {
 }
 
 fn subcommand_requests_help(command: &[String]) -> Option<String> {
-    let mut index = 0;
-    while index < command.len() {
-        match command[index].as_str() {
+    let mut iter = command.iter().map(String::as_str);
+    while let Some(argument) = iter.next() {
+        match argument {
             "--message" | "--reason" | "--author" | "--set" | "--delete" | "--file"
             | "--format" | "--fingerprint" | "--host" | "--port" | "--profile" | "--ned-id"
             | "--host-fingerprint" | "--var-user" | "--var-password" | "--device" | "--limit"
             | "--password-file" | "--brand" | "--model" | "--family" | "--version"
             | "--persist" | "--persist-id" | "--path" | "--since" | "--until" => {
-                index += 2;
+                let _ = iter.next();
             }
             "--help" | "-h" => {
                 let text = if is_generate_profile_command(command) {
@@ -1260,7 +1260,7 @@ fn subcommand_requests_help(command: &[String]) -> Option<String> {
                 };
                 return Some(text);
             }
-            _ => index += 1,
+            _ => {}
         }
     }
     None
@@ -1442,12 +1442,12 @@ async fn try_execute_via_control_socket(
     write_control_frame(&mut stream, encoded.as_bytes()).await?;
     let raw_resp = read_control_frame(&mut stream).await?;
     let response: ControlResponse = yaml_serde::from_slice(&raw_resp)?;
-    if !response.stdout.is_empty() {
+    {
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(response.stdout.as_bytes());
         let _ = out.flush();
     }
-    if !response.stderr.is_empty() {
+    {
         let mut err = std::io::stderr().lock();
         let _ = err.write_all(response.stderr.as_bytes());
         let _ = err.flush();
@@ -2222,5 +2222,55 @@ mod tests {
         assert!(err.contains("broken-router"), "{err}");
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn serve_invocation_and_subcommand_help_detection_cover_flags_and_values() {
+        let vec_str = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        assert!(!is_serve_invocation(&vec_str(&[])));
+        assert!(is_serve_invocation(&vec_str(&["serve"])));
+        assert!(is_serve_invocation(&vec_str(&[
+            "--with-package-reload",
+            "--config",
+            "cfg.yaml",
+            "--data",
+            "/tmp/d",
+            "serve",
+        ])));
+        assert!(!is_serve_invocation(&vec_str(&["--config"])));
+        assert!(!is_serve_invocation(&vec_str(&[
+            "service",
+            "create",
+            "--message",
+            "serve",
+        ])));
+
+        assert!(subcommand_requests_help(&vec_str(&["device", "list"])).is_none());
+        assert!(
+            subcommand_requests_help(&vec_str(&["service", "create", "--message", "--help"]))
+                .is_none()
+        );
+        let svc_help = subcommand_requests_help(&vec_str(&["service", "create", "--help"]))
+            .expect("service help");
+        assert!(svc_help.contains("service create"), "{svc_help}");
+        let pkg_help =
+            subcommand_requests_help(&vec_str(&["packages", "list", "-h"])).expect("packages help");
+        assert!(pkg_help.contains("packages"), "{pkg_help}");
+        let prof_help = subcommand_requests_help(&vec_str(&[
+            "device",
+            "r1",
+            "generate-profile",
+            "p1",
+            "--help",
+        ]))
+        .expect("generate-profile help");
+        assert!(prof_help.contains("generate-profile"), "{prof_help}");
+        let gen_help =
+            subcommand_requests_help(&vec_str(&["device", "--help"])).expect("general cli help");
+        assert!(
+            gen_help.contains("Daemon and validation commands"),
+            "{gen_help}"
+        );
     }
 }

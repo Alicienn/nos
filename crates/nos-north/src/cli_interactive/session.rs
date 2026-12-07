@@ -894,38 +894,30 @@ fn parse_service_command(
     let args = &tokens[2..];
     if sub.eq_ignore_ascii_case("check-sync") {
         return Some(match args {
-            [point, key] if !point.is_empty() && !key.is_empty() => {
-                Ok(crate::tls::ServiceRequest::CheckSync {
-                    point: point.clone(),
-                    key: key.clone(),
-                })
-            }
+            [point, key] => Ok(crate::tls::ServiceRequest::CheckSync {
+                point: point.clone(),
+                key: key.clone(),
+            }),
             _ => Err("usage: services check-sync <service-point> <key>".to_owned()),
         });
     }
     if sub.eq_ignore_ascii_case("get-modifications") {
         return Some(match args {
-            [point, key] if !point.is_empty() && !key.is_empty() => {
-                Ok(crate::tls::ServiceRequest::GetModifications {
-                    point: point.clone(),
-                    key: key.clone(),
-                })
-            }
+            [point, key] => Ok(crate::tls::ServiceRequest::GetModifications {
+                point: point.clone(),
+                key: key.clone(),
+            }),
             _ => Err("usage: services get-modifications <service-point> <key>".to_owned()),
         });
     }
     if sub.eq_ignore_ascii_case("re-deploy") {
         return Some(match args {
-            [point, key] if !point.is_empty() && !key.is_empty() => {
-                Ok(crate::tls::ServiceRequest::Redeploy {
-                    point: point.clone(),
-                    key: key.clone(),
-                    dry_run: false,
-                })
-            }
-            [point, key, flag]
-                if !point.is_empty() && !key.is_empty() && flag.eq_ignore_ascii_case("dry-run") =>
-            {
+            [point, key] => Ok(crate::tls::ServiceRequest::Redeploy {
+                point: point.clone(),
+                key: key.clone(),
+                dry_run: false,
+            }),
+            [point, key, flag] if flag.eq_ignore_ascii_case("dry-run") => {
                 Ok(crate::tls::ServiceRequest::Redeploy {
                     point: point.clone(),
                     key: key.clone(),
@@ -4954,9 +4946,7 @@ impl SessionCli {
                             Ok(Some(dev_tree)) if !dev_tree.roots().is_empty() => {
                                 device_trees.push((id, dev_tree));
                             }
-                            Ok(_) => {}
-                            Err(err) if is_access_denied(&err) => {}
-                            Err(_) => {}
+                            _ => {}
                         }
                     }
                 }
@@ -8202,6 +8192,83 @@ module dev-cfg {
             let (bye, closed_op) = run_cmd(&mut s, "quit").await;
             assert!(closed_op, "{bye:?}");
             assert!(bye.contains("Session closed."), "{bye:?}");
+        }
+
+        #[tokio::test]
+        async fn service_proposals_and_readonly_operational_commands_cover_all_branches() {
+            let core = Lot4Core::new(None);
+
+            // Read-only `noc-n1` can still run `help` in operational mode, while `commit` gets access denied,
+            // and `services ?` omits `re-deploy`.
+            let mut noc = make_session(core.clone(), "noc-n1");
+            let _ = noc.opening_bytes();
+            let (noc_help, _) = run_cmd(&mut noc, "help").await;
+            assert!(noc_help.contains("show"), "{noc_help:?}");
+            let (noc_commit, _) = run_cmd(&mut noc, "commit").await;
+            assert!(
+                noc_commit.contains("Error: access denied"),
+                "{noc_commit:?}"
+            );
+            let noc_props = noc.service_proposals("services ?").expect("noc proposals");
+            let noc_names: Vec<&str> = noc_props.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(noc_names, vec!["check-sync", "get-modifications"]);
+
+            // Admin proposals across operational and `do services ...` in configuration mode.
+            let mut admin = make_session(core, "admin");
+            let _ = admin.opening_bytes();
+            assert!(admin.service_proposals("services").is_none());
+            let all_props = admin
+                .service_proposals("services ")
+                .expect("admin proposals");
+            let all_names: Vec<&str> = all_props.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(
+                all_names,
+                vec!["check-sync", "get-modifications", "re-deploy"]
+            );
+            let filtered = admin
+                .service_proposals("services re")
+                .expect("prefix proposals");
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(filtered[0].text, "re-deploy");
+            assert!(admin.service_proposals("services bogus ").is_none());
+            let pt_props = admin
+                .service_proposals("services check-sync ")
+                .expect("point proposal");
+            assert_eq!(pt_props[0].text, "<service-point>");
+            let key_props = admin
+                .service_proposals("services check-sync l3vpn ")
+                .expect("key proposal");
+            assert_eq!(key_props[0].text, "<key>");
+            let dry_space = admin
+                .service_proposals("services re-deploy l3vpn VPN1 ")
+                .expect("dry-run proposal");
+            assert_eq!(dry_space[0].text, "dry-run");
+            let dry_pref = admin
+                .service_proposals("services re-deploy l3vpn VPN1 dr")
+                .expect("dry-run prefix proposal");
+            assert_eq!(dry_pref[0].text, "dry-run");
+            assert!(
+                admin
+                    .service_proposals("services check-sync l3vpn VPN1 ")
+                    .expect("no extra args")
+                    .is_empty()
+            );
+
+            // In configuration mode, bare `services ` is schema navigation (None), `do services ` completes Day-2.
+            run_cmd(&mut admin, "configure").await;
+            assert!(admin.service_proposals("services ").is_none());
+            let do_props = admin
+                .service_proposals("do services ")
+                .expect("do services proposals");
+            assert_eq!(do_props.len(), 3);
+
+            // Usage errors for malformed `services` commands.
+            let (u1, _) = run_cmd(&mut admin, "do services check-sync only-point").await;
+            assert!(u1.contains("usage: services check-sync"), "{u1:?}");
+            let (u2, _) = run_cmd(&mut admin, "do services get-modifications").await;
+            assert!(u2.contains("usage: services get-modifications"), "{u2:?}");
+            let (u3, _) = run_cmd(&mut admin, "do services re-deploy p k badflag").await;
+            assert!(u3.contains("usage: services re-deploy"), "{u3:?}");
         }
     }
 }

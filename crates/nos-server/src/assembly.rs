@@ -9565,29 +9565,11 @@ impl Server {
 
     /// Integer active service instance counts per service point for the live Prometheus exporter.
     pub fn active_service_instances_counts(&self) -> BTreeMap<String, u64> {
-        let mut seen = BTreeSet::new();
-        let mut counts = BTreeMap::new();
-        for prefix in [MEMORY_ANNEX_PREFIX, DATA_ANNEX_PREFIX] {
-            let Ok(keys) = self.store.annex_keys(prefix) else {
-                continue;
-            };
-            for key in keys {
-                let Some(text) = key.strip_prefix(prefix) else {
-                    continue;
-                };
-                if !seen.insert(text.to_owned()) {
-                    continue;
-                }
-                let Ok(path) = nos_data::path::DataPath::parse(text) else {
-                    continue;
-                };
-                let instance = IdInstance::from_path(&path);
-                if let Some(point) = self.point_instance(&instance) {
-                    *counts.entry(point).or_insert(0) += 1;
-                }
-            }
-        }
-        counts
+        self.active_service_instances()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(point, count)| (point, count as u64))
+            .collect()
     }
 
     fn instances_by_package(

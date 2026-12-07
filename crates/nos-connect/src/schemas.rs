@@ -152,19 +152,10 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
             }
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
-                let name = local.as_ref();
-                if name == "schema" {
+                if local.as_ref() == "schema" {
                     return Err(ConnectionError::XmlInvalid {
                         reason: "<identifier> element missing in <schema>".to_owned(),
                     });
-                } else if in_schema && field_current.is_none() {
-                    match name {
-                        "identifier" => id_opt = Some(String::new()),
-                        "format" => format_opt = Some(String::new()),
-                        "namespace" => ns_opt = Some(String::new()),
-                        "version" | "location" => {}
-                        _ => {}
-                    }
                 }
             }
             Ok(Event::Text(ref e)) => {

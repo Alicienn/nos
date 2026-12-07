@@ -2816,4 +2816,66 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn load_j4_validates_san_certificate_rules_and_ned_id_length_boundaries() {
+        let root = env::temp_dir().join(format!("nos-j4-san-ned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pkg_dir = root.join("pkgs");
+        let prof_dir = root.join("profiles").join("sros-p");
+        std::fs::create_dir_all(&pkg_dir).expect("pkg dir");
+        std::fs::create_dir_all(&prof_dir).expect("prof dir");
+        let cfg_file = root.join("san_ned.yaml");
+
+        let ned_256 = format!("m:{}", "a".repeat(254));
+        assert_eq!(ned_256.len(), 256);
+        let valid_yaml = format!(
+            "version: 1\nprofiles: {}\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: /tmp/s.pem\n    key: /tmp/s.key\n    client_authority: /tmp/ca.pem\n    client_certificate: accept\n    certificate_rules:\n      - san: rfc822Name\n      - san: dNSName\n      - san: iPAddress\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  ned_id_profiles:\n    '{}': sros-p\n",
+            root.join("profiles").display(),
+            root.join("cache").display(),
+            pkg_dir.display(),
+            root.join("state").display(),
+            ned_256,
+        );
+        std::fs::write(&cfg_file, valid_yaml).expect("valid yaml");
+        let loaded = load_j4(&cfg_file).expect("valid san and 256-char ned_id");
+        let rules = &loaded.restconf.expect("restconf").certificate_rules;
+        assert_eq!(
+            rules,
+            &vec![
+                nos_north::tls::CertificateNameRule::FirstSan(
+                    nos_north::tls::PlaintextKind::Rfc822
+                ),
+                nos_north::tls::CertificateNameRule::FirstSan(nos_north::tls::PlaintextKind::Dns),
+                nos_north::tls::CertificateNameRule::FirstSan(nos_north::tls::PlaintextKind::Ip),
+            ]
+        );
+
+        let ned_257 = format!("m:{}", "a".repeat(255));
+        assert_eq!(ned_257.len(), 257);
+        let too_long_yaml = format!(
+            "version: 1\nprofiles: {}\nschema_cache: {}\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  ned_id_profiles:\n    '{}': sros-p\n",
+            root.join("profiles").display(),
+            root.join("cache").display(),
+            pkg_dir.display(),
+            root.join("state").display(),
+            ned_257,
+        );
+        std::fs::write(&cfg_file, too_long_yaml).expect("257 yaml");
+        let err_len = format!(
+            "{:#}",
+            load_j4(&cfg_file).expect_err("257-char ned_id rejected")
+        );
+        assert!(err_len.contains("compat.ned_id_profiles"), "{err_len}");
+
+        let bad_san_yaml = format!(
+            "version: 1\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: /tmp/s.pem\n    key: /tmp/s.key\n    client_authority: /tmp/ca.pem\n    client_certificate: accept\n    certificate_rules:\n      - san: uniformResourceIdentifier\n",
+            root.join("cache").display(),
+        );
+        std::fs::write(&cfg_file, bad_san_yaml).expect("bad san yaml");
+        let err_san = format!("{:#}", load_j4(&cfg_file).expect_err("bad san rejected"));
+        assert!(err_san.contains("certificate_rules.san"), "{err_san}");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -6359,6 +6359,63 @@ mod tests {
             cb_json["ietf-restconf:errors"]["error"][0]["error-tag"],
             "invalid-value"
         );
+
+        let dev_id = nos_store::engine::DeviceId::new("pe1").expect("device id");
+        let tx_id = nos_txn::tracked::IdTransaction::new();
+        let cases: Vec<(nos_txn::errors::TxnError, u16, &str)> = vec![
+            (
+                nos_txn::errors::TxnError::Rules(nos_txn::rules::RuleError::InvalidExpression {
+                    rule: "r1".to_owned(),
+                    reason: "bad".to_owned(),
+                }),
+                409,
+                "resource-denied",
+            ),
+            (
+                nos_txn::errors::TxnError::LockNotObtained {
+                    device: dev_id.clone(),
+                    holder: None,
+                    ahead: None,
+                    timeout: std::time::Duration::from_millis(50),
+                },
+                409,
+                "lock-denied",
+            ),
+            (
+                nos_txn::errors::TxnError::TransactionConflict {
+                    device: dev_id.clone(),
+                    base: nos_store::engine::CommitNumber(1),
+                    present: Some(nos_store::engine::CommitNumber(2)),
+                    branches: Vec::new(),
+                },
+                409,
+                "in-use",
+            ),
+            (
+                nos_txn::errors::TxnError::ConfirmationExpired {
+                    transaction: tx_id,
+                    until: nos_store::engine::Timestamp(1000),
+                },
+                409,
+                "in-use",
+            ),
+            (
+                nos_txn::errors::TxnError::UnknownDevice { device: dev_id },
+                400,
+                "invalid-value",
+            ),
+        ];
+        for (txn_err, expected_status, expected_tag) in cases {
+            let wrapped = crate::errors::NorthError::Transaction(Box::new(txn_err));
+            let resp = error_response(&wrapped, SituationHttp::General, BodyFormat::Json);
+            assert_eq!(resp.status, expected_status);
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&resp.body).expect("mapped txn error JSON");
+            assert_eq!(
+                parsed["ietf-restconf:errors"]["error"][0]["error-tag"],
+                expected_tag
+            );
+        }
     }
 
     #[tokio::test]
