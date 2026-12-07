@@ -2830,7 +2830,7 @@ mod tests {
         let ned_256 = format!("m:{}", "a".repeat(254));
         assert_eq!(ned_256.len(), 256);
         let valid_yaml = format!(
-            "version: 1\nprofiles: {}\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: /tmp/s.pem\n    key: /tmp/s.key\n    client_authority: /tmp/ca.pem\n    client_certificate: accept\n    certificate_rules:\n      - san: rfc822Name\n      - san: dNSName\n      - san: iPAddress\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  ned_id_profiles:\n    '{}': sros-p\n",
+            "version: 1\nprofiles: {}\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: /tmp/s.pem\n    key: /tmp/s.key\n    client_authority: /tmp/ca.pem\n    client_certificate: accept\n    certificate_rules:\n      - san: rfc822Name\n      - san: dNSName\n      - san: iPAddress\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  emulated_ncs_version: '6.2'\n  ned_id_profiles:\n    '{}': sros-p\n",
             root.join("profiles").display(),
             root.join("cache").display(),
             pkg_dir.display(),
@@ -2854,7 +2854,7 @@ mod tests {
         let ned_257 = format!("m:{}", "a".repeat(255));
         assert_eq!(ned_257.len(), 257);
         let too_long_yaml = format!(
-            "version: 1\nprofiles: {}\nschema_cache: {}\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  ned_id_profiles:\n    '{}': sros-p\n",
+            "version: 1\nprofiles: {}\nschema_cache: {}\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  emulated_ncs_version: '6.2'\n  ned_id_profiles:\n    '{}': sros-p\n",
             root.join("profiles").display(),
             root.join("cache").display(),
             pkg_dir.display(),
