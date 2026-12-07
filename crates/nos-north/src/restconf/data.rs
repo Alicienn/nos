@@ -6364,7 +6364,7 @@ mod tests {
         let tx_id = nos_txn::tracked::IdTransaction::new();
         let cases: Vec<(nos_txn::errors::TxnError, u16, &str)> = vec![
             (
-                nos_txn::errors::TxnError::Rules(nos_txn::rules::RuleError::InvalidExpression {
+                nos_txn::errors::TxnError::Rules(nos_txn::errors::RuleError::InvalidExpression {
                     rule: "r1".to_owned(),
                     reason: "bad".to_owned(),
                 }),
