@@ -81,23 +81,53 @@ def verdict(c: int, t: int, threshold: Fraction) -> int:
 def copy_tree(root: str, destination: str) -> None:
     """Copy the working directory without caches or generated directories."""
     ignore = shutil.ignore_patterns("__pycache__", ".git", "target", "mutants", ".pytest_cache", "*.pyc")
-    shutil.copytree(root, destination, ignore=ignore)
+    shutil.copytree(root, destination, ignore=ignore, dirs_exist_ok=True)
 
 
 def write_config(work: str, sources: List[str], tests: List[str]) -> None:
-    """Write pyproject.toml ([tool.mutmut] section) in the copy."""
+    """Write pyproject.toml ([tool.mutmut] section) and sitecustomize.py in the copy."""
 
     def as_list(xs: List[str]) -> str:
         return "[" + ", ".join('"' + x.replace("\\", "/") + '"' for x in xs) + "]"
 
+    # Child Python subprocesses spawned during `mutmut` stats collection (`python3 -s -B -c ...`)
+    # inherit `MUTANT_UNDER_TEST=stats` without mutmut's pytest stats plugin loaded. Clearing `"stats"`
+    # at child interpreter startup avoids crashing them while preserving active mutant names.
+    with open(os.path.join(work, "sitecustomize.py"), "w", encoding="utf-8", newline="\n") as sc:
+        sc.write(
+            "import os as _os\n"
+            'if _os.environ.get("MUTANT_UNDER_TEST") == "stats":\n'
+            '    _os.environ["MUTANT_UNDER_TEST"] = ""\n'
+        )
+
+    norm_sources = [s.replace("\\", "/") for s in sources]
+    top_source_dirs = sorted({s.split("/", 1)[0] for s in norm_sources})
+    test_roots = {t.replace("\\", "/").split("/", 1)[0] for t in tests}
+    also_copy = sorted(
+        entry
+        for entry in os.listdir(work)
+        if entry not in ("pyproject.toml", "mutants", "__pycache__", ".pytest_cache")
+        and entry not in top_source_dirs
+        and entry not in test_roots
+    )
+
     with open(os.path.join(work, "pyproject.toml"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"[tool.mutmut]\npaths_to_mutate = {as_list(sources)}\ntests_dir = {as_list(tests)}\n")
+        f.write(
+            "[tool.mutmut]\n"
+            f"source_paths = {as_list(top_source_dirs)}\n"
+            f"only_mutate = {as_list(norm_sources)}\n"
+            f"pytest_add_cli_args_test_selection = {as_list(tests)}\n"
+            f"also_copy = {as_list(also_copy)}\n"
+            'process_isolation = "forkserver"\n'
+            'forkserver_warmup = "none"\n'
+        )
 
 
 def run_mutmut(work: str) -> Optional[str]:
     """Run mutmut in `work`; return the output of `results --all true`, or None if mutmut fails."""
     env = dict(os.environ)
-    env["PYTHONPATH"] = work + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    abs_work = os.path.abspath(work)
+    env["PYTHONPATH"] = abs_work + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     # The exit code of `run` is not reliable (non-zero if live mutants remain): we read the results.
     subprocess.run([sys.executable, "-m", "mutmut", "run"], cwd=work, env=env)
     res = subprocess.run([sys.executable, "-m", "mutmut", "results", "--all", "true"], cwd=work, env=env,
@@ -148,7 +178,7 @@ def main(argv: List[str]) -> int:
     os.makedirs("target", exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="mutation-python-", dir="target")
     try:
-        work = os.path.join(tmp, "work")
+        work = tmp
         copy_tree(root, work)
         write_config(work, [rel(s) for s in sources], [rel(t) for t in tests])
         output = run_mutmut(work)

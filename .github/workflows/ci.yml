@@ -120,7 +120,7 @@ jobs:
       - name: Tests Python de nos-compat (à partir de J6)
         if: hashFiles('crates/nos-compat/python/tests/**') != ''
         run: |
-          pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.2.0 grpcio==1.85.1 protobuf==7.36.2
+          pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.8.1 grpcio==1.85.1 protobuf==7.36.2
           outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests
       - name: Tests de documentation
         run: cargo test --workspace --doc
@@ -301,7 +301,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Outils Python (versions fixes)
-        run: pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.2.0 grpcio==1.85.1 protobuf==7.36.2
+        run: pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.8.1 grpcio==1.85.1 protobuf==7.36.2
       - name: Couverture et mutation des fichiers Python modifiés (seuils de nos-compat)
         env:
           EVENEMENT: ${{ github.event_name }}
