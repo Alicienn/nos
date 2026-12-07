@@ -783,6 +783,11 @@ impl ExportGit {
         if !config.repository.join(".git").exists() {
             fs::create_dir_all(&config.repository).map_err(git_error)?;
             gix::init(&config.repository).map_err(git_error)?;
+            fs::write(
+                config.repository.join(".git").join("HEAD"),
+                format!("ref: refs/heads/{}\n", config.branch),
+            )
+            .map_err(git_error)?;
         }
         let repo = gix::open(&config.repository).map_err(|e| GitError::InvalidRepository {
             path: config.repository.clone(),
@@ -1554,5 +1559,34 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].commit_nos, CommitNumber(5));
         Ok(())
+    }
+
+    #[test]
+    fn new_initializes_head_symbolic_ref_to_configured_branch() {
+        let directory = TemporaryRepository::new();
+        let mut config = ConfigExportGit::new_value(directory.0.clone());
+        config.branch = "prod-audit".to_owned();
+
+        let export = ExportGit::new(config).expect("fresh repository initialized");
+        let head_file =
+            fs::read_to_string(directory.0.join(".git").join("HEAD")).expect("read .git/HEAD");
+        assert_eq!(head_file, "ref: refs/heads/prod-audit\n");
+
+        let report = export
+            .export(&snapshot_test(1, "router-1"), &actor_test(), "first export")
+            .expect("export to prod-audit");
+        let expected_oid = report.commit_git.expect("commit oid");
+
+        let repo = gix::open(&directory.0).expect("open repository");
+        assert_eq!(
+            repo.head_name()
+                .expect("read head name")
+                .map(|n| n.as_bstr().to_string()),
+            Some("refs/heads/prod-audit".to_owned())
+        );
+        let head_commit = repo
+            .head_commit()
+            .expect("HEAD resolves after first export");
+        assert_eq!(head_commit.id().to_string(), expected_oid);
     }
 }

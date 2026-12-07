@@ -150,6 +150,23 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                     ongoing_text.clear();
                 }
             }
+            Ok(Event::Empty(ref e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if name == "schema" {
+                    return Err(ConnectionError::XmlInvalid {
+                        reason: "<identifier> element missing in <schema>".to_owned(),
+                    });
+                } else if in_schema && field_current.is_none() {
+                    match name {
+                        "identifier" => id_opt = Some(String::new()),
+                        "format" => format_opt = Some(String::new()),
+                        "namespace" => ns_opt = Some(String::new()),
+                        "version" | "location" => {}
+                        _ => {}
+                    }
+                }
+            }
             Ok(Event::Text(ref e)) => {
                 if in_schema {
                     let dec = quick_xml::escape::unescape(e.as_ref()).map_err(|err| {
@@ -176,17 +193,17 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
                 let name = local.as_ref().to_owned();
                 if name == "schema" {
                     in_schema = false;
-                    let id = id_opt.take().ok_or_else(|| ConnectionError::XmlInvalid {
-                        reason: "<identifier> element missing in <schema>".to_owned(),
+                    let id = id_opt.take().filter(|s| !s.is_empty()).ok_or_else(|| {
+                        ConnectionError::XmlInvalid {
+                            reason: "<identifier> element missing in <schema>".to_owned(),
+                        }
                     })?;
-                    let format = format_opt
-                        .take()
-                        .ok_or_else(|| ConnectionError::XmlInvalid {
+                    let format = format_opt.take().filter(|s| !s.is_empty()).ok_or_else(|| {
+                        ConnectionError::XmlInvalid {
                             reason: "<format> element missing in <schema>".to_owned(),
-                        })?;
-                    let space = ns_opt.take().ok_or_else(|| ConnectionError::XmlInvalid {
-                        reason: "<namespace> element missing in <schema>".to_owned(),
+                        }
                     })?;
+                    let space = ns_opt.take().unwrap_or_default();
 
                     list.push(RemoteSchema {
                         identifier: id,
@@ -1289,6 +1306,60 @@ mod review_tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].format, "yang");
         assert!(list[0].is_yang());
+    }
+
+    #[test]
+    fn schema_without_namespace_or_with_self_closing_optional_fields_is_accepted() {
+        let xml_missing_ns = b"<netconf-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"><schemas>\
+            <schema><identifier>srl_nokia-submodule</identifier><version>2024-03-31</version>\
+            <format>yang</format><location>NETCONF</location></schema>\
+            <schema><identifier>srl_nokia-empty-tags</identifier><version/>\
+            <format xmlns:ncm=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\">ncm:yang</format>\
+            <namespace/><location/><location>NETCONF</location></schema>\
+            </schemas></netconf-state>";
+        let list = parse_xml_schemas(xml_missing_ns).expect("submodule schemas without namespace");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].identifier, "srl_nokia-submodule");
+        assert_eq!(list[0].version.as_deref(), Some("2024-03-31"));
+        assert_eq!(list[0].format, "yang");
+        assert_eq!(list[0].namespace, "");
+        assert_eq!(list[0].locations, vec!["NETCONF".to_owned()]);
+
+        assert_eq!(list[1].identifier, "srl_nokia-empty-tags");
+        assert_eq!(list[1].version, None);
+        assert_eq!(list[1].format, "yang");
+        assert_eq!(list[1].namespace, "");
+        assert_eq!(list[1].locations, vec!["NETCONF".to_owned()]);
+    }
+
+    #[test]
+    fn schema_with_empty_identifier_or_format_is_rejected() {
+        let empty_id_self_closing =
+            b"<schemas><schema><identifier/><format>yang</format></schema></schemas>";
+        assert!(matches!(
+            parse_xml_schemas(empty_id_self_closing),
+            Err(ConnectionError::XmlInvalid { .. })
+        ));
+
+        let empty_id_text =
+            b"<schemas><schema><identifier>   </identifier><format>yang</format></schema></schemas>";
+        assert!(matches!(
+            parse_xml_schemas(empty_id_text),
+            Err(ConnectionError::XmlInvalid { .. })
+        ));
+
+        let empty_format_self_closing =
+            b"<schemas><schema><identifier>mod-a</identifier><format/></schema></schemas>";
+        assert!(matches!(
+            parse_xml_schemas(empty_format_self_closing),
+            Err(ConnectionError::XmlInvalid { .. })
+        ));
+
+        let empty_schema_self_closing = b"<schemas><schema/></schemas>";
+        assert!(matches!(
+            parse_xml_schemas(empty_schema_self_closing),
+            Err(ConnectionError::XmlInvalid { .. })
+        ));
     }
 
     #[test]

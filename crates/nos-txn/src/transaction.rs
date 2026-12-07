@@ -1595,7 +1595,7 @@ impl Transaction {
                         TransactionStep::CheckSync,
                         TransactionStep::Edit(IdDatastore::Candidate),
                     ]);
-                    if eq.capabilities.iter().any(|c| c.contains(":validate:")) {
+                    if settings.validate {
                         preparation.push(TransactionStep::Validate(IdDatastore::Candidate));
                     }
                     preparation.push(TransactionStep::CommitConfirmed {
@@ -1617,7 +1617,7 @@ impl Transaction {
                         TransactionStep::CheckSync,
                         TransactionStep::Edit(IdDatastore::Candidate),
                     ]);
-                    if eq.capabilities.iter().any(|c| c.contains(":validate:")) {
+                    if settings.validate {
                         preparation.push(TransactionStep::Validate(IdDatastore::Candidate));
                     }
                     decision.extend([TransactionStep::CommitSimple, TransactionStep::Reread]);
@@ -5100,5 +5100,148 @@ mod tests_external_resumption {
             panic!("CARB-05: rollback on external participant succeeds under freshness check");
         };
         assert_eq!(rb_rep.outcome, TransactionResult::NothingToDo);
+    }
+
+    #[test]
+    fn schedule_respects_validate_before_commit_setting_in_device_sequence() {
+        struct FixedClockValidate;
+        impl Clock for FixedClockValidate {
+            fn now(&self) -> Timestamp {
+                Timestamp(1_800_000_000_000)
+            }
+        }
+        struct FixedProvValidate(Arc<YangContext>, EffectiveSettings);
+        impl DeviceProvider for FixedProvValidate {
+            fn schema(&self, _device: &Device) -> Result<Arc<YangContext>, TxnError> {
+                Ok(Arc::clone(&self.0))
+            }
+            fn settings(&self, _device: &Device) -> Result<EffectiveSettings, TxnError> {
+                Ok(self.1.clone())
+            }
+        }
+
+        let builder = ContextBuilder::new()
+            .add_module_text(
+                "module bug04 { yang-version 1.1; namespace \"urn:t:bug04\"; prefix b4; container c { leaf v { type string; } } }",
+                nos_yang::context::FormatSource::Yang,
+            )
+            .expect("yang module");
+        let schema = Arc::new(builder.compile().expect("compiled yang"));
+        let path = nos_data::path::DataPath::parse("/bug04:c/v").expect("valid path");
+
+        let build_plan_for = |with_confirmed: bool, validate_before_commit: bool| -> DevicePlan {
+            let store = Store::in_memory().expect("store");
+            let dev = DeviceId::new("pe-bug04").expect("dev");
+            let mut uris = vec![
+                "urn:ietf:params:netconf:base:1.0".to_owned(),
+                "urn:ietf:params:netconf:capability:candidate:1.0".to_owned(),
+                "urn:ietf:params:netconf:capability:validate:1.1".to_owned(),
+            ];
+            if with_confirmed {
+                uris.push("urn:ietf:params:netconf:capability:confirmed-commit:1.1".to_owned());
+            }
+            let device_rec = Device::new(
+                "pe-bug04",
+                "127.0.0.1",
+                "prof-bug04",
+                nos_devices::inventory::CredentialsSource::Environment {
+                    user: "NOS_TEST_USER".to_owned(),
+                    password: "NOS_TEST_PASSWORD".to_owned(),
+                },
+                "SHA256:bug04",
+            )
+            .expect("device_rec")
+            .with_capabilities(uris.clone());
+            Inventory::on(&store)
+                .add(
+                    device_rec,
+                    &["prof-bug04".to_owned()],
+                    "alice",
+                    Timestamp(1),
+                )
+                .expect("add device");
+
+            let empty = DataTree::new(Arc::clone(&schema));
+            let init_diff = nos_data::diff::diff(&empty, &empty).expect("diff");
+            store
+                .validate_commit(nos_store::engine::NewCommit {
+                    author: "alice".to_owned(),
+                    message: "init".to_owned(),
+                    timestamp: Timestamp(2),
+                    changes: vec![nos_store::engine::DeviceChange::Config {
+                        device: dev.clone(),
+                        base: None,
+                        difference: init_diff,
+                    }],
+                })
+                .expect("init commit");
+
+            let profile_yaml = format!(
+                "name: prof-bug04\nbrand: ex\nmodel: m\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"bug04\"]\ntarget_datastore: candidate\nvalidate_before_commit: {validate_before_commit}\nread_filters:\n  - '<c xmlns=\"urn:t:bug04\"/>'\n"
+            );
+            let profile =
+                nos_connect::profile::DeviceProfile::from_yaml(&profile_yaml).expect("profile");
+            let caps =
+                nos_connect::netconf_client::Capabilities::from_uris(&uris).expect("capabilities");
+            let settings = profile.effective_settings(&caps).expect("settings");
+            assert_eq!(settings.validate, validate_before_commit);
+
+            let provider = FixedProvValidate(Arc::clone(&schema), settings);
+            let connector = nos_connect::netconf_client::NetconfConnector::new();
+            let locks = crate::locks::LockManager::new();
+            let clock = FixedClockValidate;
+            let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock);
+
+            let mut desired = DataTree::new(Arc::clone(&schema));
+            desired.define_text(&path, "updated").expect("set leaf");
+            let mut txn = Transaction::new_value();
+            txn.modify(dev, ModificationTarget::Wanted(desired))
+                .expect("modify");
+            let opts = OptionsTransaction::new_items("alice", "bug04-check");
+            let mut scheduled = txn.schedule(&ctx, &opts).expect("schedule");
+            assert_eq!(scheduled.devices.len(), 1);
+            scheduled.devices.remove(0)
+        };
+
+        // ConfirmedCandidate with validate_before_commit: false -> no Validate step
+        let confirmed_off = build_plan_for(true, false);
+        assert!(matches!(
+            confirmed_off.sequence.mode,
+            ModeProtection::ConfirmedCandidate { with_persist: true }
+        ));
+        assert!(
+            !confirmed_off
+                .sequence
+                .preparation
+                .contains(&TransactionStep::Validate(IdDatastore::Candidate))
+        );
+
+        // ConfirmedCandidate with validate_before_commit: true -> Validate step present
+        let confirmed_on = build_plan_for(true, true);
+        assert!(
+            confirmed_on
+                .sequence
+                .preparation
+                .contains(&TransactionStep::Validate(IdDatastore::Candidate))
+        );
+
+        // CandidateSimple with validate_before_commit: false -> no Validate step
+        let simple_off = build_plan_for(false, false);
+        assert_eq!(simple_off.sequence.mode, ModeProtection::CandidateSimple);
+        assert!(
+            !simple_off
+                .sequence
+                .preparation
+                .contains(&TransactionStep::Validate(IdDatastore::Candidate))
+        );
+
+        // CandidateSimple with validate_before_commit: true -> Validate step present
+        let simple_on = build_plan_for(false, true);
+        assert!(
+            simple_on
+                .sequence
+                .preparation
+                .contains(&TransactionStep::Validate(IdDatastore::Candidate))
+        );
     }
 }

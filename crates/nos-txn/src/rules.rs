@@ -217,6 +217,9 @@ fn segment_matches(m: &str, c: &str, vars: &BTreeMap<String, Vec<String>>) -> bo
         return false;
     }
     let mut mp = &m[mn.len()..];
+    if mp.is_empty() {
+        return true;
+    }
     let mut cp = &c[cn.len()..];
     while !mp.is_empty() {
         let (Some(me), Some(current_end)) = (mp.find(']'), cp.find(']')) else {
@@ -713,8 +716,27 @@ impl SecurityRule {
                             _ => None,
                         })
                         .sum();
-                    if deleted.saturating_mul(100)
-                        > (ctx.base_size as u128).saturating_mul(u128::from(*percentage_max))
+                    let effective_base_size: u128 = if ctx.base_size > 0 {
+                        ctx.base_size as u128
+                    } else if let Some(base_tree) = &ctx.config_base {
+                        base_tree.size() as u128
+                    } else {
+                        let created: u128 = changes
+                            .iter()
+                            .filter_map(|c| match &c.kind {
+                                nos_data::diff::ChangeKind::Created { content, .. } => {
+                                    Some(content.size() as u128)
+                                }
+                                _ => None,
+                            })
+                            .sum();
+                        (pe.plan.desired.size() as u128)
+                            .saturating_add(deleted)
+                            .saturating_sub(created)
+                    };
+                    if effective_base_size > 0
+                        && deleted.saturating_mul(100)
+                            > effective_base_size.saturating_mul(u128::from(*percentage_max))
                     {
                         violations.push(violation(id, 0, String::new(), "mass deletion"));
                     }
@@ -2019,5 +2041,156 @@ mod tests {
         assert!(!pattern.corresponds(&deep_mismatch, &BTreeMap::new()));
         assert!(!pattern.matches_sub_tree(&deep_mismatch, &BTreeMap::new()));
         assert!(start.elapsed() < std::time::Duration::from_millis(50));
+    }
+
+    #[test]
+    fn pattern_without_predicate_matches_predicated_list_steps() {
+        let vars = BTreeMap::new();
+        let leaf_pat = PathPattern::parse("/a/list/leaf").expect("valid pattern");
+        assert!(leaf_pat.corresponds("/m:a/list[k='1']/leaf", &vars));
+        assert!(leaf_pat.corresponds("/a/list[k1='x'][k2='y']/leaf", &vars));
+        assert!(!leaf_pat.corresponds("/a/other[k='1']/leaf", &vars));
+
+        let subif_pat =
+            PathPattern::parse("/interfaces/interface/subinterfaces/subinterface").expect("valid");
+        assert!(subif_pat.corresponds(
+            "/oc-if:interfaces/interface[name='Gi0/0/1']/subinterfaces/subinterface[index='100']",
+            &vars
+        ));
+        assert!(subif_pat.matches_sub_tree("/oc-if:interfaces/interface[name='Gi0/0/1']", &vars));
+    }
+
+    #[test]
+    fn mass_deletion_estimates_base_size_when_device_context_has_zero() {
+        use crate::tracked::IdTransaction;
+        use crate::transaction::{DevicePlan, DeviceSequence, ModeProtection};
+        use nos_data::defaults::DefaultMode;
+        use nos_data::diff::diff;
+        use nos_data::merge::{DefaultOperation, Edition};
+        use nos_data::tree::IdDatastore;
+        use nos_store::engine::CommitNumber;
+        use nos_yang::context::{ContextBuilder, FormatSource};
+
+        let model = r#"
+            module bug12-mass {
+              yang-version 1.1;
+              namespace "urn:nos:test:bug12-mass";
+              prefix bm;
+              container system {
+                list item {
+                  key "id";
+                  leaf id { type string; }
+                  leaf val { type string; }
+                }
+              }
+            }
+        "#;
+        let builder = ContextBuilder::new()
+            .add_module_text(model, FormatSource::Yang)
+            .expect("parse yang");
+        let schema = Arc::new(builder.compile().expect("compile yang"));
+
+        let mut base = DataTree::new(Arc::clone(&schema));
+        for idx in 0..10 {
+            let p = nos_data::path::DataPath::parse(&format!(
+                "/bug12-mass:system/item[id='i{idx}']/val"
+            ))
+            .expect("path");
+            base.define_text(&p, "present").expect("define");
+        }
+        // Partial deletion: remove 1 item out of 10 (~10% < 30%)
+        let mut partial_desired = base.clone();
+        let del_item =
+            nos_data::path::DataPath::parse("/bug12-mass:system/item[id='i0']").expect("item");
+        partial_desired.delete(&del_item).expect("delete item");
+
+        let device = DeviceId::new("edge-bug12").expect("device id");
+        let make_plan = |desired: DataTree| -> PlanTransaction {
+            let difference = diff(&base, &desired).expect("diff");
+            let plan_device = crate::plan::Plan {
+                id: IdTransaction::from_value(12),
+                device: device.clone(),
+                version_base: CommitNumber::FIRST,
+                target: IdDatastore::Running,
+                difference,
+                desired: desired.clone(),
+                revision_sent: Edition::new_value(Arc::clone(&schema)),
+                load: Vec::new(),
+                steps: Vec::new(),
+                fingerprint: PlanFingerprint::from_bytes([9; 32]),
+                default_operation: DefaultOperation::Merge,
+                fingerprint_schema: desired.fingerprint_schema(),
+                defaults_mode: DefaultMode::Explicit,
+            };
+            PlanTransaction {
+                id: IdTransaction::from_value(12),
+                devices: vec![DevicePlan {
+                    plan: plan_device,
+                    sequence: DeviceSequence {
+                        device: device.clone(),
+                        mode: ModeProtection::RunningOnly,
+                        preparation: Vec::new(),
+                        decision: Vec::new(),
+                        end: Vec::new(),
+                    },
+                }],
+                fingerprint: PlanFingerprint::from_bytes([10; 32]),
+                confirmed: None,
+                token: "bug12".to_owned(),
+                decision_timeout: std::time::Duration::from_secs(30),
+                annexes: BTreeMap::new(),
+            }
+        };
+
+        let set = RuleSet::compile(vec![RuleDefinition {
+            name: "mass-deletion".to_owned(),
+            description: "30 percent max".to_owned(),
+            severity: SeverityLevel::Blocked,
+            kind: "mass-deletion".to_owned(),
+            pattern: None,
+            operations: Vec::new(),
+            values: Vec::new(),
+            threshold: Some(30),
+            permission_exemption: None,
+            permission_waiver: None,
+        }])
+        .expect("compile rule");
+
+        let default_ctx = RuleContext {
+            actor: None,
+            permissions: None,
+            mode: DeploymentMode::CommitDirect,
+            devices: BTreeMap::from([(device.clone(), DeviceContext::default())]),
+        };
+
+        // Partial deletion (1 of 10 items) with DeviceContext::default() -> Authorized
+        let partial_plan = make_plan(partial_desired.clone());
+        let partial_verdicts = set.evaluate(&partial_plan, &default_ctx).expect("evaluate");
+        assert_eq!(partial_verdicts[0].issue, Issue::Authorized);
+
+        // Partial deletion with config_base populated and base_size == 0 -> Authorized
+        let config_base_ctx = RuleContext {
+            actor: None,
+            permissions: None,
+            mode: DeploymentMode::CommitDirect,
+            devices: BTreeMap::from([(
+                device.clone(),
+                DeviceContext {
+                    config_base: Some(base.clone()),
+                    ..DeviceContext::default()
+                },
+            )]),
+        };
+        let partial_with_tree = set
+            .evaluate(&partial_plan, &config_base_ctx)
+            .expect("evaluate with config_base");
+        assert_eq!(partial_with_tree[0].issue, Issue::Authorized);
+
+        // Total wipe (desired empty) with DeviceContext::default() -> Blocked
+        let total_plan = make_plan(DataTree::new(Arc::clone(&schema)));
+        let total_verdicts = set
+            .evaluate(&total_plan, &default_ctx)
+            .expect("evaluate total wipe");
+        assert_eq!(total_verdicts[0].issue, Issue::Blocked);
     }
 }
