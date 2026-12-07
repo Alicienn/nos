@@ -1555,7 +1555,16 @@ impl<'a, 'b> Evaluation<'a, 'b> {
                     let selected_context = if typed_choices.len() > 1 {
                         node_context.clone()
                     } else {
-                        context.clone().or(node_context.clone())
+                        let effective_current = context.as_ref().unwrap_or(&self.node);
+                        let is_strict_ancestor = node_context.as_ref().is_some_and(|parent| {
+                            parent.depth() < effective_current.depth()
+                                && effective_current.steps().starts_with(parent.steps())
+                        });
+                        if is_strict_ancestor {
+                            context.clone()
+                        } else {
+                            context.clone().or_else(|| node_context.clone())
+                        }
                     };
                     expanded.push((row, selected_context));
                 }
@@ -3320,6 +3329,212 @@ mod tests {
             if let Ok(effects) = applied {
                 assert_eq!(effects.effects().len(), 1);
                 assert_eq!(effects.effects()[0].device, "r1");
+            }
+        }
+    }
+
+    #[test]
+    fn foreach_list_key_referencing_strict_ancestor_preserves_loop_context() {
+        let svc_yang = r#"module l3vpn {
+            yang-version 1.1;
+            namespace "urn:test:l3vpn";
+            prefix l3;
+            container vpn {
+                list l3vpn {
+                    key vpn-id;
+                    leaf vpn-id { type string; }
+                    leaf default-rd { type string; }
+                    list site {
+                        key site-id;
+                        leaf site-id { type string; }
+                        leaf device { type string; }
+                        leaf ce-ipv4 { type string; }
+                        list link {
+                            key link-id;
+                            leaf link-id { type string; }
+                            leaf peer-as { type uint32; }
+                        }
+                    }
+                    list profile {
+                        key prof-id;
+                        leaf prof-id { type string; }
+                        leaf target-vrf { type string; }
+                        leaf rd-override { type string; }
+                    }
+                }
+            }
+        }"#;
+        let dev_yang = r#"module dev-bgp {
+            yang-version 1.1;
+            namespace "urn:test:dev-bgp";
+            prefix db;
+            list vrf {
+                key name;
+                leaf name { type string; }
+                leaf rd { type string; }
+                list neighbor {
+                    key peer-ip;
+                    leaf peer-ip { type string; }
+                    leaf remote-as { type uint32; }
+                }
+            }
+            list binding {
+                key "vrf-name prof-id";
+                leaf vrf-name { type string; }
+                leaf prof-id { type string; }
+                leaf rd { type string; }
+            }
+        }"#;
+        let schema = compile(&[svc_yang, dev_yang]);
+        let mut tree = DataTree::new(Arc::clone(&schema));
+        for (path, val) in [
+            ("/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/vpn-id", "VPN-ALPHA"),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/default-rd",
+                "65000:100",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/site[site-id='PARIS-HQ']/device",
+                "pe1",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/site[site-id='PARIS-HQ']/ce-ipv4",
+                "192.0.2.2",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/site[site-id='PARIS-HQ']/link[link-id='L1']/peer-as",
+                "65101",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/site[site-id='LYON-BRANCH']/device",
+                "pe2",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/site[site-id='LYON-BRANCH']/ce-ipv4",
+                "192.0.2.6",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/profile[prof-id='P1']/target-vrf",
+                "VRF-PROF",
+            ),
+            (
+                "/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']/profile[prof-id='P1']/rd-override",
+                "65000:999",
+            ),
+        ] {
+            let parsed_path = DataPath::parse(path);
+            assert!(parsed_path.is_ok());
+            if let Ok(p) = parsed_path {
+                assert!(tree.define_text(&p, val).is_ok());
+            }
+        }
+        let instance = DataPath::parse("/l3vpn:vpn/l3vpn[vpn-id='VPN-ALPHA']").unwrap_or_default();
+        let schemas: Arc<dyn SchemasProvider> =
+            Arc::new(DeviceSchemas(schema, vec!["pe1".into(), "pe2".into()]));
+
+        // 1. Absolute service-root key {/vpn-id} and parent-relative {../vpn-id} inside foreach="{site}"
+        //    must NOT clobber self.node, so {ce-ipv4} still resolves on each site.
+        for key_expr in ["{/vpn-id}", "{../vpn-id}"] {
+            let xml = format!(
+                r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+                    <devices xmlns="http://tail-f.com/ns/ncs">
+                        <device foreach="{{site}}">
+                            <name>{{device}}</name>
+                            <config>
+                                <vrf xmlns="urn:test:dev-bgp">
+                                    <name>{key_expr}</name>
+                                    <neighbor>
+                                        <peer-ip>{{ce-ipv4}}</peer-ip>
+                                    </neighbor>
+                                </vrf>
+                            </config>
+                        </device>
+                    </devices>
+                </config-template>"#
+            );
+            let tpl = Template::parse("l3vpn.xml", &xml);
+            assert!(tpl.is_ok(), "template parse failed: {tpl:?}");
+            if let Ok(tpl) = tpl {
+                let ctx = TemplateContext::new(&tree, instance.clone(), Arc::clone(&schemas));
+                let res = tpl.apply(&ctx);
+                assert!(res.is_ok(), "template apply failed for {key_expr}: {res:?}");
+                if let Ok(effects) = res {
+                    let summary: Vec<String> = effects
+                        .effects()
+                        .iter()
+                        .map(|e| format!("{} {}", e.device, e.path))
+                        .collect();
+                    assert!(
+                        summary.contains(
+                            &"pe1 /dev-bgp:vrf[name='VPN-ALPHA']/neighbor[peer-ip='192.0.2.2']"
+                                .to_owned()
+                        )
+                    );
+                    assert!(
+                        summary.contains(
+                            &"pe2 /dev-bgp:vrf[name='VPN-ALPHA']/neighbor[peer-ip='192.0.2.6']"
+                                .to_owned()
+                        )
+                    );
+                }
+            }
+        }
+
+        // 2. Non-ancestor cross-branch key with shallower depth (profile depth 3 vs site/link depth 4)
+        //    still switches context to the referenced profile node.
+        let cross_branch_xml = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+            <devices xmlns="http://tail-f.com/ns/ncs">
+                <device foreach="{site[site-id='PARIS-HQ']/link}">
+                    <name>pe1</name>
+                    <config>
+                        <vrf xmlns="urn:test:dev-bgp">
+                            <name>{/profile[prof-id='P1']/target-vrf}</name>
+                            <rd>{rd-override}</rd>
+                        </vrf>
+                    </config>
+                </device>
+            </devices>
+        </config-template>"#;
+        if let Ok(tpl) = Template::parse("cross.xml", cross_branch_xml) {
+            let ctx = TemplateContext::new(&tree, instance.clone(), Arc::clone(&schemas));
+            let res = tpl.apply(&ctx);
+            assert!(res.is_ok(), "cross-branch apply failed: {res:?}");
+            if let Ok(effects) = res {
+                assert!(effects.effects().iter().any(|e| {
+                    e.device == "pe1"
+                        && e.path.to_string() == "/dev-bgp:vrf[name='VRF-PROF']/rd"
+                        && e.value == Some(DataValue::Chain("65000:999".to_owned()))
+                }));
+            }
+        }
+
+        // 3. Multi-key list where first key is at self.node (equal depth, not strict ancestor)
+        //    locks context on self.node rather than letting the second descendant key override it.
+        let multi_key_xml = r#"<config-template xmlns="http://tail-f.com/ns/config/1.0">
+            <devices xmlns="http://tail-f.com/ns/ncs">
+                <device>
+                    <name>pe1</name>
+                    <config>
+                        <binding xmlns="urn:test:dev-bgp">
+                            <vrf-name>{vpn-id}</vrf-name>
+                            <prof-id>{profile[prof-id='P1']/prof-id}</prof-id>
+                            <rd>{default-rd}</rd>
+                        </binding>
+                    </config>
+                </device>
+            </devices>
+        </config-template>"#;
+        if let Ok(tpl) = Template::parse("multikey.xml", multi_key_xml) {
+            let ctx = TemplateContext::new(&tree, instance, schemas);
+            let res = tpl.apply(&ctx);
+            assert!(res.is_ok(), "multi-key apply failed: {res:?}");
+            if let Ok(effects) = res {
+                assert!(effects.effects().iter().any(|e| {
+                    e.device == "pe1"
+                        && e.path.to_string()
+                            == "/dev-bgp:binding[vrf-name='VPN-ALPHA'][prof-id='P1']/rd"
+                        && e.value == Some(DataValue::Chain("65000:100".to_owned()))
+                }));
             }
         }
     }

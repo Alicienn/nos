@@ -509,16 +509,23 @@ fn list_key(device: &str, path: &DataPath) -> Option<ListKey> {
 fn info_target_nodes(
     tree: &DataTree,
     path: &DataPath,
+    include_descendants: bool,
 ) -> BTreeMap<DataPath, (Option<DataValue>, bool)> {
-    fn add(view: NodeView<'_>, outcome: &mut BTreeMap<DataPath, (Option<DataValue>, bool)>) {
+    fn add(
+        view: NodeView<'_>,
+        include_descendants: bool,
+        outcome: &mut BTreeMap<DataPath, (Option<DataValue>, bool)>,
+    ) {
         let path = view.path();
         let trackable = !matches!(
             view.schema().kind(),
             nos_yang::schema::NodeKind::Container { presence: false }
         ) && !view.schema().is_key();
         outcome.insert(path, (view.value().cloned(), trackable));
-        for child in view.children() {
-            add(child, outcome);
+        if include_descendants {
+            for child in view.children() {
+                add(child, true, outcome);
+            }
         }
     }
 
@@ -536,7 +543,7 @@ fn info_target_nodes(
         }
     }
     if let Some(view) = tree.obtain(path) {
-        add(view, &mut outcome);
+        add(view, include_descendants, &mut outcome);
     }
     outcome
 }
@@ -1219,7 +1226,11 @@ impl ServiceMemory {
                     device: effect.device.clone(),
                 });
             };
-            let info_before = info_target_nodes(arbre_avant_ref, &effect.path);
+            let include_descendants = matches!(
+                effect.operation,
+                OperationTemplate::Deletion | OperationTemplate::Replacement
+            );
+            let info_before = info_target_nodes(arbre_avant_ref, &effect.path, include_descendants);
             let direct_position = (effect.insertion.is_some()
                 || matches!(
                     effect.operation,
@@ -1310,7 +1321,7 @@ impl ServiceMemory {
                     .ok_or_else(|| ServiceError::AbsentDeviceSchema {
                         device: effect.device.clone(),
                     })?;
-            let info_after = info_target_nodes(tree_after, &effect.path);
+            let info_after = info_target_nodes(tree_after, &effect.path, false);
             let position_changed = direct_position.is_some()
                 && position_of_node(tree_after, &effect.path) != direct_position;
             let order_siblings_origin = if position_changed {
@@ -1608,8 +1619,16 @@ impl ServiceMemory {
                     {
                         place(tree, &entry.path, position).map_err(data)?;
                     }
-                } else if tree.obtain(&entry.path).is_some() {
-                    tree.delete(&entry.path).map_err(data)?;
+                } else if let Some(view) = tree.obtain(&entry.path) {
+                    let has_remaining_children =
+                        matches!(
+                            view.schema().kind(),
+                            nos_yang::schema::NodeKind::Container { .. }
+                                | nos_yang::schema::NodeKind::List
+                        ) && view.children().iter().any(|child| !child.schema().is_key());
+                    if !has_remaining_children {
+                        tree.delete(&entry.path).map_err(data)?;
+                    }
                 }
             }
             if !references
@@ -2898,12 +2917,12 @@ mod tests {
         let entry = test_path("/memoire-test:regle[seq='2']");
         let action = test_path("/memoire-test:regle[seq='2']/action");
         assert_eq!(memory.counter("r1", &entry), Some(3));
-        assert_eq!(memory.counter("r1", &action), Some(2));
+        assert_eq!(memory.counter("r1", &action), Some(1));
         memory
             .inverse(&i0, &mut configs)
             .expect("inverse first instance");
         assert_eq!(memory.counter("r1", &entry), Some(2));
-        assert_eq!(memory.counter("r1", &action), Some(1));
+        assert_eq!(memory.counter("r1", &action), None);
         memory
             .inverse(&i1, &mut configs)
             .expect("inverse empty instance");
@@ -3252,5 +3271,184 @@ mod tests {
         }
         assert!(memory.inverse(&i2, &mut configs).is_ok());
         assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    fn schema_interfaces_test() -> Arc<nos_yang::context::YangContext> {
+        let yang = r#"module if-test {
+            yang-version 1.1;
+            namespace "urn:memoire:if-test";
+            prefix ift;
+            container interfaces {
+                list interface {
+                    key name;
+                    leaf name { type string; }
+                    leaf description { type string; }
+                    container subinterfaces {
+                        list subinterface {
+                            key index;
+                            leaf index { type uint32; }
+                            leaf description { type string; }
+                        }
+                    }
+                }
+            }
+            container pbox {
+                presence "explicit presence container";
+                leaf tag { type string; }
+            }
+        }"#;
+        Arc::new(
+            ContextBuilder::new()
+                .add_module_text(yang, FormatSource::Yang)
+                .and_then(ContextBuilder::compile)
+                .unwrap_or_else(|e| panic!("invalid interface test schema: {e}")),
+        )
+    }
+
+    #[test]
+    fn shared_parent_merge_does_not_capture_sibling_children() {
+        let tree = DataTree::new(schema_interfaces_test());
+        let initial = tree.clone();
+        let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
+        let mut memory = ServiceMemory::new_value();
+        let vpn_alpha = IdInstance::from_path(&test_path("/service:l3vpn[vpn-id='VPN-ALPHA']"));
+        let vpn_beta = IdInstance::from_path(&test_path("/service:l3vpn[vpn-id='VPN-BETA']"));
+        let vpn_gamma = IdInstance::from_path(&test_path("/service:l3vpn[vpn-id='VPN-GAMMA']"));
+
+        let gi1 = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']";
+        let sub101 = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='101']";
+        let sub101_desc = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='101']/description";
+        let sub202 = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='202']";
+        let sub202_desc = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='202']/description";
+
+        assert!(
+            memory
+                .record(
+                    &vpn_alpha,
+                    &mut configs,
+                    &Effects::new(vec![
+                        effect_test(gi1, None),
+                        effect_test(sub101, None),
+                        effect_test(sub101_desc, Some(DataValue::Chain("VPN-ALPHA".to_owned()))),
+                    ]),
+                )
+                .is_ok()
+        );
+        assert!(
+            memory
+                .record(
+                    &vpn_beta,
+                    &mut configs,
+                    &Effects::new(vec![
+                        effect_test(gi1, None),
+                        effect_test(sub202, None),
+                        effect_test(sub202_desc, Some(DataValue::Chain("VPN-BETA".to_owned()))),
+                    ]),
+                )
+                .is_ok()
+        );
+
+        let mut nocreate_gi1 = effect_test(gi1, None);
+        nocreate_gi1.operation = OperationTemplate::WithoutCreation;
+        assert!(
+            memory
+                .record(&vpn_gamma, &mut configs, &Effects::new(vec![nocreate_gi1]))
+                .is_ok()
+        );
+
+        assert_eq!(memory.counter("r1", &test_path(gi1)), Some(3));
+        assert_eq!(memory.counter("r1", &test_path(sub101)), Some(1));
+        assert_eq!(memory.counter("r1", &test_path(sub101_desc)), Some(1));
+        assert_eq!(memory.counter("r1", &test_path(sub202)), Some(1));
+        assert_eq!(memory.counter("r1", &test_path(sub202_desc)), Some(1));
+
+        assert!(memory.inverse(&vpn_gamma, &mut configs).is_ok());
+        assert!(memory.inverse(&vpn_alpha, &mut configs).is_ok());
+        assert!(configs["r1"].obtain(&test_path(sub101)).is_none());
+        assert!(configs["r1"].obtain(&test_path(gi1)).is_some());
+        assert!(configs["r1"].obtain(&test_path(sub202)).is_some());
+
+        assert!(memory.inverse(&vpn_beta, &mut configs).is_ok());
+        assert!(configs["r1"].obtain(&test_path(gi1)).is_none());
+        assert_eq!(configs.get("r1"), Some(&initial));
+    }
+
+    #[test]
+    fn inverse_preserves_out_of_band_children_under_service_created_list_and_container() {
+        let tree = DataTree::new(schema_interfaces_test());
+        let mut configs = BTreeMap::from([("r1".to_owned(), tree)]);
+        let mut memory = ServiceMemory::new_value();
+        let vpn_alpha = IdInstance::from_path(&test_path("/service:l3vpn[vpn-id='VPN-ALPHA']"));
+        let vpn_beta = IdInstance::from_path(&test_path("/service:l3vpn[vpn-id='VPN-BETA']"));
+
+        let gi1 = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']";
+        let sub101 = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='101']";
+        let sub202 = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='202']";
+        let sub_manual = "/if-test:interfaces/interface[name='GigabitEthernet0/0/1']/subinterfaces/subinterface[index='1']/description";
+        let pbox = "/if-test:pbox";
+        let pbox_tag = "/if-test:pbox/tag";
+
+        assert!(
+            memory
+                .record(
+                    &vpn_alpha,
+                    &mut configs,
+                    &Effects::new(vec![
+                        effect_test(gi1, None),
+                        effect_test(sub101, None),
+                        effect_test(pbox, None),
+                    ]),
+                )
+                .is_ok()
+        );
+        assert!(
+            memory
+                .record(
+                    &vpn_beta,
+                    &mut configs,
+                    &Effects::new(vec![effect_test(gi1, None), effect_test(sub202, None)]),
+                )
+                .is_ok()
+        );
+
+        // Out-of-band configuration added beneath both the shared list entry and the presence container.
+        if let Some(r1) = configs.get_mut("r1") {
+            assert!(r1.define_text(&test_path(sub_manual), "manual").is_ok());
+            assert!(r1.define_text(&test_path(pbox_tag), "ops").is_ok());
+        }
+
+        // Inverting VPN-ALPHA removes sub101, keeps gi1 (referenced by VPN-BETA) and keeps pbox (has manual child).
+        assert!(memory.inverse(&vpn_alpha, &mut configs).is_ok());
+        assert!(configs["r1"].obtain(&test_path(sub101)).is_none());
+        assert!(configs["r1"].obtain(&test_path(pbox_tag)).is_some());
+
+        // Inverting VPN-BETA removes sub202, and preserves gi1 + sub_manual because subinterface[1] remains.
+        assert!(memory.inverse(&vpn_beta, &mut configs).is_ok());
+        assert!(configs["r1"].obtain(&test_path(sub202)).is_none());
+        assert!(configs["r1"].obtain(&test_path(gi1)).is_some());
+        assert_eq!(
+            configs["r1"]
+                .obtain(&test_path(sub_manual))
+                .and_then(|v| v.value().cloned()),
+            Some(DataValue::Chain("manual".to_owned()))
+        );
+
+        // When a presence container created by a service has no remaining children, inverse deletes it.
+        let vpn_clean = IdInstance::from_path(&test_path("/service:l3vpn[vpn-id='VPN-CLEAN']"));
+        if let Some(r1) = configs.get_mut("r1") {
+            assert!(r1.delete(&test_path(pbox)).is_ok());
+        }
+        assert!(
+            memory
+                .record(
+                    &vpn_clean,
+                    &mut configs,
+                    &Effects::new(vec![effect_test(pbox, None)])
+                )
+                .is_ok()
+        );
+        assert!(configs["r1"].obtain(&test_path(pbox)).is_some());
+        assert!(memory.inverse(&vpn_clean, &mut configs).is_ok());
+        assert!(configs["r1"].obtain(&test_path(pbox)).is_none());
     }
 }
