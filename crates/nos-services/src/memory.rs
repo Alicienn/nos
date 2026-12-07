@@ -2363,6 +2363,14 @@ pub fn plan_annexes(plan: &PlanService) -> Result<AnnexesService, ServiceError> 
             memory,
         );
     }
+    for res_write in &plan.resource_annexes().writes {
+        removals.remove(&res_write.key);
+        writes.insert(res_write.key.clone(), res_write.bytes.clone());
+    }
+    for res_removal in &plan.resource_annexes().removals {
+        writes.remove(res_removal);
+        removals.insert(res_removal.clone());
+    }
     Ok(AnnexesService {
         writes: writes
             .into_iter()

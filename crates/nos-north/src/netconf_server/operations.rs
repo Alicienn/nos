@@ -1386,20 +1386,63 @@ fn filter_monitoring(filter: &str) -> bool {
         .is_some_and(|(_, _, roots, _)| roots.iter().any(contains_monitoring))
 }
 
+fn merge_state_children(existing: &mut NodeXml, incoming: NodeXml) {
+    for child in incoming.children {
+        if child.children.is_empty()
+            && existing
+                .children
+                .iter()
+                .any(|e| e.name == child.name && e.ns == child.ns && e.text == child.text)
+        {
+            continue;
+        }
+        let incoming_key = child
+            .children
+            .iter()
+            .find(|c| c.children.is_empty() && matches!(c.name.as_str(), "name" | "id"))
+            .map(|c| (c.name.as_str(), c.text.as_str()));
+        let matched = existing.children.iter_mut().find(|e| {
+            if e.name != child.name || e.ns != child.ns {
+                return false;
+            }
+            if let Some((k_name, k_val)) = incoming_key {
+                e.children
+                    .iter()
+                    .any(|c| c.children.is_empty() && c.name == k_name && c.text == k_val)
+            } else {
+                !e.children.is_empty()
+                    && !child.children.is_empty()
+                    && !e
+                        .children
+                        .iter()
+                        .any(|c| c.children.is_empty() && matches!(c.name.as_str(), "name" | "id"))
+            }
+        });
+        if let Some(target) = matched {
+            merge_state_children(target, child);
+        } else {
+            existing.children.push(child);
+        }
+    }
+}
+
 fn merge_state(xml: &str, state: &str) -> Result<String, NorthError> {
+    if state.trim().is_empty() {
+        return Ok(xml.to_owned());
+    }
     let (root, attrs, mut data, _) = read_xml(xml.as_bytes())?;
-    let (_, _, states, _) = read_xml(state.as_bytes())?;
+    let (_, _, states, _) = if state.trim_start().starts_with("<data") {
+        read_xml(state.as_bytes())?
+    } else {
+        let wrapped = format!("<data>{state}</data>");
+        read_xml(wrapped.as_bytes())?
+    };
     for state in states {
         if let Some(existing) = data
             .iter_mut()
             .find(|n| n.name == state.name && n.ns == state.ns)
         {
-            existing.children.extend(state.children);
-        } else if let Some(parent) = data
-            .iter_mut()
-            .find(|n| n.ns == state.ns && n.name != "devices")
-        {
-            parent.children.push(state);
+            merge_state_children(existing, state);
         } else {
             data.push(state);
         }
@@ -2421,6 +2464,7 @@ impl OperationsNetconf {
                         let xml_state = encoder_xml(
                             &state,
                             &EncodingOptions {
+                                envelope: Some(Envelope::Data),
                                 mark_defaults: *with_defaults
                                     == Some(NetconfDefaultMode::ReportAllTagged),
                                 ..EncodingOptions::default()
@@ -2461,7 +2505,15 @@ impl OperationsNetconf {
                     } else {
                         state
                     };
-                    let e = encoder_xml(&state, &EncodingOptions::default());
+                    let e = encoder_xml(
+                        &state,
+                        &EncodingOptions {
+                            envelope: Some(Envelope::Data),
+                            mark_defaults: *with_defaults
+                                == Some(NetconfDefaultMode::ReportAllTagged),
+                            ..EncodingOptions::default()
+                        },
+                    );
                     xml = merge_state(&xml, &e)?;
                 }
                 if let Some(Filter::Subject(f)) = filter {
@@ -3108,6 +3160,12 @@ impl OperationsNetconf {
             None
         };
         let Some(rpc) = parsed else {
+            if let Some(reply) = self
+                .try_execute_server_yang_rpc(identity, &name, &attrs, &children)
+                .await?
+            {
+                return Ok(reply);
+            }
             return Err(protocol(
                 ErrorLabel::OperationNotSupported,
                 "YANG RPC not supported",
@@ -3172,6 +3230,111 @@ impl OperationsNetconf {
             }
         }
         lsa::execute(core.as_ref(), identity, rpc).await
+    }
+
+    async fn try_execute_server_yang_rpc(
+        &self,
+        identity: &crate::tls::Identity,
+        name: &str,
+        attrs: &[(String, std::sync::Arc<str>)],
+        children: &[NodeXml],
+    ) -> Result<Option<String>, NorthError> {
+        use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+        use nos_yang::schema::NodeKind;
+
+        let Some(ns) = attrs
+            .iter()
+            .find(|(k, _)| k == "xmlns")
+            .map(|(_, v)| v.as_ref())
+        else {
+            return Ok(None);
+        };
+        let core = &self.context.core;
+        let schema = core.schema_server();
+        let Some(module) = schema.module_by_namespace(ns) else {
+            return Ok(None);
+        };
+        let op_path_str = format!("/{}:{name}", module.name);
+        let Ok(op_path) = DataPath::parse(&op_path_str) else {
+            return Ok(None);
+        };
+        let Ok(rpc_node) = schema.node(&op_path_str) else {
+            return Ok(None);
+        };
+        if rpc_node.kind() != NodeKind::Rpc {
+            return Ok(None);
+        }
+
+        let mut input_nodes = Vec::new();
+        if let Some(input_schema) = rpc_node
+            .children()
+            .into_iter()
+            .find(|c| c.kind() == NodeKind::Entry)
+        {
+            for child in children {
+                let Some(field_schema) = input_schema
+                    .children_data()
+                    .into_iter()
+                    .find(|c| c.name() == child.name)
+                else {
+                    return Err(protocol(
+                        ErrorLabel::UnknownElement,
+                        &format!("unknown input leaf '{}'", child.name),
+                        None,
+                        vec![],
+                    ));
+                };
+                let val = nos_data::value::DataValue::from_lexical(field_schema, child.text.trim())
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+                match field_schema.kind() {
+                    NodeKind::Leaf => input_nodes.push(NodeOperation::Leaf {
+                        node: field_schema.id(),
+                        value: val,
+                    }),
+                    NodeKind::LeavesList => input_nodes.push(NodeOperation::ListLeaf {
+                        node: field_schema.id(),
+                        value: val,
+                    }),
+                    _ => {}
+                }
+            }
+        }
+
+        let op_tree = OperationTree {
+            schema: Arc::clone(&schema),
+            operation: op_path,
+            direction: OperationDirection::Entry,
+            nodes: input_nodes,
+        };
+        match core.execute_operation(identity, None, op_tree).await {
+            Ok(None) => Ok(Some("<ok/>".to_owned())),
+            Ok(Some(output_tree)) => {
+                let mut xml = String::new();
+                for node in &output_tree.nodes {
+                    if let NodeOperation::Leaf { node: id, value }
+                    | NodeOperation::ListLeaf { node: id, value } = node
+                        && let Some(leaf_schema) = output_tree.schema.node_by_id(*id)
+                    {
+                        let leaf_name = leaf_schema.name();
+                        let text = escape(&value.canonical_form());
+                        xml.push_str(&format!(
+                            "<{leaf_name} xmlns=\"{}\">{text}</{leaf_name}>",
+                            escape(ns)
+                        ));
+                    }
+                }
+                if xml.is_empty() {
+                    Ok(Some("<ok/>".to_owned()))
+                } else {
+                    Ok(Some(xml))
+                }
+            }
+            Err(NorthError::Protocol {
+                label: ErrorLabel::OperationNotSupported,
+                ..
+            }) => Ok(None),
+            Err(other) => Err(other),
+        }
     }
 
     fn monitoring_response(&self, identity: &crate::tls::Identity, filter: &str) -> String {

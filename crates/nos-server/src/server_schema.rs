@@ -204,6 +204,266 @@ pub const NOS_ONBOARDING_MODULE: &str = r#"module nos-onboarding {
   }
 }"#;
 
+/// Embedded YANG module for the transactional F3 Resource Manager (`id-allocator` and
+/// `ipaddress-allocator` pools, operational telemetry, and administrative RPCs).
+pub const NOS_RESOURCE_MANAGER_MODULE: &str = r#"module nos-resource-manager {
+  yang-version 1.1;
+  namespace "urn:nos:resource-manager";
+  prefix nrm;
+
+  container resource-pools {
+    list id-pool {
+      key "name";
+      leaf name {
+        type string {
+          length "1..128";
+        }
+      }
+      leaf description {
+        type string;
+      }
+      leaf strategy {
+        type enumeration {
+          enum first-fit;
+          enum round-robin;
+        }
+        default first-fit;
+      }
+      leaf shrink-policy {
+        type enumeration {
+          enum reject;
+          enum drain;
+        }
+        default reject;
+      }
+      list range {
+        key "start end";
+        min-elements 1;
+        leaf start {
+          type uint64;
+        }
+        leaf end {
+          type uint64;
+        }
+      }
+      list exclude {
+        key "start end";
+        leaf start {
+          type uint64;
+        }
+        leaf end {
+          type uint64;
+        }
+      }
+    }
+
+    list ip-pool {
+      key "name";
+      leaf name {
+        type string {
+          length "1..128";
+        }
+      }
+      leaf description {
+        type string;
+      }
+      leaf family {
+        type enumeration {
+          enum ipv4;
+          enum ipv6;
+        }
+        mandatory true;
+      }
+      leaf shrink-policy {
+        type enumeration {
+          enum reject;
+          enum drain;
+        }
+        default reject;
+      }
+      leaf-list subnet {
+        type string;
+        min-elements 1;
+      }
+      leaf-list exclude {
+        type string;
+      }
+    }
+  }
+
+  container resource-pools-state {
+    config false;
+    list id-pool {
+      key "name";
+      leaf name {
+        type string;
+      }
+      leaf strategy {
+        type string;
+      }
+      leaf shrink-policy {
+        type string;
+      }
+      leaf total-capacity {
+        type string;
+      }
+      leaf available-count {
+        type string;
+      }
+      leaf allocated-count {
+        type uint64;
+      }
+      leaf draining-count {
+        type uint64;
+      }
+      leaf utilization-percent {
+        type uint8;
+      }
+      leaf-list free-range {
+        type string;
+      }
+      list allocation {
+        key "allocation-id";
+        leaf allocation-id {
+          type string;
+        }
+        leaf value {
+          type uint64;
+        }
+        leaf owner-service {
+          type string;
+        }
+        leaf status {
+          type enumeration {
+            enum active;
+            enum draining;
+          }
+        }
+      }
+    }
+
+    list ip-pool {
+      key "name";
+      leaf name {
+        type string;
+      }
+      leaf family {
+        type string;
+      }
+      leaf shrink-policy {
+        type string;
+      }
+      leaf total-capacity {
+        type string;
+      }
+      leaf available-count {
+        type string;
+      }
+      leaf allocated-count {
+        type uint64;
+      }
+      leaf draining-count {
+        type uint64;
+      }
+      leaf utilization-percent {
+        type uint8;
+      }
+      leaf-list free-block {
+        type string;
+      }
+      list allocation {
+        key "allocation-id";
+        leaf allocation-id {
+          type string;
+        }
+        leaf prefix {
+          type string;
+        }
+        leaf owner-service {
+          type string;
+        }
+        leaf status {
+          type enumeration {
+            enum active;
+            enum draining;
+          }
+        }
+      }
+    }
+  }
+
+  rpc allocate-id {
+    input {
+      leaf pool {
+        type string;
+        mandatory true;
+      }
+      leaf allocation-id {
+        type string;
+        mandatory true;
+      }
+      leaf requested-id {
+        type uint64;
+      }
+    }
+    output {
+      leaf value {
+        type uint64;
+      }
+    }
+  }
+
+  rpc allocate-ip {
+    input {
+      leaf pool {
+        type string;
+        mandatory true;
+      }
+      leaf allocation-id {
+        type string;
+        mandatory true;
+      }
+      leaf prefix-length {
+        type uint8;
+        mandatory true;
+      }
+      leaf requested-prefix {
+        type string;
+      }
+    }
+    output {
+      leaf prefix {
+        type string;
+      }
+    }
+  }
+
+  rpc release-allocation {
+    input {
+      leaf pool-type {
+        type enumeration {
+          enum id;
+          enum ip;
+        }
+        mandatory true;
+      }
+      leaf pool {
+        type string;
+        mandatory true;
+      }
+      leaf allocation-id {
+        type string;
+        mandatory true;
+      }
+    }
+    output {
+      leaf released {
+        type boolean;
+      }
+    }
+  }
+}"#;
+
 /// The YANG files of one loaded package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageYang {
@@ -242,6 +502,7 @@ fn compile(
     }
     Ok(builder
         .add_module_text(NOS_KICKERS_MODULE, FormatSource::Yang)?
+        .add_module_text(NOS_RESOURCE_MANAGER_MODULE, FormatSource::Yang)?
         .add_module_text(NOS_SERVER_MODULE, FormatSource::Yang)?
         .add_module_text(NOS_ONBOARDING_MODULE, FormatSource::Yang)?
         .compile()?)

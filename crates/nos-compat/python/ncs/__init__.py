@@ -96,5 +96,6 @@ from ncs import (  # noqa: E402,F401
     log,
     maagic,
     maapi,
+    resource_manager,
     template,
 )

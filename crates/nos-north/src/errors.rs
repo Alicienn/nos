@@ -803,7 +803,8 @@ pub fn exit_code_service(error: &ServiceError) -> ExitCode {
         | ServiceError::UnknownTemplate { .. }
         | ServiceError::Data(_)
         | ServiceError::CallbackFailed { .. }
-        | ServiceError::LimitExceeded { .. } => ExitCode::ValidationDenied,
+        | ServiceError::LimitExceeded { .. }
+        | ServiceError::ResourceManager(_) => ExitCode::ValidationDenied,
         ServiceError::AbsentDeviceSchema { .. } => ExitCode::Models,
         ServiceError::ServiceConflict { .. } => ExitCode::ExpiredPlan,
         ServiceError::Transaction(e) => exit_code_transaction(e),

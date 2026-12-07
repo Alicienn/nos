@@ -97,6 +97,8 @@ enum CodeErreur {
   CODE_ERREUR_PROTOCOL_VERSION = 7;
   // Identity refused (VM different from that of the token, point not allowed).
   CODE_ERREUR_IDENTITY = 8;
+  // Resource pool exhausted (no free integer or CIDR block satisfies the request).
+  CODE_ERREUR_RESOURCE_EXHAUSTED = 9;
 }
 
 // Business error. For a Python exception: class, message and trace of Python (sanitized and
@@ -670,7 +672,61 @@ message JournalDemande {
 message JournalReponse {}
 
 // ---------------------------------------------------------------------------------------------
-// Service: 20 RPCs (the Rappels stream and 19 unary calls)
+// Transactional Resource Manager (F3)
+// ---------------------------------------------------------------------------------------------
+
+message AllocateIdDemande {
+  Context context = 1;
+  string pool = 2;
+  string allocation_id = 3;
+  bool has_requested_id = 4;
+  uint64 requested_id = 5;
+}
+
+message AllocateIdReponse {
+  uint64 value = 1;
+  ErreurPont error = 15;
+}
+
+message ReadIdAllocationDemande {
+  Context context = 1;
+  string pool = 2;
+  string allocation_id = 3;
+}
+
+message ReadIdAllocationReponse {
+  bool present = 1;
+  uint64 value = 2;
+  ErreurPont error = 15;
+}
+
+message AllocateIpDemande {
+  Context context = 1;
+  string pool = 2;
+  string allocation_id = 3;
+  uint32 prefix_len = 4;
+  string requested_prefix = 5;
+}
+
+message AllocateIpReponse {
+  string prefix = 1;
+  ErreurPont error = 15;
+}
+
+message ReadIpAllocationDemande {
+  Context context = 1;
+  string pool = 2;
+  string allocation_id = 3;
+}
+
+message ReadIpAllocationReponse {
+  bool present = 1;
+  string prefix = 2;
+  ErreurPont error = 15;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Service: 20 RPCs (the Rappels stream and 19 unary calls) + 4 Resource Manager RPCs
 // ---------------------------------------------------------------------------------------------
 
 service Server {
@@ -704,4 +760,9 @@ service Server {
   rpc Abandon(AbandonnerDemande) returns (AbandonnerReponse);
 
   rpc Log(JournalDemande) returns (JournalReponse);
+
+  rpc AllocateId(AllocateIdDemande) returns (AllocateIdReponse);
+  rpc ReadIdAllocation(ReadIdAllocationDemande) returns (ReadIdAllocationReponse);
+  rpc AllocateIp(AllocateIpDemande) returns (AllocateIpReponse);
+  rpc ReadIpAllocation(ReadIpAllocationDemande) returns (ReadIpAllocationReponse);
 }

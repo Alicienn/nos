@@ -35,6 +35,7 @@ class ErreurPont(Exception):
     CODE_UNSUPPORTED = 4
     CODE_INTERNAL = 5
     CODE_EXCEPTION = 6
+    CODE_RESOURCE_EXHAUSTED = 9
 
     def __init__(self, code=0, class_name="", message="", trace=""):
         super().__init__(message)
@@ -140,6 +141,19 @@ def convert_error(error):
     if code == 0 and not getattr(error, "message", "") and not getattr(error, "class_name", ""):
         return None
     message = getattr(error, "message", "") or getattr(error, "class_name", "") or "bridge error"
+    class_name = getattr(error, "class_name", "") or ""
+    if class_name == "PoolExhaustedError" or code == 9:
+        from ncs.resource_manager import PoolExhaustedError
+        return PoolExhaustedError(message)
+    if class_name == "PoolNotFoundError":
+        from ncs.resource_manager import PoolNotFoundError
+        return PoolNotFoundError(message)
+    if class_name == "AllocationConflictError":
+        from ncs.resource_manager import AllocationConflictError
+        return AllocationConflictError(message)
+    if class_name == "ResourceError":
+        from ncs.resource_manager import ResourceError
+        return ResourceError(message)
     from ncs import error as _err
     from ncs.maagic import Error
     if code == 2:

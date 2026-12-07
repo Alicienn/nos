@@ -173,6 +173,7 @@ pub struct PlanService {
     template_traces: Vec<(String, Vec<TemplateDebugEvent>)>,
     collateral_memory_instances: BTreeSet<IdInstance>,
     modified_data: Option<DataTree>,
+    resource_annexes: AnnexesService,
 }
 
 impl PlanService {
@@ -200,7 +201,20 @@ impl PlanService {
             template_traces: Vec::new(),
             collateral_memory_instances: BTreeSet::new(),
             modified_data: None,
+            resource_annexes: AnnexesService::default(),
         }
+    }
+
+    /// Attaches dirty resource-manager pool annexes (`rm_id_pool/*`, `rm_ip_pool/*`) computed
+    /// synchronously during [`CycleServices::compute_with_resources`].
+    pub fn with_resource_annexes(mut self, annexes: AnnexesService) -> PlanService {
+        self.resource_annexes = annexes;
+        self
+    }
+
+    /// Dirty resource-manager pool annexes to persist atomically alongside this service plan.
+    pub fn resource_annexes(&self) -> &AnnexesService {
+        &self.resource_annexes
     }
 
     pub(crate) fn with_modified_data(mut self, data: Option<DataTree>) -> PlanService {
@@ -596,6 +610,30 @@ impl CycleServices {
     /// # Ok(()) }
     /// ```
     pub fn compute(&self, entry: &CycleEntry<'_>) -> Result<PlanService, ServiceError> {
+        self.compute_internal(entry, None)
+    }
+
+    /// Evaluates a FASTMAP cycle in a single synchronous pass with an attached transactional
+    /// [`crate::resource_manager::overlay::AllocationOverlay`]:
+    /// - `Create` / `Modify` instances execute inside `begin_instance_pass`..`finish_instance_pass`,
+    ///   sweeping any previously-owned allocations not re-requested during the pass;
+    /// - `Delete` instances release all allocations owned by the deleted `IdInstance`;
+    /// - dirty `NOSR` pool annexes are attached to the returned [`PlanService::resource_annexes`].
+    pub fn compute_with_resources(
+        &self,
+        entry: &CycleEntry<'_>,
+        overlay: &Arc<std::sync::Mutex<crate::resource_manager::overlay::AllocationOverlay>>,
+    ) -> Result<PlanService, ServiceError> {
+        self.compute_internal(entry, Some(overlay))
+    }
+
+    fn compute_internal(
+        &self,
+        entry: &CycleEntry<'_>,
+        resource_overlay: Option<
+            &Arc<std::sync::Mutex<crate::resource_manager::overlay::AllocationOverlay>>,
+        >,
+    ) -> Result<PlanService, ServiceError> {
         if entry.operations.len() > OPERATIONS_LIMIT {
             return Err(ServiceError::LimitExceeded {
                 limit: crate::errors::TemplateLimit::Operations,
@@ -693,6 +731,16 @@ impl CycleServices {
                     )?;
                     let (_, collateral) = memory.inverse_with_collateral(instance, &mut configs)?;
                     collateral_candidates.extend(collateral);
+                    if let Some(ov) = resource_overlay {
+                        let mut guard = ov.lock().map_err(|_| {
+                            ServiceError::ResourceManager(Box::new(
+                                crate::resource_manager::ResourceManagerError::Unavailable {
+                                    reason: "resource overlay lock poisoned".to_owned(),
+                                },
+                            ))
+                        })?;
+                        guard.release_all_for_owner(instance);
+                    }
                 }
                 OperationService::Create { point, .. } | OperationService::Modify { point, .. } => {
                     if matches!(operation, OperationService::Modify { .. }) {
@@ -710,8 +758,18 @@ impl CycleServices {
                     }
                     let path = instance.path()?;
                     let implementation = self._registry.obtain(point)?;
+                    if let Some(ov) = resource_overlay {
+                        let mut guard = ov.lock().map_err(|_| {
+                            ServiceError::ResourceManager(Box::new(
+                                crate::resource_manager::ResourceManagerError::Unavailable {
+                                    reason: "resource overlay lock poisoned".to_owned(),
+                                },
+                            ))
+                        })?;
+                        guard.begin_instance_pass(instance);
+                    }
                     let current_data = work_data.as_ref().unwrap_or(entry.data);
-                    let context = TemplateContext::new(
+                    let mut context = TemplateContext::new(
                         current_data,
                         path.clone(),
                         Arc::clone(&self._schemas),
@@ -719,6 +777,9 @@ impl CycleServices {
                     .with_configs(&configs)
                     .with_limits(self.limits)
                     .with_trace(self.trace);
+                    if let Some(ov) = resource_overlay {
+                        context = context.with_resource_overlay(Arc::clone(ov));
+                    }
                     let effects = match implementation {
                         Implementation::OnlyTemplate(template) => {
                             let applied =
@@ -726,6 +787,15 @@ impl CycleServices {
                                     crate::errors::TemplateError::UnknownDevice {
                                         device, ..
                                     } => ServiceError::AbsentDeviceSchema { device },
+                                    crate::errors::TemplateError::ExpressionXPath { .. } => {
+                                        if let Some(ov) = resource_overlay
+                                            && let Ok(mut guard) = ov.lock()
+                                            && let Some(rm_err) = guard.take_last_xpath_error()
+                                        {
+                                            return ServiceError::ResourceManager(Box::new(rm_err));
+                                        }
+                                        ServiceError::Template(Box::new(error))
+                                    }
                                     other => ServiceError::Template(Box::new(other)),
                                 })?;
                             if self.trace {
@@ -738,6 +808,16 @@ impl CycleServices {
                         }
                         Implementation::Callback(callback) => callback.create(&context)?,
                     };
+                    if let Some(ov) = resource_overlay {
+                        let mut guard = ov.lock().map_err(|_| {
+                            ServiceError::ResourceManager(Box::new(
+                                crate::resource_manager::ResourceManagerError::Unavailable {
+                                    reason: "resource overlay lock poisoned".to_owned(),
+                                },
+                            ))
+                        })?;
+                        guard.finish_instance_pass(instance);
+                    }
                     if let Some(properties) = effects.properties() {
                         properties_set.insert(instance.clone(), properties.clone());
                     }
@@ -873,6 +953,20 @@ impl CycleServices {
                 }
             }
         }
+        let resource_annexes = if let Some(ov) = resource_overlay {
+            let guard = ov.lock().map_err(|_| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource overlay lock poisoned".to_owned(),
+                    },
+                ))
+            })?;
+            guard
+                .dirty_annexes()
+                .map_err(|e| ServiceError::ResourceManager(Box::new(e)))?
+        } else {
+            AnnexesService::default()
+        };
         Ok(PlanService::from_parts(
             operations,
             differences,
@@ -885,7 +979,8 @@ impl CycleServices {
         .with_properties(properties_set)
         .with_template_traces(template_traces)
         .with_collateral_memory_instances(collateral_memory_instances)
-        .with_modified_data(work_data))
+        .with_modified_data(work_data)
+        .with_resource_annexes(resource_annexes))
     }
 
     /// Builds the `Transaction` of the plan: one `ModificationTarget::Wanted` per device of
@@ -993,7 +1088,11 @@ impl CycleServices {
         freshness: &ServiceFreshness,
         extra_annexes: &AnnexesService,
     ) -> Result<ServiceResult, ServiceError> {
-        if plan.is_empty() && !plan.memory_modified() && extra_annexes.is_empty() {
+        if plan.is_empty()
+            && !plan.memory_modified()
+            && plan.resource_annexes().is_empty()
+            && extra_annexes.is_empty()
+        {
             self.notify_committed(plan);
             return Ok(ServiceResult {
                 transaction: TransactionResult::NothingToDo,
@@ -1004,15 +1103,17 @@ impl CycleServices {
         let mut transaction = self.build_transaction(plan)?;
         let id = transaction.id();
         let mut annexes = storage.record(plan, &id).await?;
-        for annex in &extra_annexes.writes {
-            annexes.removals.retain(|key| key != &annex.key);
-            annexes.writes.retain(|old| old.key != annex.key);
-            annexes.writes.push(annex.clone());
-        }
-        for key in &extra_annexes.removals {
-            annexes.writes.retain(|old| old.key != *key);
-            if !annexes.removals.contains(key) {
-                annexes.removals.push(key.clone());
+        for source in [plan.resource_annexes(), extra_annexes] {
+            for annex in &source.writes {
+                annexes.removals.retain(|key| key != &annex.key);
+                annexes.writes.retain(|old| old.key != annex.key);
+                annexes.writes.push(annex.clone());
+            }
+            for key in &source.removals {
+                annexes.writes.retain(|old| old.key != *key);
+                if !annexes.removals.contains(key) {
+                    annexes.removals.push(key.clone());
+                }
             }
         }
         annexes.writes.sort_by(|a, b| a.key.cmp(&b.key));

@@ -1454,6 +1454,43 @@ pub fn complete_now(
         }
         match after[0].text.as_str() {
             "cli" => return vec![],
+            "resource-pools"
+                if (context.mode == ModeCli::Operational || has_do)
+                    && schema_server.module_ref("nos-resource-manager").is_some() =>
+            {
+                return match after.len() {
+                    1 => prop_words(
+                        ["allocations", "id", "ip"]
+                            .into_iter()
+                            .filter(|w| w.starts_with(&path_prefix))
+                            .map(str::to_owned)
+                            .collect(),
+                        "Resource pool view",
+                        ProposalKind::Command,
+                    ),
+                    2 if matches!(after[1].text.as_str(), "id" | "ip") => {
+                        if path_prefix.is_empty() {
+                            vec![Proposal {
+                                text: "<pool>".to_owned(),
+                                help: Some("Resource pool name".to_owned()),
+                                kind: ProposalKind::DataValue,
+                            }]
+                        } else {
+                            vec![]
+                        }
+                    }
+                    3 if matches!(after[1].text.as_str(), "id" | "ip") => prop_words(
+                        ["allocations"]
+                            .into_iter()
+                            .filter(|w| w.starts_with(&path_prefix))
+                            .map(str::to_owned)
+                            .collect(),
+                        "Show active and draining allocations",
+                        ProposalKind::Command,
+                    ),
+                    _ => vec![],
+                };
+            }
             "history" => {
                 return if after.len() == 1 && path_prefix.is_empty() {
                     vec![Proposal {

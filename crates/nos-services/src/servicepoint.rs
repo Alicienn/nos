@@ -987,6 +987,71 @@ pub trait ServiceTransactionAccess: Send + Sync {
 
     /// Validates the buffer's writes against the schema (`validate`); returns the warnings.
     fn validate<'a>(&'a self) -> FutureCallback<'a, Result<Vec<String>, ServiceError>>;
+
+    /// Allocates (or returns idempotently) an integer from `pool` within the current FASTMAP
+    /// transaction overlay.
+    fn allocate_id<'a>(
+        &'a self,
+        _pool: &'a str,
+        _key: &'a str,
+        _requested: Option<u64>,
+    ) -> FutureCallback<'a, Result<u64, ServiceError>> {
+        Box::pin(async {
+            Err(ServiceError::ResourceManager(Box::new(
+                crate::resource_manager::ResourceManagerError::Unavailable {
+                    reason: "resource manager overlay not attached to transaction".to_owned(),
+                },
+            )))
+        })
+    }
+
+    /// Reads an existing integer allocation from `pool` (`Ok(None)` when unallocated).
+    fn read_id_allocation<'a>(
+        &'a self,
+        _pool: &'a str,
+        _key: &'a str,
+    ) -> FutureCallback<'a, Result<Option<u64>, ServiceError>> {
+        Box::pin(async {
+            Err(ServiceError::ResourceManager(Box::new(
+                crate::resource_manager::ResourceManagerError::Unavailable {
+                    reason: "resource manager overlay not attached to transaction".to_owned(),
+                },
+            )))
+        })
+    }
+
+    /// Allocates (or returns idempotently) a CIDR prefix of length `prefix_len` from `pool` within
+    /// the current FASTMAP transaction overlay.
+    fn allocate_ip<'a>(
+        &'a self,
+        _pool: &'a str,
+        _key: &'a str,
+        _prefix_len: u8,
+        _requested: Option<&'a str>,
+    ) -> FutureCallback<'a, Result<String, ServiceError>> {
+        Box::pin(async {
+            Err(ServiceError::ResourceManager(Box::new(
+                crate::resource_manager::ResourceManagerError::Unavailable {
+                    reason: "resource manager overlay not attached to transaction".to_owned(),
+                },
+            )))
+        })
+    }
+
+    /// Reads an existing CIDR allocation from `pool` (`Ok(None)` when unallocated).
+    fn read_ip_allocation<'a>(
+        &'a self,
+        _pool: &'a str,
+        _key: &'a str,
+    ) -> FutureCallback<'a, Result<Option<String>, ServiceError>> {
+        Box::pin(async {
+            Err(ServiceError::ResourceManager(Box::new(
+                crate::resource_manager::ResourceManagerError::Unavailable {
+                    reason: "resource manager overlay not attached to transaction".to_owned(),
+                },
+            )))
+        })
+    }
 }
 
 /// Operation that triggers `pre_modification` / `post_modification` (`op` of NSO,
@@ -1524,6 +1589,7 @@ struct SandboxWrites {
     limits: crate::template::evaluation::TemplateLimits,
     templates: Arc<RwLock<TemplateCatalog>>,
     base_variables: BTreeMap<String, String>,
+    resource_overlay: Option<Arc<Mutex<crate::resource_manager::overlay::AllocationOverlay>>>,
     effects: Vec<DeviceEffect>,
     unshared_effects: Vec<DeviceEffect>,
     read_only: bool,
@@ -1540,6 +1606,7 @@ impl SandboxWrites {
             limits: ctx.limits(),
             templates,
             base_variables: ctx.variables_map().clone(),
+            resource_overlay: ctx.resource_overlay().cloned(),
             effects: Vec::new(),
             unshared_effects: Vec::new(),
             read_only: false,
@@ -1596,6 +1663,17 @@ pub fn create_read_only_sandbox(
     configs: crate::memory::DevicesState,
     schemas: Arc<dyn SchemasProvider>,
 ) -> Arc<dyn ServiceTransactionAccess> {
+    create_read_only_sandbox_with_resources(data, configs, schemas, None)
+}
+
+/// Creates a read-only [`ServiceTransactionAccess`] with an optional read-only
+/// [`crate::resource_manager::overlay::AllocationOverlay`] for querying existing pool allocations.
+pub fn create_read_only_sandbox_with_resources(
+    data: DataTree,
+    configs: crate::memory::DevicesState,
+    schemas: Arc<dyn SchemasProvider>,
+    resource_overlay: Option<Arc<Mutex<crate::resource_manager::overlay::AllocationOverlay>>>,
+) -> Arc<dyn ServiceTransactionAccess> {
     let state = Arc::new(Mutex::new(SandboxWrites {
         data,
         instance: DataPath::root(),
@@ -1604,6 +1682,7 @@ pub fn create_read_only_sandbox(
         limits: crate::template::evaluation::TemplateLimits::default(),
         templates: Arc::new(RwLock::new(TemplateCatalog::default())),
         base_variables: BTreeMap::new(),
+        resource_overlay,
         effects: Vec::new(),
         unshared_effects: Vec::new(),
         read_only: true,
@@ -1644,6 +1723,7 @@ pub fn create_operational_sandbox(
         limits: crate::template::evaluation::TemplateLimits::default(),
         templates: Arc::new(RwLock::new(TemplateCatalog::default())),
         base_variables: BTreeMap::new(),
+        resource_overlay: None,
         effects: Vec::new(),
         unshared_effects: Vec::new(),
         read_only: false,
@@ -2907,13 +2987,25 @@ impl ServiceTransactionAccess for SandboxAccess {
             let mut ctx = TemplateContext::new(&b.data, path, Arc::clone(&b.schemas))
                 .with_configs(&b.configs)
                 .with_limits(b.limits);
+            if let Some(overlay) = &b.resource_overlay {
+                ctx = ctx.with_resource_overlay(Arc::clone(overlay));
+            }
             for (n, v) in &current_vars {
                 ctx = ctx.with_variable(n, v);
             }
             let effects = match t.apply(&ctx) {
                 Ok(eff) => eff,
                 Err(_) if suppress_errors => return Ok(()),
-                Err(e) => return Err(ServiceError::Template(Box::new(e))),
+                Err(e) => {
+                    if matches!(e, crate::errors::TemplateError::ExpressionXPath { .. })
+                        && let Some(ov) = &b.resource_overlay
+                        && let Ok(mut guard) = ov.lock()
+                        && let Some(rm_err) = guard.take_last_xpath_error()
+                    {
+                        return Err(ServiceError::ResourceManager(Box::new(rm_err)));
+                    }
+                    return Err(ServiceError::Template(Box::new(e)));
+                }
             };
             if suppress_errors {
                 let mut trial_configs = b.configs.clone();
@@ -2937,6 +3029,147 @@ impl ServiceTransactionAccess for SandboxAccess {
     }
     fn validate<'a>(&'a self) -> FutureCallback<'a, Result<Vec<String>, ServiceError>> {
         Box::pin(async move { Ok(Vec::new()) })
+    }
+    fn allocate_id<'a>(
+        &'a self,
+        pool: &'a str,
+        key: &'a str,
+        requested: Option<u64>,
+    ) -> FutureCallback<'a, Result<u64, ServiceError>> {
+        Box::pin(async move {
+            let b = self
+                .state
+                .lock()
+                .map_err(|_| path_error(pool, "sandbox unavailable"))?;
+            if b.read_only || b.operational_only {
+                return Err(ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "cannot allocate ID in a read-only or operational transaction"
+                            .to_owned(),
+                    },
+                )));
+            }
+            let overlay = b.resource_overlay.as_ref().ok_or_else(|| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay not attached to transaction".to_owned(),
+                    },
+                ))
+            })?;
+            let owner =
+                (!b.instance.is_root()).then(|| crate::memory::IdInstance::from_path(&b.instance));
+            let mut guard = overlay.lock().map_err(|_| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay lock poisoned".to_owned(),
+                    },
+                ))
+            })?;
+            guard
+                .allocate_id(owner.as_ref(), pool, key, requested)
+                .map_err(|e| ServiceError::ResourceManager(Box::new(e)))
+        })
+    }
+    fn read_id_allocation<'a>(
+        &'a self,
+        pool: &'a str,
+        key: &'a str,
+    ) -> FutureCallback<'a, Result<Option<u64>, ServiceError>> {
+        Box::pin(async move {
+            let b = self
+                .state
+                .lock()
+                .map_err(|_| path_error(pool, "sandbox unavailable"))?;
+            let overlay = b.resource_overlay.as_ref().ok_or_else(|| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay not attached to transaction".to_owned(),
+                    },
+                ))
+            })?;
+            let mut guard = overlay.lock().map_err(|_| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay lock poisoned".to_owned(),
+                    },
+                ))
+            })?;
+            guard
+                .read_id(pool, key)
+                .map_err(|e| ServiceError::ResourceManager(Box::new(e)))
+        })
+    }
+    fn allocate_ip<'a>(
+        &'a self,
+        pool: &'a str,
+        key: &'a str,
+        prefix_len: u8,
+        requested: Option<&'a str>,
+    ) -> FutureCallback<'a, Result<String, ServiceError>> {
+        Box::pin(async move {
+            let b = self
+                .state
+                .lock()
+                .map_err(|_| path_error(pool, "sandbox unavailable"))?;
+            if b.read_only || b.operational_only {
+                return Err(ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "cannot allocate IP in a read-only or operational transaction"
+                            .to_owned(),
+                    },
+                )));
+            }
+            let overlay = b.resource_overlay.as_ref().ok_or_else(|| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay not attached to transaction".to_owned(),
+                    },
+                ))
+            })?;
+            let owner =
+                (!b.instance.is_root()).then(|| crate::memory::IdInstance::from_path(&b.instance));
+            let mut guard = overlay.lock().map_err(|_| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay lock poisoned".to_owned(),
+                    },
+                ))
+            })?;
+            guard
+                .allocate_ip(owner.as_ref(), pool, key, prefix_len, requested)
+                .map(|cidr| cidr.to_string())
+                .map_err(|e| ServiceError::ResourceManager(Box::new(e)))
+        })
+    }
+    fn read_ip_allocation<'a>(
+        &'a self,
+        pool: &'a str,
+        key: &'a str,
+    ) -> FutureCallback<'a, Result<Option<String>, ServiceError>> {
+        Box::pin(async move {
+            let b = self
+                .state
+                .lock()
+                .map_err(|_| path_error(pool, "sandbox unavailable"))?;
+            let overlay = b.resource_overlay.as_ref().ok_or_else(|| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay not attached to transaction".to_owned(),
+                    },
+                ))
+            })?;
+            let mut guard = overlay.lock().map_err(|_| {
+                ServiceError::ResourceManager(Box::new(
+                    crate::resource_manager::ResourceManagerError::Unavailable {
+                        reason: "resource manager overlay lock poisoned".to_owned(),
+                    },
+                ))
+            })?;
+            guard
+                .read_ip(pool, key)
+                .map(|opt| opt.map(|cidr| cidr.to_string()))
+                .map_err(|e| ServiceError::ResourceManager(Box::new(e)))
+        })
     }
 }
 
