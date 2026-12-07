@@ -249,13 +249,6 @@ fn rendered_cli(tree: &nos_data::tree::DataTree, device: Option<&DeviceId>) -> S
     lines.join("\r\n")
 }
 
-fn is_access_denied(error: &crate::errors::NorthError) -> bool {
-    matches!(
-        crate::errors::label_of(error).1,
-        crate::errors::ErrorLabel::AccessDenied
-    )
-}
-
 fn is_empty_commit_error(error: &crate::errors::NorthError) -> bool {
     match error {
         crate::errors::NorthError::Transaction(txn) => {
