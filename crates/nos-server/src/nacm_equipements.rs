@@ -34,6 +34,7 @@ impl NacmEquipements {
             root,
             &[
                 "enable_nacm",
+                "enable_external_groups",
                 "cmd_read_default",
                 "cmd_exec_default",
                 "data_read_default",
@@ -44,6 +45,11 @@ impl NacmEquipements {
             ],
         )?;
         let active = parse_bool(root.get("enable_nacm"), "enable_nacm", true)?;
+        let active_external_groups = parse_bool(
+            root.get("enable_external_groups"),
+            "enable_external_groups",
+            false,
+        )?;
         let reading_default = parse_decision(
             root.get("cmd_read_default"),
             "cmd_read_default",
@@ -111,7 +117,9 @@ impl NacmEquipements {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if groups.iter().any(|group| group == "admins") {
+        let has_admins_group =
+            groups.iter().any(|group| group == "admins") || active_external_groups;
+        if has_admins_group {
             rules.push(NacmRule {
                 name: "admins-all-equipment-commands".to_owned(),
                 module: "nos-north".to_owned(),
@@ -132,7 +140,7 @@ impl NacmEquipements {
         }
         // Members of `admins` keep every right on data, ahead of any other data rule.
         let mut data_rules = Vec::new();
-        if groups.iter().any(|group| group == "admins") {
+        if has_admins_group {
             data_rules.push(NacmRule {
                 name: "admins-all-data".to_owned(),
                 module: "*".to_owned(),
@@ -159,7 +167,7 @@ impl NacmEquipements {
             generation: 1,
             active,
             operational_configuration: true,
-            active_external_groups: false,
+            active_external_groups,
             exec_default,
             reading_default,
             default_write: DecisionNacm::Permitted,
@@ -279,6 +287,20 @@ impl NacmEquipements {
             .unwrap_or_default();
         groups.push("__nacm_all_users__".to_owned());
         let session = SessionNacm::authenticated(user.to_owned(), groups);
+        Self::evaluate_right(engine, &session, right)
+    }
+
+    /// Whether `identity` holds the named right `right`, taking both static `nacm.groups` and
+    /// external transport groups (RFC 8341 `enable_external_groups`) into account.
+    pub fn right_held_for_identity(&self, identity: &Identity, right: &str) -> bool {
+        let Some(engine) = self.rights_engine.as_ref() else {
+            return false;
+        };
+        let session = self.session_for_identity(identity);
+        Self::evaluate_right(engine, &session, right)
+    }
+
+    fn evaluate_right(engine: &NacmEngine, session: &SessionNacm, right: &str) -> bool {
         let tokens = vec!["rules".to_owned(), "right".to_owned(), right.to_owned()];
         let request = NacmRequest {
             module: "nos-north".to_owned(),
@@ -293,7 +315,7 @@ impl NacmEquipements {
             module_announcement: true,
         };
         matches!(
-            engine.authorize_operation(&session, &request),
+            engine.authorize_operation(session, &request),
             Ok(DecisionNacm::Permitted)
         )
     }
@@ -307,20 +329,46 @@ impl NacmEquipements {
             || self.right_held(user, "nos:session-logout")
     }
 
-    fn data_session(&self, identity: &Identity) -> SessionNacm {
+    /// Whether `identity` may close the sessions of other users, taking both static `nacm.groups`
+    /// and external transport groups (RFC 8341 `enable_external_groups`) into account.
+    pub fn may_close_sessions_of_others_identity(&self, identity: &Identity) -> bool {
+        self.is_admin(identity) || self.right_held_for_identity(identity, "nos:session-logout")
+    }
+
+    /// Whether external transport groups are enabled (`enable_external_groups: true`).
+    pub fn external_groups_enabled(&self) -> bool {
+        self.engine.rules().active_external_groups
+    }
+
+    fn session_for_identity(&self, identity: &Identity) -> SessionNacm {
         let mut groups = self
             .groupes_utilisateur
             .get(&identity.name)
             .cloned()
             .unwrap_or_default();
         groups.push("__nacm_all_users__".to_owned());
-        SessionNacm::authenticated(identity.name.clone(), groups)
+        SessionNacm::authenticated_with_transport_groups(
+            identity.name.clone(),
+            groups,
+            identity.external_groups().to_vec(),
+        )
+    }
+
+    fn data_session(&self, identity: &Identity) -> SessionNacm {
+        self.session_for_identity(identity)
     }
 
     fn is_admin(&self, identity: &Identity) -> bool {
-        self.groupes_utilisateur
+        let static_admin = self
+            .groupes_utilisateur
             .get(&identity.name)
-            .is_some_and(|groups| groups.iter().any(|group| group == "admins"))
+            .is_some_and(|groups| groups.iter().any(|group| group == "admins"));
+        let external_admin = self.engine.rules().active_external_groups
+            && identity
+                .external_groups()
+                .iter()
+                .any(|group| group == "admins");
+        static_admin || external_admin
     }
 
     /// Absolute path and module of a node for the data rules. A device node is seen under
@@ -375,10 +423,12 @@ impl NacmEquipements {
             return true;
         }
         let user_groups = self.groupes_utilisateur.get(&identity.name);
+        let ext_active = self.engine.rules().active_external_groups;
         rule.groups.iter().any(|g| {
             g == "*"
                 || g == "__nacm_all_users__"
                 || user_groups.is_some_and(|ug| ug.iter().any(|item| item == g))
+                || (ext_active && identity.external_groups().iter().any(|eg| eg == g))
         })
     }
 
@@ -515,13 +565,7 @@ impl NacmEquipements {
         if !self.engine.rules().active || self.is_admin(identity) {
             return Ok(());
         }
-        let mut groups = self
-            .groupes_utilisateur
-            .get(&identity.name)
-            .cloned()
-            .unwrap_or_default();
-        groups.push("__nacm_all_users__".to_owned());
-        let session = SessionNacm::authenticated(identity.name.clone(), groups);
+        let session = self.session_for_identity(identity);
         let request = NacmRequest {
             module: module.to_owned(),
             path_or_operation: rpc_name.to_owned(),
@@ -639,14 +683,7 @@ impl NacmEquipements {
         tokens: Vec<String>,
         access: AccessType,
     ) -> Result<(), NorthError> {
-        let groups = self
-            .groupes_utilisateur
-            .get(&identity.name)
-            .cloned()
-            .unwrap_or_default();
-        let mut groupes_session = groups;
-        groupes_session.push("__nacm_all_users__".to_owned());
-        let session = SessionNacm::authenticated(identity.name.clone(), groupes_session);
+        let session = self.session_for_identity(identity);
         let request = NacmRequest {
             module: "nos-north".to_owned(),
             path_or_operation: tokens.join(" "),

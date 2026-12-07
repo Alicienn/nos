@@ -265,31 +265,45 @@ async fn process_http(
         return response;
     }
 
+    let supports_bearer = context.authenticator.supports_bearer();
     let identity = if host_meta {
         None
     } else if let Some(Extension(identity)) = identity_certificate {
         Some(identity)
     } else {
-        let Some((name, password)) = request
+        let Some(auth_header) = request
             .headers()
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(decoder_basic)
         else {
-            return not_authenticated();
+            return not_authenticated(supports_bearer);
         };
         let auth = context.authenticator.clone();
         let client = client_address.map_or(
             std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             |Extension(v)| v.ip(),
         );
-        match tokio::task::spawn_blocking(move || {
-            auth.verify_password(&name, &password, client, Listener::Restconf)
-        })
-        .await
-        {
-            Ok(Ok(id)) => Some(id),
-            _ => return not_authenticated(),
+        if let Some((name, password)) = decoder_basic(auth_header) {
+            match tokio::task::spawn_blocking(move || {
+                auth.verify_password(&name, &password, client, Listener::Restconf)
+            })
+            .await
+            {
+                Ok(Ok(id)) => Some(id),
+                _ => return not_authenticated(supports_bearer),
+            }
+        } else if let Some(token) = decoder_bearer(auth_header) {
+            let token_owned = zeroize::Zeroizing::new(token.to_owned());
+            match tokio::task::spawn_blocking(move || {
+                auth.verify_bearer(token_owned.as_str(), client, Listener::Restconf)
+            })
+            .await
+            {
+                Ok(Ok(id)) => Some(id),
+                _ => return not_authenticated(supports_bearer),
+            }
+        } else {
+            return not_authenticated(supports_bearer);
         }
     };
 
@@ -475,12 +489,33 @@ pub fn response_invisible_target() -> Response {
     to_http(response)
 }
 
-fn not_authenticated() -> Response {
+fn not_authenticated(supports_bearer: bool) -> Response {
+    let challenge = if supports_bearer {
+        "Bearer realm=\"RESTCONF\", Basic realm=\"RESTCONF\""
+    } else {
+        "Basic realm=\"RESTCONF\""
+    };
     Response::builder()
         .status(StatusCode::UNAUTHORIZED)
-        .header("www-authenticate", "Basic realm=\"RESTCONF\"")
+        .header("www-authenticate", challenge)
         .body(Body::empty())
         .unwrap_or_else(|_| StatusCode::UNAUTHORIZED.into_response())
+}
+
+fn decoder_bearer(header: &str) -> Option<&str> {
+    let (schema, rest) = header.split_once(' ')?;
+    if !schema.eq_ignore_ascii_case("Bearer") {
+        return None;
+    }
+    let token = rest.trim();
+    if token.is_empty()
+        || token.len() > crate::aaa::oidc::MAX_JWT_BYTES
+        || !token.is_ascii()
+        || token.bytes().any(|b| b <= b' ' || b == 0x7f)
+    {
+        return None;
+    }
+    Some(token)
 }
 
 fn decoder_basic(header: &str) -> Option<(String, String)> {
@@ -763,7 +798,7 @@ pub async fn start_listeners(
 
 #[cfg(test)]
 mod tests {
-    use super::{decoder_basic, is_discovery_path, start_https};
+    use super::{decoder_basic, decoder_bearer, is_discovery_path, not_authenticated, start_https};
     use crate::errors::NorthError;
     use crate::tls::{
         AccessAction, Authenticator, ConfigTls, Core, FutureCore, Identity, Listener,
@@ -785,6 +820,42 @@ mod tests {
             Some(("alice".into(), "secret".into()))
         );
         assert!(decoder_basic("Bearer YWxpY2U6c2VjcmV0").is_none());
+    }
+
+    #[test]
+    fn decode_bearer_and_www_authenticate_challenge_respect_supports_bearer() {
+        assert_eq!(
+            decoder_bearer("Bearer eyJhbGciOiJFZERTQSJ9.e30.c2ln"),
+            Some("eyJhbGciOiJFZERTQSJ9.e30.c2ln")
+        );
+        assert_eq!(decoder_bearer("bEaReR   tok.en.val  "), Some("tok.en.val"));
+        assert!(decoder_bearer("Basic YWxpY2U6c2VjcmV0").is_none());
+        assert!(decoder_bearer("Bearer   ").is_none());
+        assert!(decoder_bearer("Bearer tok with spaces").is_none());
+        assert!(
+            decoder_bearer(&format!(
+                "Bearer {}",
+                "a".repeat(crate::aaa::oidc::MAX_JWT_BYTES + 1)
+            ))
+            .is_none()
+        );
+
+        let basic_only = not_authenticated(false);
+        assert_eq!(
+            basic_only
+                .headers()
+                .get("www-authenticate")
+                .and_then(|v| v.to_str().ok()),
+            Some("Basic realm=\"RESTCONF\"")
+        );
+        let with_bearer = not_authenticated(true);
+        assert_eq!(
+            with_bearer
+                .headers()
+                .get("www-authenticate")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer realm=\"RESTCONF\", Basic realm=\"RESTCONF\"")
+        );
     }
 
     #[test]

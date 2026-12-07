@@ -2636,4 +2636,251 @@ module ex {
         let v = b.rpc(&c, "get_trans", Value::Null).await;
         assert!(v.get("result").is_some(), "{v}");
     }
+
+    struct BearerTestAuth {
+        expected_jwt: String,
+        username: String,
+        groups: Vec<String>,
+    }
+
+    impl Authenticator for BearerTestAuth {
+        fn verify_password(
+            &self,
+            _name: &str,
+            _password: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "password disabled".to_owned(),
+            })
+        }
+
+        fn verify_public_key(
+            &self,
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "pubkey disabled".to_owned(),
+            })
+        }
+
+        fn identity_from_certificate(
+            &self,
+            _der: &[u8],
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(NorthError::Authentication {
+                reason: "cert disabled".to_owned(),
+            })
+        }
+
+        fn verify_bearer(
+            &self,
+            token: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            if token == self.expected_jwt {
+                Ok(
+                    Identity::new_value(&self.username, Method::Bearer, address, listener)
+                        .with_external_groups(self.groups.clone()),
+                )
+            } else {
+                Err(NorthError::Authentication {
+                    reason: "invalid bearer token".to_owned(),
+                })
+            }
+        }
+
+        fn supports_bearer(&self) -> bool {
+            true
+        }
+    }
+
+    fn make_synthetic_jwt(exp_unix: u64) -> String {
+        let hdr = nos_north::aaa::base64url_encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
+        let pay = nos_north::aaa::base64url_encode(
+            serde_json::to_vec(&json!({"sub":"sso_ops","exp":exp_unix}))
+                .expect("json")
+                .as_slice(),
+        );
+        format!("{hdr}.{pay}.c2lnbmF0dXJl")
+    }
+
+    #[tokio::test]
+    async fn jsonrpc_supports_bearer_on_login_and_cookieless_transactions_bounded_by_jwt_exp() {
+        let now_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("now")
+            .as_secs();
+        let valid_jwt = make_synthetic_jwt(now_sec + 120);
+
+        let core = Arc::new(FakeCore::new());
+        let auth: Arc<dyn Authenticator> = Arc::new(BearerTestAuth {
+            expected_jwt: valid_jwt.clone(),
+            username: "sso_ops".to_owned(),
+            groups: vec!["ing-reseau".to_owned()],
+        });
+        let ctx = ListenersContext::new(
+            Arc::clone(&core) as Arc<dyn Core>,
+            auth,
+            ListenerLimits::default(),
+        );
+        let state = JsonRpcState::new();
+
+        let send_bearer = |jwt: &str, body: Value| {
+            let req = HttpRequest {
+                method: "POST".to_owned(),
+                path: "/jsonrpc".to_owned(),
+                in_headers: vec![
+                    ("Content-Type".to_owned(), "application/json".to_owned()),
+                    ("Authorization".to_owned(), format!("Bearer {jwt}")),
+                ],
+                body: serde_json::to_vec(&body).expect("json"),
+                address: IpAddr::from(ADDRESS),
+            };
+            let ctx_ref = &ctx;
+            let state_ref = &state;
+            async move {
+                let resp = process(ctx_ref, state_ref, &req).await;
+                let parsed: Value = serde_json::from_slice(&resp.body).expect("json body");
+                (resp, parsed)
+            }
+        };
+
+        // 1. Cookie-less `new_trans` -> `set_value` -> `validate_commit` -> `commit` bound to `SHA-256(salt || jwt)`
+        let (r_open, v_open) = send_bearer(
+            &valid_jwt,
+            json!({"jsonrpc":"2.0","id":1,"method":"new_trans","params":{"db":"running","mode":"read_write"}}),
+        )
+        .await;
+        assert!(
+            !r_open
+                .in_headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("set-cookie")),
+            "cookie-less Bearer call must not emit Set-Cookie"
+        );
+        let th = v_open["result"]["th"].as_u64().expect("th");
+
+        let (_, v_set) = send_bearer(
+            &valid_jwt,
+            json!({"jsonrpc":"2.0","id":2,"method":"set_value","params":{"th":th,"path":"/ex:top/name","value":"bearer-committed"}}),
+        )
+        .await;
+        assert!(v_set.get("result").is_some(), "{v_set}");
+
+        let (_, v_val) = send_bearer(
+            &valid_jwt,
+            json!({"jsonrpc":"2.0","id":3,"method":"validate_commit","params":{"th":th}}),
+        )
+        .await;
+        assert_eq!(v_val["result"]["valid"], json!(true), "{v_val}");
+
+        let (_, v_commit) = send_bearer(
+            &valid_jwt,
+            json!({"jsonrpc":"2.0","id":4,"method":"commit","params":{"th":th}}),
+        )
+        .await;
+        assert!(v_commit.get("result").is_some(), "{v_commit}");
+        assert_eq!(
+            core.running_text("/ex:top/name").as_deref(),
+            Some("bearer-committed")
+        );
+
+        // Spoofing an internal `bearer:...` key via `Cookie` header must be rejected!
+        let spoof_req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/jsonrpc".to_owned(),
+            in_headers: vec![
+                ("Content-Type".to_owned(), "application/json".to_owned()),
+                (
+                    "Cookie".to_owned(),
+                    "sessionid=bearer:0123456789abcdef".to_owned(),
+                ),
+            ],
+            body: serde_json::to_vec(&json!({"jsonrpc":"2.0","id":9,"method":"get_trans"}))
+                .expect("json"),
+            address: IpAddr::from(ADDRESS),
+        };
+        let spoof_resp = process(&ctx, &state, &spoof_req).await;
+        let spoof_json: Value = serde_json::from_slice(&spoof_resp.body).expect("json");
+        assert_eq!(error_type(&spoof_json), "session.invalid_sessionid");
+
+        // `logout` over Bearer closes the derived session cleanly without Set-Cookie.
+        let (r_out, v_out) = send_bearer(
+            &valid_jwt,
+            json!({"jsonrpc":"2.0","id":5,"method":"logout"}),
+        )
+        .await;
+        assert!(v_out.get("result").is_some(), "{v_out}");
+        assert!(
+            !r_out
+                .in_headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        );
+
+        // 2. `login` with `Authorization: Bearer <jwt>` issues a `sessionid` cookie capped at `jwt.exp`!
+        let short_jwt = make_synthetic_jwt(now_sec + 1);
+        let short_ctx = ListenersContext::new(
+            Arc::clone(&core) as Arc<dyn Core>,
+            Arc::new(BearerTestAuth {
+                expected_jwt: short_jwt.clone(),
+                username: "sso_short".to_owned(),
+                groups: vec!["noc-n1".to_owned()],
+            }),
+            ListenerLimits::default(),
+        );
+        let short_state = JsonRpcState::new();
+        let login_req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/jsonrpc".to_owned(),
+            in_headers: vec![
+                ("Content-Type".to_owned(), "application/json".to_owned()),
+                ("Authorization".to_owned(), format!("Bearer {short_jwt}")),
+            ],
+            body: serde_json::to_vec(
+                &json!({"jsonrpc":"2.0","id":10,"method":"login","params":{}}),
+            )
+            .expect("json"),
+            address: IpAddr::from(ADDRESS),
+        };
+        let login_resp = process(&short_ctx, &short_state, &login_req).await;
+        let set_cookie = login_resp
+            .in_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| v.clone())
+            .expect("Bearer login must return Set-Cookie");
+        let cookie_val = set_cookie
+            .split(';')
+            .next()
+            .and_then(|kv| kv.strip_prefix("sessionid="))
+            .expect("sessionid")
+            .to_owned();
+
+        // Wait past `jwt.exp` (now_sec + 1) -> cookie session must expire automatically!
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        let after_exp_req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/jsonrpc".to_owned(),
+            in_headers: Bench::in_headers(Some(&cookie_val)),
+            body: serde_json::to_vec(&json!({"jsonrpc":"2.0","id":11,"method":"get_trans"}))
+                .expect("json"),
+            address: IpAddr::from(ADDRESS),
+        };
+        let after_exp_resp = process(&short_ctx, &short_state, &after_exp_req).await;
+        let after_exp_json: Value = serde_json::from_slice(&after_exp_resp.body).expect("json");
+        assert_eq!(
+            error_type(&after_exp_json),
+            "session.invalid_sessionid",
+            "Bearer-issued JSON-RPC cookie must expire at jwt.exp"
+        );
+    }
 }

@@ -1,5 +1,6 @@
-//! Listeners: RESTCONF, NETCONF server, JSON-RPC, interactive CLI, NACM, TLS.
+//! Listeners: RESTCONF, NETCONF server, JSON-RPC, interactive CLI, NACM, TLS, enterprise AAA.
 
+pub mod aaa;
 pub mod cli_interactive;
 pub mod commands;
 pub mod errors;

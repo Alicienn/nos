@@ -275,7 +275,7 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
 async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     use nos_north::netconf_server::session::{ConfigSsh, HostKey};
     use nos_north::restconf::ConfigListeners;
-    use nos_north::tls::{Authenticator, ListenerLimits, ListenersContext};
+    use nos_north::tls::{ListenerLimits, ListenersContext};
     use std::sync::{Arc, RwLock};
 
     #[cfg(unix)]
@@ -579,13 +579,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             Err(error) => return Err(error),
         };
     let base_users = nos_north::users::UserBase::open(&j4.base.data.join("utilisateurs.json"))?;
-    let authenticator = nos_north::users::LocalAuthenticator::try_new(
-        Arc::new(RwLock::new(base_users)),
+    let authenticator = nos_server::aaa_wiring::build_authenticator(
+        &j4,
         restconf.certificate_rules.clone(),
-        std::time::Duration::from_secs(j4.cache_duration_s),
-        4,
+        Arc::new(RwLock::new(base_users)),
     )?;
-    let authenticator: Arc<dyn Authenticator> = Arc::new(authenticator);
     let source_ncs = nos_compat::ncs_models::NcsModelSource::from_environment()?;
     let mut sources_yang = std::collections::HashMap::new();
     if let Some(source_ncs) = &source_ncs {
@@ -1153,6 +1151,11 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
         }
     }
     nos_server::assembly::verify_server_profiles_directory(&configuration.base.profiles)?;
+    nos_server::aaa_wiring::validate_authentication(&configuration.authentication)?;
+    if let Some(valeur_nacm) = configuration.j7.nacm.as_ref() {
+        let _ = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
+            .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
+    }
     if let Some(compat) = &configuration.compat {
         for path in &compat.package_paths {
             if !path.exists() {

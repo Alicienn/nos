@@ -326,13 +326,12 @@ async fn cli_netconf_restconf_read_nano_plan_and_side_effect_queue() {
     assert!(plan_cli.contains("create-reached"), "{plan_cli}");
 
     // Verify `Core::read_state` (the exact operational tree served to NETCONF `<get>` and RESTCONF `GET`)!
-    let identity = Identity {
-        name: "admin".to_owned(),
-        address: IpAddr::from([127, 0, 0, 1]),
-        listener: Listener::Restconf,
-        method: Method::Password,
-        session: None,
-    };
+    let identity = Identity::new_value(
+        "admin",
+        Method::Password,
+        IpAddr::from([127, 0, 0, 1]),
+        Listener::Restconf,
+    );
     let state_tree = some(
         ok(
             core.read_state(&identity, &NorthboundTarget::Server(DataPath::root()))
@@ -473,13 +472,13 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
         ServerCore::new(Arc::clone(&server), Arc::clone(&schema_server))
             .with_package_modules(served.package_modules),
     );
-    let identity = Identity {
-        name: "admin".to_owned(),
-        address: IpAddr::from([127, 0, 0, 1]),
-        listener: Listener::Netconf,
-        method: Method::Password,
-        session: Some(1),
-    };
+    let identity = Identity::new_value(
+        "admin",
+        Method::Password,
+        IpAddr::from([127, 0, 0, 1]),
+        Listener::Netconf,
+    )
+    .with_session(1);
 
     // Edit both server configuration (`allocations`) and a nano-service (`vm-svc`) in candidate.
     let combined_edition = ok(

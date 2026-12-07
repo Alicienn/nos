@@ -597,6 +597,33 @@ impl HttpRequest {
             .map(|(_, value)| value)
             .collect()
     }
+
+    fn authorization_bearer(&self) -> Option<Result<&str, ()>> {
+        let mut auth_headers = self
+            .in_headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.as_str());
+        let first = auth_headers.next()?;
+        if auth_headers.next().is_some() {
+            return Some(Err(()));
+        }
+        let Some((scheme, rest)) = first.split_once(' ') else {
+            return Some(Err(()));
+        };
+        if !scheme.eq_ignore_ascii_case("Bearer") {
+            return Some(Err(()));
+        }
+        let token = rest.trim();
+        if token.is_empty()
+            || token.len() > crate::aaa::oidc::MAX_JWT_BYTES
+            || !token.is_ascii()
+            || token.bytes().any(|b| b <= b' ' || b == 0x7f)
+        {
+            return Some(Err(()));
+        }
+        Some(Ok(token))
+    }
 }
 
 /// An HTTP response from `/jsonrpc`. The `Debug` shows neither headers (`Set-Cookie`) nor body.
@@ -643,11 +670,23 @@ impl std::fmt::Debug for HttpResponse {
 /// let state = JsonRpcState::new();
 /// assert_eq!(state.session_count(), 0);
 /// ```
-#[derive(Default)]
 pub struct JsonRpcState {
     sessions: std::sync::Mutex<std::collections::HashMap<String, SessionRpc>>,
     /// Instant of the last purge of the sessions of THIS state (not of the process).
     last_purge: std::sync::Mutex<Option<Instant>>,
+    /// Per-boot random 256-bit salt binding cookie-less Bearer sessions via `SHA-256(salt || jwt)`.
+    bearer_salt: zeroize::Zeroizing<[u8; 32]>,
+}
+
+impl Default for JsonRpcState {
+    fn default() -> Self {
+        let salt = crate::aaa::random_bytes_32().unwrap_or([0x5a; 32]);
+        Self {
+            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            last_purge: std::sync::Mutex::new(None),
+            bearer_salt: zeroize::Zeroizing::new(salt),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -713,6 +752,8 @@ struct SessionRpc {
     identity: crate::tls::Identity,
     requests: u64,
     last_access: Instant,
+    /// Hard wall-clock deadline (`jwt.exp`) for OIDC Bearer-established sessions.
+    expires_at: Option<SystemTime>,
     transactions: std::collections::HashMap<u64, TransactionRpc>,
     queries: std::collections::HashMap<u64, QueryRpc>,
     /// Serializes, in the session, "count the holders of lock `candidate`, then take or
@@ -1059,35 +1100,70 @@ async fn execute(
     if r.method == RpcMethod::Login {
         let user = p.get("user").and_then(Value::as_str);
         let passwd = p.get("passwd").and_then(Value::as_str);
-        let (Some(user), Some(passwd)) = (user, passwd) else {
-            return (Err(invalid_params("user and passwd are required")), None);
-        };
-        // The password hash (argon2) takes a long time: it must not block the async executor.
-        let authenticator = std::sync::Arc::clone(&c.authenticator);
-        let (user_owned, passwd_owned, address) = (user.to_owned(), passwd.to_owned(), req.address);
-        let ident = match tokio::task::spawn_blocking(move || {
-            authenticator.verify_password(
-                &user_owned,
-                &passwd_owned,
-                address,
-                crate::tls::Listener::JsonRpc,
-            )
-        })
-        .await
+        let (ident, expires_at) = if let (Some(user), Some(passwd)) = (user, passwd) {
+            // The password hash (argon2) takes a long time: it must not block the async executor.
+            let authenticator = std::sync::Arc::clone(&c.authenticator);
+            let (user_owned, passwd_owned, address) =
+                (user.to_owned(), passwd.to_owned(), req.address);
+            let verified = match tokio::task::spawn_blocking(move || {
+                authenticator.verify_password(
+                    &user_owned,
+                    &passwd_owned,
+                    address,
+                    crate::tls::Listener::JsonRpc,
+                )
+            })
+            .await
+            {
+                Ok(Ok(ident)) => ident,
+                _ => {
+                    return (
+                        Err(app("rpc.method.failed", "authentication refused")),
+                        None,
+                    );
+                }
+            };
+            (verified, None)
+        } else if user.is_none()
+            && passwd.is_none()
+            && let Some(bearer_res) = req.authorization_bearer()
         {
-            Ok(ident) => ident,
-            Err(_) => {
+            let Ok(jwt) = bearer_res else {
+                return (
+                    Err(app("rpc.method.failed", "authentication refused")),
+                    None,
+                );
+            };
+            let authenticator = std::sync::Arc::clone(&c.authenticator);
+            let jwt_owned = zeroize::Zeroizing::new(jwt.to_owned());
+            let address = req.address;
+            let verified = match tokio::task::spawn_blocking(move || {
+                authenticator.verify_bearer(
+                    jwt_owned.as_str(),
+                    address,
+                    crate::tls::Listener::JsonRpc,
+                )
+            })
+            .await
+            {
+                Ok(Ok(ident)) => ident,
+                _ => {
+                    return (
+                        Err(app("rpc.method.failed", "authentication refused")),
+                        None,
+                    );
+                }
+            };
+            let jwt_exp = crate::aaa::jwt_expiration_hint(jwt);
+            if jwt_exp.is_some_and(|exp| SystemTime::now() >= exp) {
                 return (
                     Err(app("rpc.method.failed", "authentication refused")),
                     None,
                 );
             }
-        };
-        let Ok(ident) = ident else {
-            return (
-                Err(app("rpc.method.failed", "authentication refused")),
-                None,
-            );
+            (verified, jwt_exp)
+        } else {
+            return (Err(invalid_params("user and passwd are required")), None);
         };
         let now = Instant::now();
         let mut token_bytes = [0u8; 32];
@@ -1142,6 +1218,7 @@ async fn execute(
                 identity: opened.info.identity,
                 requests: 0,
                 last_access: now,
+                expires_at,
                 transactions: Default::default(),
                 queries: Default::default(),
                 lock: Default::default(),
@@ -1164,21 +1241,52 @@ async fn execute(
             None,
         );
     }
-    let cookie = cookies.first().map(|v| (*v).to_owned());
-    let Some(cookie) = cookie else {
-        return (
-            Err(app("session.missing_sessionid", "sessionid cookie missing")),
-            None,
-        );
+    let mut is_bearer_request = false;
+    let cookie = match cookies.first() {
+        Some(raw_cookie) => {
+            if raw_cookie.starts_with("bearer:") {
+                return (
+                    Err(app(
+                        "session.invalid_sessionid",
+                        "unknown or expired session",
+                    )),
+                    None,
+                );
+            }
+            (*raw_cookie).to_owned()
+        }
+        None => match req.authorization_bearer() {
+            Some(Ok(jwt)) => {
+                is_bearer_request = true;
+                match establish_or_refresh_bearer_session(c, state, req.address, jwt).await {
+                    Ok(derived_key) => derived_key,
+                    Err(err) => return (Err(err), None),
+                }
+            }
+            Some(Err(())) => {
+                return (
+                    Err(app("rpc.method.failed", "authentication refused")),
+                    None,
+                );
+            }
+            None => {
+                return (
+                    Err(app("session.missing_sessionid", "sessionid cookie missing")),
+                    None,
+                );
+            }
+        },
     };
+    let wall_now = SystemTime::now();
     let session_data = {
         let mut sessions = state
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let expire = sessions
-            .get(&cookie)
-            .is_some_and(|s| s.last_access.elapsed() >= c.limits.inactivity_jsonrpc);
+        let expire = sessions.get(&cookie).is_some_and(|s| {
+            s.last_access.elapsed() >= c.limits.inactivity_jsonrpc
+                || s.expires_at.is_some_and(|exp| wall_now >= exp)
+        });
         if expire {
             sessions.remove(&cookie).map(|s| (s.identity, s.id, true))
         } else {
@@ -1296,10 +1404,12 @@ async fn execute(
             if c.core.session_terminated(sid).await.is_err() {
                 tracing::warn!("failed to close JSON-RPC session");
             }
-            return (
-                Ok(json!({})),
-                Some("sessionid=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/".into()),
-            );
+            let clear_cookie = if is_bearer_request {
+                None
+            } else {
+                Some("sessionid=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/".into())
+            };
+            return (Ok(json!({})), clear_cookie);
         }
         RpcMethod::KickUser => {
             let target = p.get("user");
@@ -3199,6 +3309,97 @@ fn capabilities_jsonrpc() -> Value {
     json!({"confirmed_commit":true,"exclusive":true,"rollback":true})
 }
 
+fn derive_bearer_session_key(salt: &[u8; 32], jwt: &str) -> String {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(salt);
+    hasher.update(jwt.as_bytes());
+    let digest = hasher.finalize();
+    let mut key = String::with_capacity(7 + 64);
+    key.push_str("bearer:");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut key, "{byte:02x}");
+    }
+    key
+}
+
+async fn establish_or_refresh_bearer_session(
+    c: &ListenersContext,
+    state: &JsonRpcState,
+    address: IpAddr,
+    jwt: &str,
+) -> Result<String, JsonRpcError> {
+    let authenticator = std::sync::Arc::clone(&c.authenticator);
+    let jwt_owned = zeroize::Zeroizing::new(jwt.to_owned());
+    let ident = match tokio::task::spawn_blocking(move || {
+        authenticator.verify_bearer(jwt_owned.as_str(), address, crate::tls::Listener::JsonRpc)
+    })
+    .await
+    {
+        Ok(Ok(id)) => id,
+        _ => return Err(app("rpc.method.failed", "authentication refused")),
+    };
+    let jwt_exp = crate::aaa::jwt_expiration_hint(jwt);
+    let wall_now = SystemTime::now();
+    if jwt_exp.is_some_and(|exp| wall_now >= exp) {
+        return Err(app("rpc.method.failed", "authentication refused"));
+    }
+    let key = derive_bearer_session_key(&state.bearer_salt, jwt);
+
+    let stale_sid = {
+        let mut sessions = state
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = sessions.get(&key) {
+            let inactive = existing.last_access.elapsed() >= c.limits.inactivity_jsonrpc;
+            let token_expired = existing.expires_at.is_some_and(|exp| wall_now >= exp);
+            if !inactive && !token_expired {
+                return Ok(key);
+            }
+            sessions.remove(&key).map(|s| s.id)
+        } else {
+            None
+        }
+    };
+    if let Some(old_sid) = stale_sid {
+        c.sessions.close(old_sid);
+        let _ = c.core.session_terminated(old_sid).await;
+    }
+
+    let near_limit = c.sessions.count() >= c.limits.sessions_max
+        || state.session_count() >= c.limits.sessions_jsonrpc_max;
+    if near_limit {
+        purge_expired_sessions_force(c, state, true).await;
+    }
+    let opened = c
+        .sessions
+        .open(&ident, timestamp())
+        .map_err(|_| app("session.overload", "session limit reached"))?;
+    let mut sessions = state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sessions.len() >= c.limits.sessions_jsonrpc_max {
+        c.sessions.close(opened.info.id);
+        return Err(app("session.overload", "session limit reached"));
+    }
+    sessions.insert(
+        key.clone(),
+        SessionRpc {
+            id: opened.info.id,
+            identity: opened.info.identity,
+            requests: 0,
+            last_access: Instant::now(),
+            expires_at: jwt_exp,
+            transactions: Default::default(),
+            queries: Default::default(),
+            lock: Default::default(),
+        },
+    );
+    Ok(key)
+}
+
 async fn purge_expired_sessions(context: &ListenersContext, state: &JsonRpcState) {
     purge_expired_sessions_force(context, state, false).await;
 }
@@ -3238,11 +3439,13 @@ async fn purge_expired_sessions_force(
             .into_iter()
             .map(|session| session.id)
             .collect();
+        let wall_now = SystemTime::now();
         let to_remove: Vec<String> = sessions
             .iter()
             .filter(|(_, session)| {
                 let expired = now.saturating_duration_since(session.last_access)
-                    >= context.limits.inactivity_jsonrpc;
+                    >= context.limits.inactivity_jsonrpc
+                    || session.expires_at.is_some_and(|exp| wall_now >= exp);
                 (expired || !recorded_all.contains(&session.id))
                     && !session
                         .transactions

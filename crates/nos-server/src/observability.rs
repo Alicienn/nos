@@ -19,6 +19,106 @@ static METRICS_STOP: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new(
 static OTLP_PROVIDER: OnceLock<opentelemetry_sdk::trace::SdkTracerProvider> = OnceLock::new();
 
 #[derive(Default)]
+struct MeasuresAaa {
+    requests: std::collections::BTreeMap<(String, String), u64>,
+    durations: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+    jwks_keys_cached: i64,
+    jwks_refreshes: std::collections::BTreeMap<String, u64>,
+}
+
+fn measures_aaa() -> &'static Mutex<MeasuresAaa> {
+    static MEASURES: OnceLock<Mutex<MeasuresAaa>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresAaa::default()))
+}
+
+fn sanitize_aaa_provider(provider: &str) -> &'static str {
+    match provider {
+        "oidc" => "oidc",
+        "tacacs" => "tacacs",
+        "radius" => "radius",
+        "local" => "local",
+        _ => "other",
+    }
+}
+
+fn sanitize_aaa_outcome(outcome: &str) -> &'static str {
+    match outcome {
+        "success" => "success",
+        "denied" => "denied",
+        "unreachable" => "unreachable",
+        "cache_hit" => "cache_hit",
+        "break_glass" => "break_glass",
+        _ => "other",
+    }
+}
+
+fn sanitize_jwks_refresh_outcome(outcome: &str) -> &'static str {
+    match outcome {
+        "success" => "success",
+        "failure" => "failure",
+        "cooldown" => "cooldown",
+        _ => "other",
+    }
+}
+
+/// Records an AAA authentication decision and duration without storing any identity or secret.
+pub fn observe_aaa_request(provider: &str, outcome: &str, duration: std::time::Duration) {
+    let provider_lbl = sanitize_aaa_provider(provider).to_owned();
+    let outcome_lbl = sanitize_aaa_outcome(outcome).to_owned();
+    let mut guard = measures_aaa()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let counter = guard
+        .requests
+        .entry((provider_lbl.clone(), outcome_lbl))
+        .or_default();
+    *counter = counter.saturating_add(1);
+    let samples = guard.durations.entry(provider_lbl).or_default();
+    add_sample(samples, duration.as_secs_f64());
+}
+
+/// Updates the current number of cached OIDC JWKS public verification keys.
+pub fn observe_aaa_jwks_keys_cached(count: usize) {
+    let mut guard = measures_aaa()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.jwks_keys_cached = i64::try_from(count).unwrap_or(i64::MAX);
+}
+
+/// Records one OIDC JWKS refresh event (`success`, `failure`, or `cooldown`).
+pub fn observe_aaa_jwks_refresh(outcome: &str) {
+    let outcome_lbl = sanitize_jwks_refresh_outcome(outcome).to_owned();
+    let mut guard = measures_aaa()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let counter = guard.jwks_refreshes.entry(outcome_lbl).or_default();
+    *counter = counter.saturating_add(1);
+}
+
+/// Telemetry adapter connecting `nos_north::aaa` to the server's Prometheus metrics registry.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ServerAaaObserver;
+
+impl nos_north::aaa::AaaObserver for ServerAaaObserver {
+    fn observe_request(
+        &self,
+        provider: nos_north::aaa::AaaProviderKind,
+        outcome: nos_north::aaa::AaaOutcomeMetric,
+        duration: std::time::Duration,
+    ) {
+        observe_aaa_request(provider.as_str(), outcome.as_str(), duration);
+    }
+
+    fn observe_jwks_keys_cached(&self, count: usize) {
+        observe_aaa_jwks_keys_cached(count);
+    }
+
+    fn observe_jwks_refresh(&self, outcome: nos_north::aaa::JwksRefreshOutcome) {
+        observe_aaa_jwks_refresh(outcome.as_str());
+    }
+}
+
+#[derive(Default)]
 struct MeasuresDay8 {
     role: String,
     node: String,
@@ -1117,6 +1217,70 @@ fn metrics_registry(
     registry.register(Box::new(adapter_restarts))?;
     registry.register(Box::new(adapter_lost_streams))?;
     registry.register(Box::new(adapter_dropped))?;
+
+    let aaa = measures_aaa()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let aaa_requests = IntCounterVec::new(
+        Opts::new(
+            "nos_aaa_requests_total",
+            "AAA verification attempts per provider and outcome",
+        ),
+        &["provider", "outcome"],
+    )?;
+    let aaa_durations = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_aaa_duration_seconds",
+            "Duration of AAA verification attempts per provider",
+        ),
+        &["provider"],
+    )?;
+    for provider in ["oidc", "tacacs", "radius", "local"] {
+        for outcome in [
+            "success",
+            "denied",
+            "unreachable",
+            "cache_hit",
+            "break_glass",
+        ] {
+            aaa_requests.with_label_values(&[provider, outcome]).inc_by(
+                aaa.requests
+                    .get(&(provider.to_owned(), outcome.to_owned()))
+                    .copied()
+                    .unwrap_or(0),
+            );
+        }
+        aaa_durations.with_label_values(&[provider]);
+        if let Some(samples) = aaa.durations.get(provider) {
+            for sample in samples {
+                aaa_durations
+                    .with_label_values(&[provider])
+                    .observe(*sample);
+            }
+        }
+    }
+    let aaa_jwks_cached = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_aaa_jwks_keys_cached",
+        "Number of OIDC JWKS public verification keys currently cached",
+    ))?;
+    aaa_jwks_cached.set(aaa.jwks_keys_cached);
+    let aaa_jwks_refresh = IntCounterVec::new(
+        Opts::new(
+            "nos_aaa_jwks_refresh_total",
+            "OIDC JWKS refresh events per outcome",
+        ),
+        &["outcome"],
+    )?;
+    for outcome in ["success", "failure", "cooldown"] {
+        aaa_jwks_refresh
+            .with_label_values(&[outcome])
+            .inc_by(aaa.jwks_refreshes.get(outcome).copied().unwrap_or(0));
+    }
+    drop(aaa);
+    registry.register(Box::new(aaa_requests))?;
+    registry.register(Box::new(aaa_durations))?;
+    registry.register(Box::new(aaa_jwks_cached))?;
+    registry.register(Box::new(aaa_jwks_refresh))?;
     Ok(registry)
 }
 

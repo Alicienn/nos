@@ -276,3 +276,208 @@ fn nacmeq_le_refus_ne_nomme_ni_utilisateur_ni_secret() {
         "denial must not disclose identity or credentials: {message:?}"
     );
 }
+
+#[test]
+fn nacmeq_external_groups_disabled_by_default_ignores_transport_groups() {
+    let policy = NacmEquipements::from_yaml(&parse_yaml(
+        r#"
+enable_nacm: true
+cmd_exec_default: deny
+data_write_default: deny
+groups:
+  ops: [local-alice]
+rules:
+  - name: ops-sync
+    groups: [ops]
+    command: [devices, device, "*", sync-from]
+    access: exec
+    action: permit
+  - name: ops-data
+    groups: [ops]
+    path: /tailf-ncs:devices
+    access: write
+    action: permit
+  - name: ops-right
+    groups: [ops]
+    command: [rules, right, "nos:derogation"]
+    access: exec
+    action: permit
+"#,
+    ))
+    .expect("valid policy");
+    assert!(!policy.external_groups_enabled());
+
+    let sso_ops = identity("ext-bob").with_external_groups(vec!["ops".to_owned()]);
+    let sso_admin = identity("ext-root").with_external_groups(vec!["admins".to_owned()]);
+    let target = nos_north::tls::NorthboundTarget::Server(
+        nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='r1']").expect("path"),
+    );
+
+    assert!(
+        policy
+            .authorize(&sso_ops, &DeviceRequest::SyncFrom(device_id("sros1")))
+            .is_err(),
+        "external group must be ignored when enable_external_groups defaults to false"
+    );
+    assert!(
+        policy
+            .authorize_data(&sso_ops, nos_north::tls::AccessAction::Write, &target)
+            .is_err()
+    );
+    assert!(!policy.is_admin_user(&sso_admin));
+    assert!(!policy.right_held_for_identity(&sso_ops, "nos:derogation"));
+    assert!(!policy.may_close_sessions_of_others_identity(&sso_admin));
+}
+
+#[test]
+fn nacmeq_enable_external_groups_true_grants_zero_provisioned_rights_across_all_checks() {
+    let policy = NacmEquipements::from_yaml(&parse_yaml(
+        r#"
+enable_nacm: true
+enable_external_groups: true
+cmd_read_default: deny
+cmd_exec_default: deny
+data_read_default: deny
+data_write_default: deny
+data_exec_default: deny
+rules:
+  - name: noc-read-cmd
+    groups: [noc-n1]
+    command: [devices, device, "*", check-sync]
+    access: read
+    action: permit
+  - name: ing-write-data
+    groups: [ing-reseau]
+    path: /tailf-ncs:devices
+    access: "*"
+    action: permit
+  - name: ing-sync-cmd
+    groups: [ing-reseau]
+    command: [devices, device, "*", sync-from]
+    access: exec
+    action: permit
+  - name: ing-right
+    groups: [ing-reseau]
+    command: [rules, right, "nos:session-logout"]
+    access: exec
+    action: permit
+"#,
+    ))
+    .expect("zero-provisioned external-group policy must load");
+    assert!(policy.external_groups_enabled());
+
+    let noc = Identity::new_value(
+        "sso-noc",
+        Method::Bearer,
+        std::net::IpAddr::from([10, 0, 0, 1]),
+        Listener::Restconf,
+    )
+    .with_external_groups(vec!["noc-n1".to_owned()]);
+    let eng = Identity::new_value(
+        "tacacs-eng",
+        Method::Password,
+        std::net::IpAddr::from([10, 0, 0, 2]),
+        Listener::Cli,
+    )
+    .with_external_groups(vec!["ing-reseau".to_owned()]);
+    let admin = Identity::new_value(
+        "oidc-superadmin",
+        Method::Bearer,
+        std::net::IpAddr::from([10, 0, 0, 3]),
+        Listener::Restconf,
+    )
+    .with_external_groups(vec!["admins".to_owned()]);
+
+    // 1. Tokenized commands (`authorize_tokens`)
+    assert!(
+        policy
+            .authorize(&noc, &DeviceRequest::CheckSync(device_id("sros1")))
+            .is_ok()
+    );
+    assert!(
+        policy
+            .authorize(&noc, &DeviceRequest::SyncFrom(device_id("sros1")))
+            .is_err()
+    );
+    assert!(
+        policy
+            .authorize(&eng, &DeviceRequest::SyncFrom(device_id("sros1")))
+            .is_ok()
+    );
+    assert!(
+        policy
+            .authorize(&admin, &DeviceRequest::Remove(device_id("sros1")))
+            .is_ok(),
+        "external admins must receive implicit admins-all-equipment-commands even with no static groups map"
+    );
+
+    // 2. Data authorization (`data_session`, `user_matches_rule`, `is_admin`)
+    let dev_target = nos_north::tls::NorthboundTarget::Server(
+        nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='sros1']").expect("path"),
+    );
+    let root_target = nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+    assert!(
+        policy
+            .authorize_data(&noc, nos_north::tls::AccessAction::Read, &dev_target)
+            .is_err()
+    );
+    assert!(
+        policy
+            .authorize_data(&eng, nos_north::tls::AccessAction::Write, &dev_target)
+            .is_ok()
+    );
+    assert!(policy.may_write_any_descendant(&eng, &root_target));
+    assert!(!policy.may_write_any_descendant(&noc, &root_target));
+    assert!(policy.is_admin_user(&admin));
+    assert!(policy.has_unrestricted_write(&admin));
+    assert!(
+        policy
+            .authorize_data(&admin, nos_north::tls::AccessAction::Write, &root_target)
+            .is_ok()
+    );
+
+    // 3. Node change authorization
+    let dev_path =
+        nos_data::path::DataPath::parse("/tailf-ncs:devices/device[name='sros1']").expect("path");
+    assert!(
+        policy
+            .authorize_node_change(
+                &eng,
+                None,
+                &dev_path,
+                nos_north::nacm::AccessType::Update,
+                None
+            )
+            .is_ok()
+    );
+    assert!(
+        policy
+            .authorize_node_change(
+                &noc,
+                None,
+                &dev_path,
+                nos_north::nacm::AccessType::Update,
+                None
+            )
+            .is_err()
+    );
+
+    // 4. RPC authorization (`authorize_rpc`)
+    assert!(
+        policy
+            .authorize_rpc(&admin, "nos-server", "service-redeploy", false)
+            .is_ok()
+    );
+    assert!(
+        policy
+            .authorize_rpc(&noc, "nos-server", "service-redeploy", false)
+            .is_err()
+    );
+
+    // 5. Named rights & session closing (`right_held_for_identity`, `may_close_sessions_of_others_identity`)
+    assert!(policy.right_held_for_identity(&eng, "nos:session-logout"));
+    assert!(!policy.right_held_for_identity(&noc, "nos:session-logout"));
+    assert!(policy.may_close_sessions_of_others_identity(&eng));
+    assert!(policy.may_close_sessions_of_others_identity(&admin));
+    assert!(!policy.may_close_sessions_of_others_identity(&noc));
+}

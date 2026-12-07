@@ -1,5 +1,6 @@
-//! NOS server: assembly of modules, configuration, observability, cluster, update.
+//! NOS server: assembly of modules, configuration, observability, cluster, update, AAA wiring.
 
+pub mod aaa_wiring;
 pub mod assembly;
 pub mod cluster;
 pub mod config;

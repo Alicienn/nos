@@ -164,6 +164,8 @@ pub enum Method {
     PublicKey,
     /// TLS client certificate (RFC 7589 §7).
     Certificate,
+    /// OIDC / OAuth 2.0 JWT Bearer token (`Authorization: Bearer <jwt>`, RFC 6750 / RFC 9068).
+    Bearer,
 }
 
 /// Who is calling: accompanies **every** call of the [`Core`]. Contains neither password nor token.
@@ -194,6 +196,8 @@ pub struct Identity {
     pub listener: Listener,
     /// Session number (`None`: no session, RESTCONF case).
     pub session: Option<u32>,
+    /// External NACM groups resolved by the transport / AAA provider (RFC 8341).
+    external_groups: Vec<String>,
 }
 
 impl Identity {
@@ -212,6 +216,7 @@ impl Identity {
             address,
             listener,
             session: None,
+            external_groups: Vec::new(),
         }
     }
 
@@ -226,6 +231,25 @@ impl Identity {
     pub fn with_session(mut self, session: u32) -> Identity {
         self.session = Some(session);
         self
+    }
+
+    /// Attaches external NACM groups resolved by the transport or AAA provider (RFC 8341).
+    ///
+    /// ```
+    /// use nos_north::tls::{Identity, Method, Listener};
+    ///
+    /// let id = Identity::new_value("alice", Method::Bearer, std::net::IpAddr::from([192, 0, 2, 1]), Listener::Restconf)
+    ///     .with_external_groups(vec!["noc-n1".to_owned()]);
+    /// assert_eq!(id.external_groups(), &["noc-n1".to_owned()]);
+    /// ```
+    pub fn with_external_groups(mut self, groups: Vec<String>) -> Identity {
+        self.external_groups = groups;
+        self
+    }
+
+    /// Returns the external NACM groups resolved by the transport or AAA provider (empty by default).
+    pub fn external_groups(&self) -> &[String] {
+        &self.external_groups
     }
 }
 
@@ -921,6 +945,25 @@ pub trait Authenticator: Send + Sync {
         address: IpAddr,
         listener: Listener,
     ) -> Result<Identity, NorthError>;
+
+    /// Verifies an OIDC / OAuth 2.0 Bearer token (`Authorization: Bearer <jwt>`).
+    ///
+    /// Refused by default when no external bearer verifier is configured.
+    fn verify_bearer(
+        &self,
+        _token: &str,
+        _address: IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "bearer authentication is not enabled".to_owned(),
+        })
+    }
+
+    /// Whether this authenticator accepts `Bearer` tokens on HTTPS listeners.
+    fn supports_bearer(&self) -> bool {
+        false
+    }
 }
 
 /// An exposed NETCONF datastore. `startup` does not exist.

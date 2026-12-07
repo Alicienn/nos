@@ -1662,4 +1662,110 @@ mod tests {
                 || response.version == Some(ProtocolVersion::TLSv1_3)
         );
     }
+
+    struct BearerOnlyAuth;
+
+    impl Authenticator for BearerOnlyAuth {
+        fn verify_password(
+            &self,
+            _name: &str,
+            _password: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(denial())
+        }
+
+        fn verify_public_key(
+            &self,
+            _name: &str,
+            _openssh_key: &str,
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(denial())
+        }
+
+        fn identity_from_certificate(
+            &self,
+            _der: &[u8],
+            _address: IpAddr,
+            _listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            Err(denial())
+        }
+
+        fn verify_bearer(
+            &self,
+            token: &str,
+            address: IpAddr,
+            listener: Listener,
+        ) -> Result<Identity, NorthError> {
+            if token == "valid-token" {
+                Ok(
+                    Identity::new_value("sso-alice", Method::Bearer, address, listener)
+                        .with_external_groups(vec!["noc-n1".to_owned(), "admins".to_owned()]),
+                )
+            } else {
+                Err(denial())
+            }
+        }
+
+        fn supports_bearer(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn identity_external_groups_and_bearer_default_trait_methods() {
+        let ip = IpAddr::from([192, 0, 2, 42]);
+        let base = Identity::new_value("alice", Method::Bearer, ip, Listener::Restconf);
+        assert_eq!(base.method, Method::Bearer);
+        assert_ne!(base.method, Method::Password);
+        assert!(base.external_groups().is_empty());
+
+        let with_groups = base
+            .clone()
+            .with_session(9)
+            .with_external_groups(vec!["noc-n1".to_owned(), "ing-reseau".to_owned()]);
+        assert_eq!(with_groups.session, Some(9));
+        assert_eq!(
+            with_groups.external_groups(),
+            &["noc-n1".to_owned(), "ing-reseau".to_owned()]
+        );
+        assert_ne!(base, with_groups);
+
+        let default_auth = auth_test(&[("alice", "secret")], &[]);
+        assert!(!default_auth.supports_bearer());
+        let err = default_auth
+            .verify_bearer("any-jwt", ip, Listener::Restconf)
+            .expect_err("default Authenticator must reject bearer tokens");
+        match err {
+            NorthError::Authentication { reason } => {
+                assert!(
+                    reason.contains("bearer"),
+                    "unexpected default bearer reason: {reason}"
+                );
+            }
+            other => panic!("expected Authentication error, got {other:?}"),
+        }
+
+        let bearer_auth: Arc<dyn Authenticator> = Arc::new(BearerOnlyAuth);
+        assert!(bearer_auth.supports_bearer());
+        let verified = bearer_auth
+            .verify_bearer("valid-token", ip, Listener::JsonRpc)
+            .expect("custom bearer authenticator should succeed");
+        assert_eq!(verified.name, "sso-alice");
+        assert_eq!(verified.method, Method::Bearer);
+        assert_eq!(verified.listener, Listener::JsonRpc);
+        assert_eq!(
+            verified.external_groups(),
+            &["noc-n1".to_owned(), "admins".to_owned()]
+        );
+        assert!(
+            bearer_auth
+                .verify_bearer("invalid-token", ip, Listener::JsonRpc)
+                .is_err()
+        );
+    }
 }

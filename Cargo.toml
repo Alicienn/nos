@@ -56,8 +56,11 @@ regex = "1"
 # Encryption and security
 aes-gcm = "0.11"
 argon2 = "0.6"
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc"] }
+md5 = "0.8"
 x509-parser = "0.18"
 rcgen = "0.14"
+zeroize = "1.9"
 # Packages and Git
 tar = "0.4"
 flate2 = "1"

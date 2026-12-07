@@ -24,6 +24,8 @@ pub struct ConfigurationJ4 {
     pub limits: LimitsDay4,
     /// Duration of the authentication cache in seconds.
     pub cache_duration_s: u64,
+    /// Enterprise external AAA settings (OIDC, TACACS+, RADIUS, break-glass policy).
+    pub authentication: AuthenticationJ4,
     /// Optional Prometheus exporter configuration.
     pub metrics_j4: Option<MetricsDay4>,
     /// Allows profiles marked as community in the registry loaded at startup.
@@ -747,18 +749,573 @@ impl Default for YamlLimits {
         }
     }
 }
+/// Validated `authentication:` section of the server configuration (`WP-F4-5`).
+///
+/// Never holds inline plaintext secrets: shared secrets are referenced exclusively via
+/// [`nos_north::aaa::SecretSource`] (`secret_env` or `secret_file` with mode `0600`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticationJ4 {
+    /// TTL in seconds of the in-memory SHA-256 AAA decision cache.
+    pub cache_duration_s: u64,
+    /// Maximum entries retained in the in-memory SHA-256 AAA decision cache.
+    pub cache_max_entries: usize,
+    /// Maximum concurrent in-flight external AAA operations.
+    pub max_concurrent_aaa: usize,
+    /// Ordered external password providers (`tacacs`, `radius`).
+    pub providers: Vec<nos_north::aaa::composite::ExternalPasswordProvider>,
+    /// Local fallback policy when all external password providers are unreachable.
+    pub fallback_policy: nos_north::aaa::composite::FallbackPolicy,
+    /// Explicit emergency local accounts allowed under `break_glass_only`.
+    pub local_break_glass_users: Vec<String>,
+    /// Validated OIDC / JWT Bearer configuration when `oidc.enabled` is `true`.
+    pub oidc: Option<nos_north::aaa::oidc::OidcConfig>,
+    /// Declarative TACACS+ settings when `tacacs.enabled` is `true`.
+    pub tacacs: Option<TacacsJ4>,
+    /// Declarative RADIUS / RadSec settings when `radius.enabled` is `true`.
+    pub radius: Option<RadiusJ4>,
+}
+
+impl Default for AuthenticationJ4 {
+    fn default() -> Self {
+        Self {
+            cache_duration_s: cache_default(),
+            cache_max_entries: aaa_cache_max_entries_default(),
+            max_concurrent_aaa: nos_north::aaa::composite::DEFAULT_MAX_CONCURRENT_AAA,
+            providers: Vec::new(),
+            fallback_policy: nos_north::aaa::composite::FallbackPolicy::BreakGlassOnly,
+            local_break_glass_users: Vec::new(),
+            oidc: None,
+            tacacs: None,
+            radius: None,
+        }
+    }
+}
+
+/// Validated declarative TACACS+ server entry (secret resolved via [`nos_north::aaa::SecretSource`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TacacsServerJ4 {
+    /// Socket address of the TACACS+ server.
+    pub address: SocketAddr,
+    /// Whether TACACS+ over TLS 1.3 (RFC 9887) is used.
+    pub tls: bool,
+    /// Expected TLS SNI / server certificate subject name when `tls` is `true`.
+    pub server_name: Option<String>,
+    /// Optional PEM CA file for TLS 1.3 verification.
+    pub ca_file: Option<PathBuf>,
+    /// Explicit opt-in for RFC 8907 legacy MD5 obfuscation over plain TCP.
+    pub allow_legacy_md5: bool,
+    /// External secret reference (`secret_env` or `secret_file`).
+    pub secret_source: Option<nos_north::aaa::SecretSource>,
+}
+
+/// Validated declarative TACACS+ section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TacacsJ4 {
+    /// Ordered primary and backup TACACS+ servers.
+    pub servers: Vec<TacacsServerJ4>,
+    /// Per-server exchange timeout.
+    pub timeout: Duration,
+    /// Per-server circuit-breaker duration on transport errors.
+    pub circuit_breaker: Duration,
+    /// Run TACACS+ `AUTHOR` after `AUTHEN PASS`.
+    pub authorization: bool,
+    /// Service name sent in `AUTHOR` (`service=<name>`).
+    pub service_name: String,
+    /// Attribute names carrying NACM groups in `AUTHOR` responses.
+    pub group_attributes: Vec<String>,
+    /// Mapping from `priv-lvl` strings (`"1".."15"`) to NACM groups.
+    pub priv_lvl_mapping: std::collections::BTreeMap<String, String>,
+    /// Optional explicit mapping from upstream group names to local NACM groups.
+    pub group_mapping: std::collections::BTreeMap<String, String>,
+}
+
+/// Validated declarative RADIUS / RadSec server entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadiusServerJ4 {
+    /// Socket address of the RADIUS or RadSec server.
+    pub address: SocketAddr,
+    /// Whether RadSec over TLS 1.3 (RFC 6614) is used.
+    pub radsec_tls: bool,
+    /// Expected TLS SNI / server certificate subject name when `radsec_tls` is `true`.
+    pub server_name: Option<String>,
+    /// Optional PEM CA file for RadSec TLS 1.3 verification.
+    pub ca_file: Option<PathBuf>,
+    /// External secret reference (`secret_env` or `secret_file`).
+    pub secret_source: Option<nos_north::aaa::SecretSource>,
+}
+
+/// Validated declarative RADIUS / RadSec section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadiusJ4 {
+    /// Ordered primary and backup RADIUS / RadSec servers.
+    pub servers: Vec<RadiusServerJ4>,
+    /// Per-server request timeout.
+    pub timeout: Duration,
+    /// Per-server circuit-breaker duration on transport errors.
+    pub circuit_breaker: Duration,
+    /// Require RFC 3579 `Message-Authenticator` on every response (Blast-RADIUS defense).
+    pub require_message_authenticator: bool,
+    /// Attributes from which external groups are extracted (`"filter-id"`, `"class"`, `"vsa"`).
+    pub group_attributes: Vec<String>,
+    /// Optional Vendor-Specific Attribute specs carrying external groups.
+    pub vsa_specs: Vec<nos_north::aaa::radius::RadiusVsaSpec>,
+    /// Optional explicit mapping from upstream group names to local NACM groups.
+    pub group_mapping: std::collections::BTreeMap<String, String>,
+    /// `NAS-Identifier` sent in `Access-Request`.
+    pub nas_identifier: String,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthYaml {
     #[serde(default = "cache_default")]
     cache_duration_s: u64,
+    #[serde(default = "aaa_cache_max_entries_default")]
+    cache_max_entries: usize,
+    #[serde(default = "aaa_max_concurrent_default")]
+    max_concurrent_aaa: usize,
+    #[serde(default)]
+    providers: Vec<String>,
+    #[serde(default = "aaa_fallback_policy_default")]
+    fallback_policy: String,
+    #[serde(default)]
+    local_break_glass_users: Vec<String>,
+    #[serde(default)]
+    oidc: Option<OidcYaml>,
+    #[serde(default)]
+    tacacs: Option<TacacsYaml>,
+    #[serde(default)]
+    radius: Option<RadiusYaml>,
 }
 impl Default for AuthYaml {
     fn default() -> Self {
         Self {
             cache_duration_s: cache_default(),
+            cache_max_entries: aaa_cache_max_entries_default(),
+            max_concurrent_aaa: aaa_max_concurrent_default(),
+            providers: Vec::new(),
+            fallback_policy: aaa_fallback_policy_default(),
+            local_break_glass_users: Vec::new(),
+            oidc: None,
+            tacacs: None,
+            radius: None,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OidcYaml {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    issuer: String,
+    #[serde(default)]
+    jwks_uri: String,
+    #[serde(default)]
+    audience: String,
+    #[serde(default)]
+    ca_file: Option<PathBuf>,
+    #[serde(default = "oidc_allowed_algs_default")]
+    allowed_algorithms: Vec<String>,
+    #[serde(default = "oidc_username_claim_default")]
+    username_claim: String,
+    #[serde(default = "oidc_groups_claims_default")]
+    groups_claims: Vec<String>,
+    #[serde(default)]
+    group_mapping: std::collections::BTreeMap<String, String>,
+    #[serde(default = "oidc_clock_skew_default")]
+    clock_skew_s: u64,
+    #[serde(default = "oidc_http_timeout_ms_default")]
+    http_timeout_ms: u64,
+    #[serde(default = "oidc_jwks_refresh_s_default")]
+    jwks_refresh_s: u64,
+    #[serde(default = "oidc_unknown_kid_cooldown_s_default")]
+    jwks_unknown_kid_cooldown_s: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TacacsYaml {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    servers: Vec<TacacsServerYaml>,
+    #[serde(default = "tacacs_timeout_ms_default")]
+    timeout_ms: u64,
+    #[serde(default = "aaa_circuit_breaker_s_default")]
+    circuit_breaker_s: u64,
+    #[serde(default = "bool_true")]
+    authorization: bool,
+    #[serde(default = "aaa_service_name_default")]
+    service_name: String,
+    #[serde(default = "tacacs_group_attrs_default")]
+    group_attributes: Vec<String>,
+    #[serde(default)]
+    priv_lvl_mapping: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    group_mapping: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TacacsServerYaml {
+    address: String,
+    #[serde(default = "bool_true")]
+    tls: bool,
+    #[serde(default)]
+    server_name: Option<String>,
+    #[serde(default)]
+    ca_file: Option<PathBuf>,
+    #[serde(default)]
+    allow_legacy_md5: bool,
+    #[serde(default)]
+    secret_env: Option<String>,
+    #[serde(default)]
+    secret_file: Option<PathBuf>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RadiusYaml {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    servers: Vec<RadiusServerYaml>,
+    #[serde(default = "radius_timeout_ms_default")]
+    timeout_ms: u64,
+    #[serde(default = "aaa_circuit_breaker_s_default")]
+    circuit_breaker_s: u64,
+    #[serde(default = "bool_true")]
+    require_message_authenticator: bool,
+    #[serde(default = "radius_group_attrs_default")]
+    group_attributes: Vec<String>,
+    #[serde(default)]
+    vsa_specs: Vec<RadiusVsaYaml>,
+    #[serde(default)]
+    group_mapping: std::collections::BTreeMap<String, String>,
+    #[serde(default = "aaa_service_name_default")]
+    nas_identifier: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RadiusServerYaml {
+    address: String,
+    #[serde(default)]
+    radsec_tls: bool,
+    #[serde(default)]
+    server_name: Option<String>,
+    #[serde(default)]
+    ca_file: Option<PathBuf>,
+    #[serde(default)]
+    secret_env: Option<String>,
+    #[serde(default)]
+    secret_file: Option<PathBuf>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RadiusVsaYaml {
+    vendor_id: u32,
+    vendor_type: u8,
+}
+
+fn aaa_cache_max_entries_default() -> usize {
+    1_024
+}
+fn aaa_max_concurrent_default() -> usize {
+    nos_north::aaa::composite::DEFAULT_MAX_CONCURRENT_AAA
+}
+fn aaa_fallback_policy_default() -> String {
+    "break_glass_only".to_owned()
+}
+fn oidc_allowed_algs_default() -> Vec<String> {
+    vec!["RS256".to_owned(), "ES256".to_owned(), "EdDSA".to_owned()]
+}
+fn oidc_username_claim_default() -> String {
+    "preferred_username".to_owned()
+}
+fn oidc_groups_claims_default() -> Vec<String> {
+    vec!["groups".to_owned()]
+}
+fn oidc_clock_skew_default() -> u64 {
+    30
+}
+fn oidc_http_timeout_ms_default() -> u64 {
+    3_000
+}
+fn oidc_jwks_refresh_s_default() -> u64 {
+    300
+}
+fn oidc_unknown_kid_cooldown_s_default() -> u64 {
+    30
+}
+fn tacacs_timeout_ms_default() -> u64 {
+    3_000
+}
+fn radius_timeout_ms_default() -> u64 {
+    2_000
+}
+fn aaa_circuit_breaker_s_default() -> u64 {
+    5
+}
+fn aaa_service_name_default() -> String {
+    "nos".to_owned()
+}
+fn tacacs_group_attrs_default() -> Vec<String> {
+    vec!["nos-groups".to_owned(), "roles".to_owned()]
+}
+fn radius_group_attrs_default() -> Vec<String> {
+    vec!["filter-id".to_owned(), "class".to_owned()]
+}
+fn bool_true() -> bool {
+    true
+}
+
+fn parse_secret_source(
+    context_label: &str,
+    secret_env: Option<String>,
+    secret_file: Option<PathBuf>,
+) -> Result<Option<nos_north::aaa::SecretSource>> {
+    match (secret_env, secret_file) {
+        (Some(_), Some(_)) => {
+            bail!("{context_label}: configure either `secret_env` or `secret_file`, not both")
+        }
+        (Some(env_name), None) => Ok(Some(nos_north::aaa::SecretSource::Env(env_name))),
+        (None, Some(path)) => Ok(Some(nos_north::aaa::SecretSource::File(path))),
+        (None, None) => Ok(None),
+    }
+}
+
+fn parse_authentication_yaml(raw: AuthYaml) -> Result<AuthenticationJ4> {
+    use nos_north::aaa::composite::{ExternalPasswordProvider, FallbackPolicy};
+    use nos_north::aaa::oidc::{AllowedJwsAlg, OidcConfig};
+
+    if raw.cache_max_entries > 100_000 {
+        bail!("authentication.cache_max_entries must not exceed 100000");
+    }
+    if raw.max_concurrent_aaa == 0 || raw.max_concurrent_aaa > 1_024 {
+        bail!("authentication.max_concurrent_aaa must be between 1 and 1024");
+    }
+    let fallback_policy = FallbackPolicy::from_yaml_str(&raw.fallback_policy).ok_or_else(|| {
+        anyhow::anyhow!(
+            "authentication.fallback_policy must be `break_glass_only`, `on_unreachable` or `never`"
+        )
+    })?;
+    for bg_user in &raw.local_break_glass_users {
+        nos_north::users::validate_name(bg_user).map_err(|e| {
+            anyhow::anyhow!("authentication.local_break_glass_users entry `{bg_user}` invalid: {e}")
+        })?;
+    }
+
+    let mut providers = Vec::with_capacity(raw.providers.len());
+    for p in &raw.providers {
+        let kind = match p.as_str() {
+            "tacacs" => ExternalPasswordProvider::Tacacs,
+            "radius" => ExternalPasswordProvider::Radius,
+            _ => bail!(
+                "authentication.providers contains unknown provider `{p}` (expected `tacacs` or `radius`)"
+            ),
+        };
+        if !providers.contains(&kind) {
+            providers.push(kind);
+        }
+    }
+
+    let oidc = match raw.oidc {
+        Some(o) if o.enabled => {
+            let mut algs = Vec::with_capacity(o.allowed_algorithms.len());
+            for name in &o.allowed_algorithms {
+                let alg = AllowedJwsAlg::from_jws_name(name).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "authentication.oidc.allowed_algorithms contains disallowed or unknown algorithm `{name}`"
+                    )
+                })?;
+                if !algs.contains(&alg) {
+                    algs.push(alg);
+                }
+            }
+            let cfg = OidcConfig {
+                issuer: o.issuer,
+                jwks_uri: o.jwks_uri,
+                audience: o.audience,
+                ca_file: o.ca_file,
+                allowed_algorithms: algs,
+                username_claim: o.username_claim,
+                groups_claims: o.groups_claims,
+                group_mapping: o.group_mapping,
+                clock_skew_s: o.clock_skew_s,
+                http_timeout: Duration::from_millis(o.http_timeout_ms),
+                jwks_refresh: Duration::from_secs(o.jwks_refresh_s),
+                jwks_unknown_kid_cooldown: Duration::from_secs(o.jwks_unknown_kid_cooldown_s),
+            };
+            cfg.validate()
+                .map_err(|e| anyhow::anyhow!("authentication.oidc: {e}"))?;
+            Some(cfg)
+        }
+        _ => None,
+    };
+
+    let tacacs = match raw.tacacs {
+        Some(t) if t.enabled => {
+            if t.servers.is_empty() {
+                bail!("authentication.tacacs.servers must list at least one server when enabled");
+            }
+            if t.timeout_ms == 0 || t.timeout_ms > 30_000 {
+                bail!("authentication.tacacs.timeout_ms must be between 1 and 30000");
+            }
+            let mut servers = Vec::with_capacity(t.servers.len());
+            for s in t.servers {
+                let address = s
+                    .address
+                    .parse::<SocketAddr>()
+                    .context("authentication.tacacs.servers.address must be IP:port")?;
+                let secret_source = parse_secret_source(
+                    "authentication.tacacs.servers",
+                    s.secret_env,
+                    s.secret_file,
+                )?;
+                if s.tls {
+                    if s.server_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
+                        bail!(
+                            "authentication.tacacs.servers `{address}` with `tls: true` requires `server_name`"
+                        );
+                    }
+                } else {
+                    if !s.allow_legacy_md5 {
+                        bail!(
+                            "authentication.tacacs.servers `{address}` with `tls: false` requires `allow_legacy_md5: true`"
+                        );
+                    }
+                    if secret_source.is_none() {
+                        bail!(
+                            "authentication.tacacs.servers `{address}` in legacy MD5 mode requires `secret_env` or `secret_file`"
+                        );
+                    }
+                }
+                servers.push(TacacsServerJ4 {
+                    address,
+                    tls: s.tls,
+                    server_name: s.server_name,
+                    ca_file: s.ca_file,
+                    allow_legacy_md5: s.allow_legacy_md5,
+                    secret_source,
+                });
+            }
+            Some(TacacsJ4 {
+                servers,
+                timeout: Duration::from_millis(t.timeout_ms),
+                circuit_breaker: Duration::from_secs(t.circuit_breaker_s),
+                authorization: t.authorization,
+                service_name: t.service_name,
+                group_attributes: t.group_attributes,
+                priv_lvl_mapping: t.priv_lvl_mapping,
+                group_mapping: t.group_mapping,
+            })
+        }
+        _ => None,
+    };
+
+    let radius = match raw.radius {
+        Some(r) if r.enabled => {
+            if r.servers.is_empty() {
+                bail!("authentication.radius.servers must list at least one server when enabled");
+            }
+            if r.timeout_ms == 0 || r.timeout_ms > 30_000 {
+                bail!("authentication.radius.timeout_ms must be between 1 and 30000");
+            }
+            let mut servers = Vec::with_capacity(r.servers.len());
+            for s in r.servers {
+                let address = s
+                    .address
+                    .parse::<SocketAddr>()
+                    .context("authentication.radius.servers.address must be IP:port")?;
+                let secret_source = parse_secret_source(
+                    "authentication.radius.servers",
+                    s.secret_env,
+                    s.secret_file,
+                )?;
+                if s.radsec_tls {
+                    if s.server_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
+                        bail!(
+                            "authentication.radius.servers `{address}` with `radsec_tls: true` requires `server_name`"
+                        );
+                    }
+                } else if secret_source.is_none() {
+                    bail!(
+                        "authentication.radius.servers `{address}` over UDP requires `secret_env` or `secret_file`"
+                    );
+                }
+                servers.push(RadiusServerJ4 {
+                    address,
+                    radsec_tls: s.radsec_tls,
+                    server_name: s.server_name,
+                    ca_file: s.ca_file,
+                    secret_source,
+                });
+            }
+            let vsa_specs = r
+                .vsa_specs
+                .into_iter()
+                .map(|v| nos_north::aaa::radius::RadiusVsaSpec {
+                    vendor_id: v.vendor_id,
+                    vendor_type: v.vendor_type,
+                })
+                .collect();
+            Some(RadiusJ4 {
+                servers,
+                timeout: Duration::from_millis(r.timeout_ms),
+                circuit_breaker: Duration::from_secs(r.circuit_breaker_s),
+                require_message_authenticator: r.require_message_authenticator,
+                group_attributes: r.group_attributes,
+                vsa_specs,
+                group_mapping: r.group_mapping,
+                nas_identifier: r.nas_identifier,
+            })
+        }
+        _ => None,
+    };
+
+    // If `providers` was omitted in YAML while `tacacs` or `radius` is explicitly `enabled: true`,
+    // populate the active provider order deterministically (`tacacs` then `radius`). Conversely,
+    // reject listing a provider in `providers` when its section is missing or `enabled: false`.
+    if providers.is_empty() {
+        if tacacs.is_some() {
+            providers.push(ExternalPasswordProvider::Tacacs);
+        }
+        if radius.is_some() {
+            providers.push(ExternalPasswordProvider::Radius);
+        }
+    } else {
+        for p in &providers {
+            match p {
+                ExternalPasswordProvider::Tacacs if tacacs.is_none() => {
+                    bail!(
+                        "`tacacs` is listed in `authentication.providers` without `tacacs.enabled: true`"
+                    );
+                }
+                ExternalPasswordProvider::Radius if radius.is_none() => {
+                    bail!(
+                        "`radius` is listed in `authentication.providers` without `radius.enabled: true`"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(AuthenticationJ4 {
+        cache_duration_s: raw.cache_duration_s,
+        cache_max_entries: raw.cache_max_entries,
+        max_concurrent_aaa: raw.max_concurrent_aaa,
+        providers,
+        fallback_policy,
+        local_break_glass_users: raw.local_break_glass_users,
+        oidc,
+        tacacs,
+        radius,
+    })
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1241,6 +1798,8 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .map(|section| adapters_checked(section, &base.data))
         .transpose()?;
     let lsa = raw.lsa.as_ref().map(parse_lsa_section).transpose()?;
+    let authentication = parse_authentication_yaml(raw.authentication)?;
+    let cache_duration_s = authentication.cache_duration_s;
     let control_socket_explicit = raw.server.control_socket.is_some();
     let control_socket = raw
         .server
@@ -1257,7 +1816,8 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             sessions_max: raw.limits.sessions_max,
             jsonrpc_requests_per_session: raw.limits.jsonrpc_requests_per_session,
         },
-        cache_duration_s: raw.authentication.cache_duration_s,
+        cache_duration_s,
+        authentication,
         metrics_j4,
         admit_community_profiles: raw.admit_community_profiles,
         profile_registry_explicit,

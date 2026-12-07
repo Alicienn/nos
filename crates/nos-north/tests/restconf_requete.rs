@@ -1452,4 +1452,33 @@ module ex-req {
         // reasonable nesting remains accepted
         assert!(parse_get("fields=a(b(c(d)))").is_ok());
     }
+
+    #[tokio::test]
+    async fn restconf_data_process_preserves_bearer_identity_and_external_groups() {
+        let b = bench();
+        let bearer_id = Identity::new_value(
+            "oidc-operator",
+            Method::Bearer,
+            IpAddr::from([192, 0, 2, 55]),
+            Listener::Restconf,
+        )
+        .with_external_groups(vec!["noc-n1".to_owned(), "ing-reseau".to_owned()]);
+        assert_eq!(bearer_id.method, Method::Bearer);
+        assert_eq!(
+            bearer_id.external_groups(),
+            &["noc-n1".to_owned(), "ing-reseau".to_owned()]
+        );
+
+        let req = RestconfRequest {
+            method: HttpMethod::Get,
+            uri: "/restconf/data/ex-req:top/name?content=config".to_owned(),
+            in_headers: vec![("Accept".to_owned(), JSON.to_owned())],
+            body: Vec::new(),
+            identity: bearer_id,
+        };
+        let resp: RestconfResponse = process(&b.context, &req).await;
+        assert_eq!(resp.status, 200);
+        let text = String::from_utf8_lossy(&resp.body);
+        assert!(text.contains("\"r1\""), "{text}");
+    }
 }

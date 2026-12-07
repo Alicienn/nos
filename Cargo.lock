@@ -3352,8 +3352,11 @@ name = "nos-north"
 version = "0.0.0"
 dependencies = [
  "argon2",
+ "aws-lc-rs",
  "axum",
+ "hyper",
  "hyper-util",
+ "md5",
  "nos-connect",
  "nos-data",
  "nos-devices",
@@ -3375,6 +3378,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
