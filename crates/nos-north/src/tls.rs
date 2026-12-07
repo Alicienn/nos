@@ -1630,6 +1630,65 @@ pub struct OptionsProfilNord {
     pub overwrite: bool,
 }
 
+/// Format requested for a structured per-device dry-run preview (`?dry-run=native` or `xml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DryRunPreviewFormat {
+    /// Masked native payload per touched device (`?dry-run=native`).
+    Native,
+    /// Masked NETCONF `<config>` XML payload per touched device (`?dry-run=xml`).
+    Xml,
+}
+
+/// Per-device dry-run payload returned by [`Core::preview_plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceDryRun {
+    /// Device identifier.
+    pub name: String,
+    /// Masked configuration payload for this device.
+    pub data: String,
+}
+
+/// Day-2 service operation from the interactive CLI (`services check-sync`, `services re-deploy`,
+/// `services get-modifications`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceRequest {
+    /// Checks whether the devices touched by the service instance match its expected state.
+    CheckSync {
+        /// Service point name.
+        point: String,
+        /// Instance key (`v` or `k1=v1,k2=v2`).
+        key: String,
+    },
+    /// Recomputes and reapplies (or previews when `dry_run` is `true`) the service instance.
+    Redeploy {
+        /// Service point name.
+        point: String,
+        /// Instance key (`v` or `k1=v1,k2=v2`).
+        key: String,
+        /// Preview the plan without writing to devices or storage.
+        dry_run: bool,
+    },
+    /// Displays the device modifications owned by the service instance.
+    GetModifications {
+        /// Service point name.
+        point: String,
+        /// Instance key (`v` or `k1=v1,k2=v2`).
+        key: String,
+    },
+}
+
+impl ServiceRequest {
+    /// Required access action (`Read` for `check-sync` and `get-modifications`, `Write` for `re-deploy`).
+    pub fn action(&self) -> AccessAction {
+        match self {
+            ServiceRequest::CheckSync { .. } | ServiceRequest::GetModifications { .. } => {
+                AccessAction::Read
+            }
+            ServiceRequest::Redeploy { .. } => AccessAction::Write,
+        }
+    }
+}
+
 /// Denial of the default bodies of the `nos-lsa` methods of [`Core`].
 fn lsa_not_supported() -> NorthError {
     NorthError::Protocol {
@@ -2096,6 +2155,43 @@ pub trait Core: Send + Sync {
                 label: ErrorLabel::OperationNotSupported,
                 path: None,
                 message: "profile generation is not connected to this core".to_owned(),
+                app_tag: None,
+                info: Vec::new(),
+            })
+        })
+    }
+
+    /// Configured interactive CLI prompt host name, or `None` for the default `"nos"`.
+    fn cli_host_name(&self) -> Option<&str> {
+        None
+    }
+
+    /// Computes a structured per-device dry-run preview for RESTCONF `?dry-run=native` and
+    /// `?dry-run=xml`. Returns `Ok(None)` when the core uses the generic northbound fallback.
+    fn preview_plan(
+        &self,
+        _identity: &Identity,
+        _plan: &NorthPlan,
+        _format: DryRunPreviewFormat,
+    ) -> FutureCore<'_, Option<Vec<DeviceDryRun>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Executes an interactive Day-2 operation on a deployed service instance (`check-sync`,
+    /// `re-deploy`, `get-modifications`).
+    ///
+    /// Default body: denial `operation-not-supported`.
+    fn manage_service(
+        &self,
+        _identity: &Identity,
+        _request: ServiceRequest,
+    ) -> FutureCore<'_, DeviceResult> {
+        Box::pin(async {
+            Err(NorthError::Protocol {
+                error_type: ErrorType::Application,
+                label: ErrorLabel::OperationNotSupported,
+                path: None,
+                message: "service Day-2 management is not connected to this core".to_owned(),
                 app_tag: None,
                 info: Vec::new(),
             })
@@ -2868,5 +2964,224 @@ mod tests {
         registry.close(session.info.id);
         assert_eq!(registry.count(), 0);
         assert!(registry.list_entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn core_default_extension_methods_and_service_request_actions() {
+        use super::{
+            AccessAction, CommitSummary, Core, Datastore, DryRunPreviewFormat, FutureCore,
+            NorthCommitOptions, NorthConfirmationState, NorthPlan, NorthboundCommitResult,
+            NorthboundLock, NorthboundModification, NorthboundTarget, ReadVersion, ServiceRequest,
+        };
+        use crate::errors::ErrorLabel;
+        use nos_data::codec_json::OperationTree;
+        use nos_data::tree::DataTree;
+        use nos_store::engine::DeviceId;
+        use nos_yang::context::{ContextBuilder, YangContext};
+        use std::sync::Arc;
+
+        struct MinimalCore(Arc<YangContext>);
+
+        impl Core for MinimalCore {
+            fn schema_server(&self) -> Arc<YangContext> {
+                Arc::clone(&self.0)
+            }
+            fn schema_device(&self, _id: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+                let s = Arc::clone(&self.0);
+                Box::pin(async move { Ok(s) })
+            }
+            fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn read_config(
+                &self,
+                _identity: &Identity,
+                _datastore: Datastore,
+                _target: &NorthboundTarget,
+                _version: ReadVersion,
+            ) -> FutureCore<'_, Option<DataTree>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn read_state(
+                &self,
+                _identity: &Identity,
+                _target: &NorthboundTarget,
+            ) -> FutureCore<'_, Option<DataTree>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn prepare_plan(
+                &self,
+                _identity: &Identity,
+                _modifications: Vec<NorthboundModification>,
+            ) -> FutureCore<'_, NorthPlan> {
+                unimplemented!()
+            }
+            fn prepare_candidate_plan(&self, _identity: &Identity) -> FutureCore<'_, NorthPlan> {
+                unimplemented!()
+            }
+            fn apply_plan(
+                &self,
+                _identity: &Identity,
+                _plan: &NorthPlan,
+                _options: &NorthCommitOptions,
+            ) -> FutureCore<'_, NorthboundCommitResult> {
+                unimplemented!()
+            }
+            fn modify_candidate(
+                &self,
+                _identity: &Identity,
+                _modifications: Vec<NorthboundModification>,
+            ) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn validate(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_lock(&self, _identity: &Identity, _datastore: Datastore) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn release_lock(
+                &self,
+                _identity: &Identity,
+                _datastore: Datastore,
+            ) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn session_terminated(&self, _session: u32) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn holding_lock(
+                &self,
+                _datastore: Datastore,
+            ) -> FutureCore<'_, Option<NorthboundLock>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn confirm(
+                &self,
+                _identity: &Identity,
+                _persist_id: Option<&str>,
+            ) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_confirmation(
+                &self,
+                _identity: &Identity,
+                _persist_id: Option<&str>,
+            ) -> FutureCore<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn execute_operation(
+                &self,
+                _identity: &Identity,
+                _device: Option<&DeviceId>,
+                _entry: OperationTree,
+            ) -> FutureCore<'_, Option<OperationTree>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn source_module(
+                &self,
+                _name: &str,
+                _revision: Option<&str>,
+            ) -> FutureCore<'_, String> {
+                Box::pin(async { Ok(String::new()) })
+            }
+            fn history_log(
+                &self,
+                _identity: &Identity,
+                _limit: usize,
+            ) -> FutureCore<'_, Vec<CommitSummary>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+        }
+
+        assert_eq!(
+            ServiceRequest::CheckSync {
+                point: "p".into(),
+                key: "k".into(),
+            }
+            .action(),
+            AccessAction::Read
+        );
+        assert_eq!(
+            ServiceRequest::GetModifications {
+                point: "p".into(),
+                key: "k".into(),
+            }
+            .action(),
+            AccessAction::Read
+        );
+        assert_eq!(
+            ServiceRequest::Redeploy {
+                point: "p".into(),
+                key: "k".into(),
+                dry_run: true,
+            }
+            .action(),
+            AccessAction::Write
+        );
+
+        let schema = Arc::new(ContextBuilder::new().compile().expect("empty yang context"));
+        let core = MinimalCore(Arc::clone(&schema));
+        let id = Identity::new_value(
+            "alice",
+            Method::Password,
+            Ipv4Addr::LOCALHOST.into(),
+            Listener::Restconf,
+        );
+        assert_eq!(core.cli_host_name(), None);
+        let tree = DataTree::new(Arc::clone(&schema));
+        let fingerprint = nos_txn::plan::PlanFingerprint::from_bytes([0u8; 32]);
+        let dummy_plan = NorthPlan {
+            plan: nos_txn::plan::Plan {
+                id: nos_txn::tracked::IdTransaction::new(),
+                device: DeviceId::new("r1").expect("device id"),
+                version_base: nos_store::engine::CommitNumber(0),
+                target: nos_data::tree::IdDatastore::Running,
+                difference: nos_data::diff::diff(&tree, &tree).expect("empty diff"),
+                desired: tree,
+                revision_sent: nos_data::merge::Edition {
+                    schema: Arc::clone(&schema),
+                    roots: Vec::new(),
+                },
+                load: Vec::new(),
+                steps: Vec::new(),
+                fingerprint,
+                default_operation: nos_data::merge::DefaultOperation::Merge,
+                fingerprint_schema: schema.fingerprint(),
+                defaults_mode: nos_data::defaults::DefaultMode::Reduce,
+            },
+            fingerprint,
+            devices: Vec::new(),
+            empty: true,
+        };
+        assert_eq!(
+            core.preview_plan(&id, &dummy_plan, DryRunPreviewFormat::Native)
+                .await
+                .expect("preview_plan default"),
+            None
+        );
+        let err = core
+            .manage_service(
+                &id,
+                ServiceRequest::CheckSync {
+                    point: "l3vpn".into(),
+                    key: "VPN-1".into(),
+                },
+            )
+            .await
+            .expect_err("default manage_service refused");
+        assert!(matches!(
+            err,
+            NorthError::Protocol {
+                label: ErrorLabel::OperationNotSupported,
+                ..
+            }
+        ));
     }
 }
