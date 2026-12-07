@@ -4,8 +4,16 @@ name: ci
 
 on:
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "**/README.md"
+      - "documentation/**"
   push:
     branches: [master, main]
+    paths-ignore:
+      - "README.md"
+      - "**/README.md"
+      - "documentation/**"
 
 permissions:
   contents: read
