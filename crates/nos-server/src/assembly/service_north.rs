@@ -143,7 +143,7 @@ fn operation_failed(message: String) -> NorthError {
 
 impl ServerCore {
     /// The service point of the nearest service-point list on `path`, if there is one.
-    fn root_service_point(&self, path: &nos_data::path::DataPath) -> Option<String> {
+    pub(super) fn root_service_point(&self, path: &nos_data::path::DataPath) -> Option<String> {
         for end in 0..path.steps().len() {
             let prefix = nos_data::path::DataPath::from_steps(
                 path.steps()[..=end]
@@ -221,7 +221,7 @@ impl ServerCore {
     }
 
     /// The service data of the running configuration, on the schema of the server.
-    fn running_service_tree(&self) -> Result<DataTree, NorthError> {
+    pub(super) fn running_service_tree(&self) -> Result<DataTree, NorthError> {
         let store = &self.server.store;
         let mut tree = DataTree::new(Arc::clone(&self.schema_server));
         for key in store
@@ -359,7 +359,7 @@ impl ServerCore {
 
     /// The service requests that bring the running service data to `wanted`: deletes, then
     /// modifications, then creations. Each one comes with the request that undoes it.
-    fn requests_towards(
+    pub(super) fn requests_towards(
         &self,
         wanted: &DataTree,
     ) -> Result<Vec<(ServiceRequest, Option<ServiceRequest>)>, NorthError> {
@@ -1568,16 +1568,18 @@ impl ServerCore {
         Ok(())
     }
 
-    /// Computes a structured per-device dry-run preview (`?dry-run=native` or `?dry-run=xml`)
-    /// without consuming any registered plan from `service_plans`, `multi_plans`, or
-    /// `plans_candidate`.
+    /// Computes a structured per-device dry-run preview (`?dry-run=native` or `?dry-run=xml`,
+    /// or CLI `commit dry-run outformat cli|native|xml`) without consuming any registered plan
+    /// from `service_plans`, `multi_plans`, `plans_candidate`, or `private_candidates`.
     pub(super) async fn preview_plan_internal(
         &self,
-        _identity: &nos_north::tls::Identity,
+        identity: &nos_north::tls::Identity,
         plan: &NorthPlan,
         format: nos_north::tls::DryRunPreviewFormat,
     ) -> Result<Option<Vec<nos_north::tls::DeviceDryRun>>, NorthError> {
         let service_commit = self.service_commit(&plan.plan.id);
+        let private_device_trees = self.private_plan_device_trees(&plan.plan.id);
+        let private_server_preview = self.private_plan_server_preview(&plan.plan.id);
         let multi_targets = self
             .multi_plans
             .lock()
@@ -1590,16 +1592,56 @@ impl ServerCore {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&plan.plan.id)
             .cloned();
-        let is_non_device_plan = self
+        let shared_server_plan = self
             .server_config_plans
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&plan.plan.id)
+            .get(&plan.plan.id)
+            .cloned();
+        let is_non_device_plan = shared_server_plan.is_some()
+            || self.is_private_plan(&plan.plan.id)
             || self
                 .inventory_ned_plans
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains_key(&plan.plan.id);
+
+        // Collect sensitive values defined on service instances themselves so that a service
+        // secret templated into an ordinary device leaf is still scrubbed in every format.
+        let mut service_secrets = BTreeSet::new();
+        if let Some(commit) = &service_commit {
+            let collect_from_tree = |tree: &DataTree, out: &mut BTreeSet<String>| {
+                for (_, view) in tree.browse() {
+                    if let Some(val) = view.value()
+                        && nos_north::sensitive::is_sensitive(&view.schema())
+                    {
+                        out.insert(val.canonical_form());
+                    }
+                }
+            };
+            if let Ok(running_svc) = self.running_service_tree() {
+                collect_from_tree(&running_svc, &mut service_secrets);
+            }
+            for req in &commit.requests {
+                let xml = match req {
+                    ServiceRequest::Create { data_xml, .. }
+                    | ServiceRequest::Modify { data_xml, .. } => Some(data_xml.as_str()),
+                    ServiceRequest::Delete { .. } | ServiceRequest::Redeploy { .. } => None,
+                };
+                if let Some(fragment) = xml {
+                    let env = format!(
+                        "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{fragment}</data>"
+                    );
+                    if let Ok(decoded) = nos_data::codec_xml::decoder_xml(
+                        &self.schema_server,
+                        env.as_bytes(),
+                        &nos_data::codec_xml::DecodingOptions::default(),
+                    ) {
+                        collect_from_tree(&decoded, &mut service_secrets);
+                    }
+                }
+            }
+        }
 
         let mut device_plans: Vec<Plan> = if let Some(commit) = service_commit {
             self.server
@@ -1610,6 +1652,18 @@ impl ServerCore {
                     &commit.candidate_targets,
                 )
                 .await?
+        } else if let Some(trees) = private_device_trees {
+            let mut computed = Vec::with_capacity(trees.len());
+            for (id, tree) in trees {
+                let device_plan = self
+                    .server
+                    .compute_plan(&id, ModificationTarget::Wanted(tree))
+                    .await?;
+                if !device_plan.is_empty() {
+                    computed.push(device_plan);
+                }
+            }
+            computed
         } else if let Some(targets) = multi_targets {
             let mut computed = Vec::with_capacity(targets.len());
             for (id, target) in targets {
@@ -1653,10 +1707,13 @@ impl ServerCore {
         device_plans.sort_by(|a, b| a.device.as_str().cmp(b.device.as_str()));
         let mut entries = Vec::with_capacity(device_plans.len());
         for device_plan in device_plans {
+            let mut secrets = service_secrets.clone();
+            nos_north::sensitive::plan_secrets(&device_plan, &mut secrets);
             let data = match format {
-                nos_north::tls::DryRunPreviewFormat::Native => {
-                    nos_north::sensitive::native_text(&device_plan)
-                }
+                nos_north::tls::DryRunPreviewFormat::Native => nos_north::sensitive::mask_values(
+                    nos_north::sensitive::native_text(&device_plan),
+                    secrets,
+                ),
                 nos_north::tls::DryRunPreviewFormat::Xml => {
                     let inner = nos_data::codec_xml::encoder_edition_xml(
                         &device_plan.revision_sent,
@@ -1666,9 +1723,30 @@ impl ServerCore {
                     let xml = format!(
                         "<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{inner}</config>"
                     );
-                    let mut secrets = BTreeSet::new();
-                    nos_north::sensitive::plan_secrets(&device_plan, &mut secrets);
                     nos_north::sensitive::mask_values(xml, secrets)
+                }
+                nos_north::tls::DryRunPreviewFormat::Cli => {
+                    let dev_target = nos_north::tls::NorthboundTarget::Device {
+                        id: device_plan.device.clone(),
+                        path: nos_data::path::DataPath::root(),
+                    };
+                    let before_raw = self
+                        .server
+                        .read_config(&device_plan.device, None)
+                        .await?
+                        .unwrap_or_else(|| DataTree::new(Arc::clone(device_plan.desired.schema())));
+                    let filter_nacm = |tree: DataTree| match &self.nacm_equipements {
+                        Some(nacm) => nacm.filter_read(identity, &dev_target, tree),
+                        None => tree,
+                    };
+                    let before = filter_nacm(before_raw);
+                    let after = filter_nacm(device_plan.desired.clone());
+                    super::preview_mask::render_masked_cli_diff(
+                        &before,
+                        &after,
+                        Some(&device_plan.device),
+                        secrets,
+                    )
                 }
             };
             entries.push(nos_north::tls::DeviceDryRun {
@@ -1676,6 +1754,48 @@ impl ServerCore {
                 data,
             });
         }
+
+        if format == nos_north::tls::DryRunPreviewFormat::Cli && entries.is_empty() {
+            let server_pair = if let Some(pair) = private_server_preview {
+                Some(pair)
+            } else if let Some(bytes) = shared_server_plan {
+                let before = self.running_server_config_tree()?;
+                let env = format!(
+                    "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{}</data>",
+                    String::from_utf8_lossy(&bytes)
+                );
+                nos_data::codec_xml::decoder_xml(
+                    &self.schema_server,
+                    env.as_bytes(),
+                    &nos_data::codec_xml::DecodingOptions::default(),
+                )
+                .ok()
+                .map(|after| (before, after))
+            } else {
+                None
+            };
+            if let Some((before_raw, after_raw)) = server_pair {
+                let srv_target =
+                    nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                let filter_nacm = |tree: DataTree| match &self.nacm_equipements {
+                    Some(nacm) => nacm.filter_read(identity, &srv_target, tree),
+                    None => tree,
+                };
+                let diff_text = super::preview_mask::render_masked_cli_diff(
+                    &filter_nacm(before_raw),
+                    &filter_nacm(after_raw),
+                    None,
+                    service_secrets,
+                );
+                if !diff_text.is_empty() {
+                    entries.push(nos_north::tls::DeviceDryRun {
+                        name: "local-node".to_owned(),
+                        data: diff_text,
+                    });
+                }
+            }
+        }
+
         Ok(Some(entries))
     }
 

@@ -44,17 +44,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::analysis::{
-    CliCommand, CliContext, ModeCli, OutputFilter, SourceShow, complete_now, parse_line,
-    targeted_device,
+    CliCommand, CliContext, CompareTarget, DryRunOutformat, ModeCli, OutputFilter, SourceShow,
+    complete_now, parse_line, targeted_device,
 };
 use super::commit_list;
 use super::devices::{self, DeviceLine, Waiting};
+use super::pipes;
 use crate::netconf_server::session::{
     CliSessionFactory, SessionBytes, SessionOutput, TerminalParameters,
 };
 use crate::tls::{
-    Datastore, InfoSession, ListenersContext, NorthCommitOptions, NorthboundModification,
-    ReadVersion,
+    Datastore, DryRunPreviewFormat, InfoSession, ListenersContext, NorthCommitOptions,
+    NorthboundModification, ReadVersion,
 };
 use nos_data::codec_json::{JsonEncodingOptions, encoder_json};
 use nos_data::codec_xml::{EncodingOptions, encoder_xml};
@@ -157,6 +158,7 @@ fn package_show_command(line: &str, mode: ModeCli) -> Option<Option<&str>> {
 
 fn command_reserved_configuration(lower: &str) -> bool {
     lower == "abort"
+        || lower == "rebase"
         || lower == "revert"
         || lower.starts_with("revert ")
         || lower.starts_with("delete ")
@@ -314,21 +316,21 @@ fn help_text_for_mode(mode: ModeCli) -> String {
     match mode {
         ModeCli::Operational => concat!(
             "Operational commands:\r\n",
-            "  show, show running-config\r\n",
+            "  show, show running-config [| match <regex>] [| compare [running|rollback <n>]]\r\n",
             "  show devices list, show devices device <name> config\r\n",
-            "  show commit list, show packages\r\n",
+            "  show commit list, show packages, terminal length <0..512>\r\n",
             "  services check-sync|re-deploy|get-modifications <point> <key>\r\n",
             "  devices device <name> sync-from|check-sync|compare-config\r\n",
-            "  configure, who, help, exit, quit, logout\r\n",
+            "  configure [exclusive|private], who, help, exit, quit, logout\r\n",
         )
         .to_owned(),
         ModeCli::Configuration => concat!(
             "Configuration commands:\r\n",
-            "  show, show configuration, show configuration commit changes\r\n",
-            "  do <operational-command>\r\n",
+            "  show, show configuration [| compare [running|rollback <n>]], show configuration commit changes\r\n",
+            "  do <operational-command>, terminal length <0..512>\r\n",
             "  set, no, load merge terminal, load replace terminal\r\n",
-            "  validate, commit [comment <text>] [label <tag>] [dry-run]\r\n",
-            "  rollback configuration <n>, revert, abort\r\n",
+            "  validate, commit [comment <text>] [label <tag>] [dry-run [outformat cli|native|xml]]\r\n",
+            "  rebase, rollback configuration <n>, revert, abort\r\n",
             "  top, up, end, exit, help\r\n",
         )
         .to_owned(),
@@ -728,6 +730,18 @@ fn brace_depth(text: &str) -> i64 {
     depth
 }
 
+/// Active candidate isolation mode for an interactive CLI configuration session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionConfigMode {
+    /// Shared global `candidate` datastore (`configure`).
+    #[default]
+    Shared,
+    /// Exclusive lock on `candidate` with automatic discard on exit/disconnect (`configure exclusive`).
+    Exclusive,
+    /// Session-isolated private candidate with 3-way rebase (`configure private`).
+    Private,
+}
+
 /// The session of a CLI user.
 ///
 /// ```no_run
@@ -745,6 +759,8 @@ pub struct SessionCli {
     info: InfoSession,
     terminal: TerminalParameters,
     context: CliContext,
+    config_mode: SessionConfigMode,
+    configured_terminal_length: Option<u16>,
     previous_positions: Vec<Option<crate::tls::NorthboundTarget>>,
     line: String,
     cursor: usize,
@@ -1185,6 +1201,8 @@ impl SessionCli {
             info,
             terminal,
             context: CliContext::new(),
+            config_mode: SessionConfigMode::Shared,
+            configured_terminal_length: None,
             previous_positions: Vec::new(),
             line: String::new(),
             cursor: 0,
@@ -1227,6 +1245,11 @@ impl SessionCli {
         if self.context.mode == ModeCli::Operational {
             return format!("{host}# ");
         }
+        let tag = match self.config_mode {
+            SessionConfigMode::Shared => "config",
+            SessionConfigMode::Exclusive => "config-excl",
+            SessionConfigMode::Private => "config-priv",
+        };
         // The prompt names the node the user is in: the last step of the current path.
         let node = self
             .context
@@ -1234,14 +1257,19 @@ impl SessionCli {
             .as_ref()
             .and_then(|p| p.path().last_step().map(|step| step.name.clone()));
         match node {
-            Some(name) => format!("{host}(config-{name})# "),
+            Some(name) => format!("{host}({tag}-{name})# "),
             None => match self.context.position.as_ref() {
                 Some(crate::tls::NorthboundTarget::Device { id, .. }) => {
-                    format!("{host}(config-device-{id})# ")
+                    format!("{host}({tag}-device-{id})# ")
                 }
-                _ => format!("{host}(config)# "),
+                _ => format!("{host}({tag})# "),
             },
         }
+    }
+
+    /// Returns the active candidate isolation mode of this CLI session.
+    pub fn config_mode(&self) -> SessionConfigMode {
+        self.config_mode
     }
 
     fn load_prompt(&self) -> String {
@@ -1770,13 +1798,16 @@ impl SessionCli {
                 }
                 0x1a => {
                     self.finish_line_for_output(&mut out);
-                    self.context.mode = ModeCli::Operational;
-                    self.context.position = None;
-                    self.previous_positions.clear();
-                    // History changes with the mode: the position in the old one no longer makes sense.
-                    self.index_history = None;
-                    line_to_redraw = false;
                     out.extend_from_slice(b"\r\n");
+                    if self.context.mode == ModeCli::Configuration {
+                        let leave_msg = self.leave_configuration(false).await;
+                        out.extend_from_slice(leave_msg.as_bytes());
+                    } else {
+                        self.context.position = None;
+                        self.previous_positions.clear();
+                        self.index_history = None;
+                    }
+                    line_to_redraw = false;
                 }
                 0x10 => {
                     if self.recall_history(true) {
@@ -2202,14 +2233,33 @@ impl SessionCli {
     }
 
     async fn close(&self) -> String {
-        let changes = self
-            .candidate_modified
-            .load(std::sync::atomic::Ordering::Acquire);
-        let end = self
-            .listeners_context
-            .core
-            .session_terminated(self.info.id)
-            .await;
+        let core = &self.listeners_context.core;
+        match self.config_mode {
+            SessionConfigMode::Exclusive => {
+                self.waiting().clear();
+                let _ = core.cancel_candidate(&self.info.identity).await;
+                let _ = core
+                    .register_exclusive_cli(&self.info.identity, false)
+                    .await;
+                let _ = core
+                    .release_lock(&self.info.identity, Datastore::Candidate)
+                    .await;
+                self.candidate_modified
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+            SessionConfigMode::Private => {
+                self.waiting().clear();
+                let _ = core.close_private_candidate(&self.info.identity).await;
+                self.candidate_modified
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+            SessionConfigMode::Shared => {}
+        }
+        let changes = self.config_mode == SessionConfigMode::Shared
+            && self
+                .candidate_modified
+                .load(std::sync::atomic::Ordering::Acquire);
+        let end = core.session_terminated(self.info.id).await;
         self.listeners_context.sessions.close(self.info.id);
         let mut message = String::new();
         if changes {
@@ -3078,9 +3128,210 @@ impl SessionCli {
         {
             return ("Error: access denied\r\n".to_owned(), false);
         }
+        self.config_mode = SessionConfigMode::Shared;
         self.context.mode = ModeCli::Configuration;
         self.context.position = None;
+        self.previous_positions.clear();
         (String::new(), false)
+    }
+
+    async fn enter_configuration_exclusive(&mut self) -> (String, bool) {
+        let core = &self.listeners_context.core;
+        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if core
+            .authorize_may_write(&self.info.identity, &root)
+            .is_err()
+        {
+            return ("Error: access denied\r\n".to_owned(), false);
+        }
+        if let Err(err) = core
+            .set_lock(&self.info.identity, Datastore::Candidate)
+            .await
+        {
+            if let Ok(Some(holder)) = core.holding_lock(Datastore::Candidate).await {
+                return (
+                    format!(
+                        "Error: configuration is locked by {} (session {})\r\n",
+                        holder.user, holder.session
+                    ),
+                    false,
+                );
+            }
+            return (format!("Error: {}\r\n", rendered_error(&err)), false);
+        }
+        if let Err(err) = core.register_exclusive_cli(&self.info.identity, true).await {
+            let _ = core
+                .release_lock(&self.info.identity, Datastore::Candidate)
+                .await;
+            return (format!("Error: {}\r\n", rendered_error(&err)), false);
+        }
+        self.config_mode = SessionConfigMode::Exclusive;
+        self.context.mode = ModeCli::Configuration;
+        self.context.position = None;
+        self.previous_positions.clear();
+        (String::new(), false)
+    }
+
+    async fn enter_configuration_private(&mut self) -> (String, bool) {
+        let core = &self.listeners_context.core;
+        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if core
+            .authorize_may_write(&self.info.identity, &root)
+            .is_err()
+        {
+            return ("Error: access denied\r\n".to_owned(), false);
+        }
+        if let Err(err) = core.open_private_candidate(&self.info.identity).await {
+            return (format!("Error: {}\r\n", rendered_error(&err)), false);
+        }
+        self.config_mode = SessionConfigMode::Private;
+        self.context.mode = ModeCli::Configuration;
+        self.context.position = None;
+        self.previous_positions.clear();
+        (String::new(), false)
+    }
+
+    /// Leaves configuration mode across all exit paths (`exit` at root, `end`, `Ctrl-Z`, `abort`),
+    /// enforcing mode-specific cleanup (`Shared` preserves candidate unless `discard`; `Exclusive`
+    /// discards uncommitted edits and releases the lock; `Private` drops the isolated sandbox).
+    async fn leave_configuration(&mut self, discard: bool) -> String {
+        let core = &self.listeners_context.core;
+        let mut message = String::new();
+        match self.config_mode {
+            SessionConfigMode::Shared => {
+                if discard {
+                    self.waiting().clear();
+                    match core.cancel_candidate(&self.info.identity).await {
+                        Ok(()) => {
+                            self.candidate_modified
+                                .store(false, std::sync::atomic::Ordering::Release);
+                        }
+                        Err(e) => message.push_str(&format!("Error: {e}\r\n")),
+                    }
+                }
+            }
+            SessionConfigMode::Exclusive => {
+                self.waiting().clear();
+                match core.cancel_candidate(&self.info.identity).await {
+                    Ok(()) => {
+                        self.candidate_modified
+                            .store(false, std::sync::atomic::Ordering::Release);
+                    }
+                    Err(e) => message.push_str(&format!("Error: {e}\r\n")),
+                }
+                let _ = core
+                    .register_exclusive_cli(&self.info.identity, false)
+                    .await;
+                if let Err(e) = core
+                    .release_lock(&self.info.identity, Datastore::Candidate)
+                    .await
+                {
+                    message.push_str(&format!("Error: {}\r\n", rendered_error(&e)));
+                }
+            }
+            SessionConfigMode::Private => {
+                self.waiting().clear();
+                self.candidate_modified
+                    .store(false, std::sync::atomic::Ordering::Release);
+                if let Err(e) = core.close_private_candidate(&self.info.identity).await {
+                    message.push_str(&format!("Error: {}\r\n", rendered_error(&e)));
+                }
+            }
+        }
+        self.config_mode = SessionConfigMode::Shared;
+        self.context.mode = ModeCli::Operational;
+        self.context.position = None;
+        self.previous_positions.clear();
+        self.index_history = None;
+        message
+    }
+
+    /// Leaves configuration mode right after a successful `commit and-quit`.
+    async fn leave_configuration_after_commit(&mut self) -> String {
+        let core = &self.listeners_context.core;
+        let mut message = String::new();
+        match self.config_mode {
+            SessionConfigMode::Shared => {}
+            SessionConfigMode::Exclusive => {
+                let _ = core
+                    .register_exclusive_cli(&self.info.identity, false)
+                    .await;
+                if let Err(e) = core
+                    .release_lock(&self.info.identity, Datastore::Candidate)
+                    .await
+                {
+                    message.push_str(&format!("Error: {}\r\n", rendered_error(&e)));
+                }
+            }
+            SessionConfigMode::Private => {
+                if let Err(e) = core.close_private_candidate(&self.info.identity).await {
+                    message.push_str(&format!("Error: {}\r\n", rendered_error(&e)));
+                }
+            }
+        }
+        self.config_mode = SessionConfigMode::Shared;
+        self.context.mode = ModeCli::Operational;
+        self.context.position = None;
+        self.previous_positions.clear();
+        self.index_history = None;
+        message
+    }
+
+    async fn rebase_private(&self) -> (String, bool) {
+        if self.config_mode != SessionConfigMode::Private {
+            return (
+                "Error: rebase is only available in configure private mode\r\n".to_owned(),
+                false,
+            );
+        }
+        match self
+            .listeners_context
+            .core
+            .rebase_private_candidate(&self.info.identity)
+            .await
+        {
+            Ok(report) if report.conflicts.is_empty() => {
+                if report.rebased_targets == 0 {
+                    (
+                        "Private candidate is already up to date with running.\r\n".to_owned(),
+                        false,
+                    )
+                } else {
+                    let suffix = report
+                        .new_base
+                        .map_or_else(String::new, |c| format!(" (commit {c})"));
+                    (
+                        format!(
+                            "Rebased {} target(s) onto running{suffix}.\r\n",
+                            report.rebased_targets
+                        ),
+                        false,
+                    )
+                }
+            }
+            Ok(report) => {
+                let mut lines = Vec::with_capacity(report.conflicts.len().saturating_add(2));
+                lines.push("Error: rebase conflict with newer running configuration:".to_owned());
+                fn fmt_opt(v: &Option<String>) -> &str {
+                    v.as_deref().unwrap_or("<absent>")
+                }
+                for c in &report.conflicts {
+                    lines.push(format!(
+                        "  [{}] {} (base: {}, running: {}, private: {})",
+                        c.scope,
+                        c.path,
+                        fmt_opt(&c.base_value),
+                        fmt_opt(&c.running_value),
+                        fmt_opt(&c.candidate_value),
+                    ));
+                }
+                lines.push(
+                    "hint: inspect with 'show configuration | compare running', discard conflicting paths with 'revert <path>', then run 'rebase'".to_owned(),
+                );
+                (format!("{}\r\n", lines.join("\r\n")), false)
+            }
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
+        }
     }
 
     async fn execute(&mut self, raw: &str) -> (String, bool) {
@@ -3193,13 +3444,28 @@ impl SessionCli {
             return self.enter_configuration();
         }
         if effective_lower == "show cli" {
+            let effective_len = self
+                .configured_terminal_length
+                .unwrap_or(self.terminal.lines);
+            let pagination_state = if effective_len == 0 {
+                "disabled (terminal length 0)"
+            } else {
+                "more"
+            };
+            let mode_label = match self.config_mode {
+                SessionConfigMode::Shared => "shared",
+                SessionConfigMode::Exclusive => "exclusive",
+                SessionConfigMode::Private => "private",
+            };
             return (
                 format!(
-                    "Screen width: {}\r\nScreen length: {}\r\nHistory: {}\r\nIdle timeout: {:?}\r\nPagination: more\r\nCompletion: space\r\n",
+                    "Screen width: {}\r\nScreen length: {}\r\nHistory: {}\r\nIdle timeout: {:?}\r\nPagination: {}\r\nConfiguration mode: {}\r\nCompletion: space\r\n",
                     self.terminal.columns,
-                    self.terminal.lines,
+                    effective_len,
                     HISTORY_MAX,
-                    self.listeners_context.limits.inactivity_cli
+                    self.listeners_context.limits.inactivity_cli,
+                    pagination_state,
+                    mode_label,
                 ),
                 false,
             );
@@ -3278,10 +3544,10 @@ impl SessionCli {
             return ("Error: access denied\r\n".to_owned(), false);
         }
         if lower == "commit and-quit" {
-            let (s, _) = self.commit(None, None, None, false, None).await;
+            let (mut s, _) = self.commit(None, None, None, false, None).await;
             if !s.starts_with("Error:") {
-                self.context.mode = ModeCli::Operational;
-                self.context.position = None;
+                let leave_msg = self.leave_configuration_after_commit().await;
+                s.push_str(&leave_msg);
             }
             return (s, false);
         }
@@ -3300,22 +3566,8 @@ impl SessionCli {
             );
         }
         if lower == "abort" {
-            self.waiting().clear();
-            let r = self
-                .listeners_context
-                .core
-                .cancel_candidate(&self.info.identity)
-                .await;
-            if r.is_ok() {
-                self.candidate_modified
-                    .store(false, std::sync::atomic::Ordering::Release);
-            }
-            self.context.mode = ModeCli::Operational;
-            self.context.position = None;
-            return (
-                r.map_or_else(|e| format!("Error: {e}\r\n"), |_| String::new()),
-                false,
-            );
+            let msg = self.leave_configuration(true).await;
+            return (msg, false);
         }
         if lower == "revert" {
             self.waiting().clear();
@@ -3366,9 +3618,8 @@ impl SessionCli {
                     .iter()
                     .any(|root| root.name() == "ex")
         {
-            self.context.mode = ModeCli::Operational;
-            self.context.position = None;
-            return (String::new(), false);
+            let msg = self.leave_configuration(false).await;
+            return (msg, false);
         }
         if let Some(count) = commit_list::parse(effective_lower) {
             return (self.commit_list(count).await, false);
@@ -3438,12 +3689,38 @@ impl SessionCli {
                 self.context.position = self.previous_positions.pop().flatten();
                 return (String::new(), false);
             }
-            self.context.mode = ModeCli::Operational;
-            return (String::new(), false);
+            let msg = self.leave_configuration(false).await;
+            return (msg, false);
         }
         let parsed = self.parse(line).await;
         match parsed {
             Ok(CliCommand::Configure) => self.enter_configuration(),
+            Ok(CliCommand::ConfigureExclusive) => self.enter_configuration_exclusive().await,
+            Ok(CliCommand::ConfigurePrivate) => self.enter_configuration_private().await,
+            Ok(CliCommand::Rebase) => self.rebase_private().await,
+            Ok(CliCommand::TerminalLength(len)) => {
+                self.configured_terminal_length = Some(len);
+                self.pagination = len > 0;
+                (String::new(), false)
+            }
+            Ok(CliCommand::CommitDryRun {
+                outformat,
+                confirmed,
+                comment,
+                label,
+                commit_queue,
+                filters,
+            }) => {
+                self.commit_dry_run_formatted(
+                    outformat,
+                    confirmed,
+                    comment,
+                    label,
+                    commit_queue,
+                    filters,
+                )
+                .await
+            }
             Ok(CliCommand::Help) => {
                 let mode = if had_do {
                     ModeCli::Operational
@@ -3468,9 +3745,8 @@ impl SessionCli {
                     let message = self.close().await;
                     (format!("{message}Session closed.\r\n"), true)
                 } else {
-                    self.context.mode = ModeCli::Operational;
-                    self.context.position = None;
-                    (String::new(), false)
+                    let msg = self.leave_configuration(false).await;
+                    (msg, false)
                 }
             }
             Ok(CliCommand::Define { target, value })
@@ -3525,6 +3801,10 @@ impl SessionCli {
                 )
             }
             Ok(CliCommand::Abandon) => {
+                if effective_lower.starts_with("ab") {
+                    let msg = self.leave_configuration(true).await;
+                    return (msg, false);
+                }
                 self.waiting().clear();
                 let r = self
                     .listeners_context
@@ -3548,6 +3828,281 @@ impl SessionCli {
             Ok(CliCommand::Empty) => (String::new(), false),
             Err(e) => (format!("Error: {}\r\n", e.message), false),
         }
+    }
+
+    async fn commit_dry_run_formatted(
+        &mut self,
+        outformat: DryRunOutformat,
+        confirmed: Option<u32>,
+        comment: Option<String>,
+        label: Option<String>,
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
+        filters: Vec<OutputFilter>,
+    ) -> (String, bool) {
+        let core = &self.listeners_context.core;
+        let plan = match core.prepare_candidate_plan(&self.info.identity).await {
+            Ok(p) => p,
+            Err(e) if is_empty_commit_error(&e) => {
+                if !self.waiting().is_empty() {
+                    let inv_preview = self.waiting().preview();
+                    return self
+                        .finish_filtered_output(inv_preview.trim_end().to_owned(), &filters);
+                }
+                return ("% No modifications to commit.\r\n".to_owned(), false);
+            }
+            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+        };
+
+        let preview_fmt = match outformat {
+            DryRunOutformat::Cli => DryRunPreviewFormat::Cli,
+            DryRunOutformat::Native => DryRunPreviewFormat::Native,
+            DryRunOutformat::Xml => DryRunPreviewFormat::Xml,
+        };
+
+        let preview_items = match core
+            .preview_plan(&self.info.identity, &plan, preview_fmt)
+            .await
+        {
+            Ok(opt) => opt,
+            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+        };
+
+        let indent_block = |raw: &str, spaces: usize| -> String {
+            let pad = " ".repeat(spaces);
+            raw.lines()
+                .map(|l| format!("{pad}{}", l.trim_end_matches('\r')))
+                .collect::<Vec<_>>()
+                .join("\r\n")
+        };
+
+        let formatted = if let Some(entries) = preview_items {
+            if entries.is_empty() || entries.iter().all(|e| e.data.trim().is_empty()) {
+                return ("% No modifications to commit.\r\n".to_owned(), false);
+            }
+            match outformat {
+                DryRunOutformat::Native => {
+                    let mut blocks = Vec::with_capacity(entries.len().saturating_add(2));
+                    blocks.push("native {".to_owned());
+                    for entry in entries.into_iter().filter(|e| !e.data.trim().is_empty()) {
+                        blocks.push("    device {".to_owned());
+                        blocks.push(format!("        name {}", entry.name));
+                        blocks.push("        data".to_owned());
+                        blocks.push(indent_block(&entry.data, 12));
+                        blocks.push("    }".to_owned());
+                    }
+                    blocks.push("}".to_owned());
+                    blocks.join("\r\n")
+                }
+                DryRunOutformat::Cli => {
+                    let mut blocks = Vec::new();
+                    blocks.push("cli {".to_owned());
+                    blocks.push("    local-node {".to_owned());
+                    blocks.push("        data".to_owned());
+                    for entry in entries.into_iter().filter(|e| !e.data.trim().is_empty()) {
+                        blocks.push(indent_block(&entry.data, 12));
+                    }
+                    blocks.push("    }".to_owned());
+                    blocks.push("}".to_owned());
+                    blocks.join("\r\n")
+                }
+                DryRunOutformat::Xml => {
+                    let mut blocks = Vec::new();
+                    blocks.push("result-xml {".to_owned());
+                    for entry in entries.into_iter().filter(|e| !e.data.trim().is_empty()) {
+                        blocks.push("    device {".to_owned());
+                        blocks.push(format!("        name {}", entry.name));
+                        blocks.push("        data".to_owned());
+                        blocks.push(indent_block(&entry.data, 12));
+                        blocks.push("    }".to_owned());
+                    }
+                    blocks.push("}".to_owned());
+                    blocks.join("\r\n")
+                }
+            }
+        } else {
+            // Fallback for lightweight `Core` implementations returning `Ok(None)` in unit tests.
+            match outformat {
+                DryRunOutformat::Native => {
+                    let mut options = NorthCommitOptions::new_items("cli commit");
+                    options.comment = comment;
+                    options.label = label;
+                    options.without_effect = true;
+                    options.commit_queue = commit_queue;
+                    options.confirmed = confirmed.map(|s| crate::tls::ConfirmedNorthbound {
+                        timeout: std::time::Duration::from_secs(u64::from(s)),
+                        persist: None,
+                    });
+                    let raw = match core.apply_plan(&self.info.identity, &plan, &options).await {
+                        Ok(res) => res.plan_text.unwrap_or_default(),
+                        Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+                    };
+                    if raw.trim().is_empty() {
+                        return ("% No modifications to commit.\r\n".to_owned(), false);
+                    }
+                    format!(
+                        "native {{\r\n    device {{\r\n        name {}\r\n        data\r\n{}\r\n    }}\r\n}}",
+                        plan.plan.device,
+                        indent_block(raw.trim_end(), 12)
+                    )
+                }
+                DryRunOutformat::Xml => {
+                    let inner = match nos_data::codec_xml::encoder_edition_xml(
+                        &plan.plan.revision_sent,
+                        &EncodingOptions {
+                            indentation: Some(2),
+                            ..EncodingOptions::default()
+                        },
+                    ) {
+                        Ok(s) => s,
+                        Err(e) => return (format!("Error: {e}\r\n"), false),
+                    };
+                    let mut secrets = std::collections::BTreeSet::new();
+                    crate::sensitive::plan_secrets(&plan.plan, &mut secrets);
+                    let masked = crate::sensitive::mask_values(inner, secrets);
+                    if masked.trim().is_empty() {
+                        return ("% No modifications to commit.\r\n".to_owned(), false);
+                    }
+                    format!(
+                        "result-xml {{\r\n    local-node {{\r\n        data\r\n{}\r\n    }}\r\n}}",
+                        indent_block(masked.trim_end(), 12)
+                    )
+                }
+                DryRunOutformat::Cli => {
+                    let srv_root =
+                        crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+                    let run_str = core
+                        .read_config(
+                            &self.info.identity,
+                            Datastore::Running,
+                            &srv_root,
+                            ReadVersion::Current,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|t| !t.roots().is_empty())
+                        .map_or_else(String::new, |t| rendered_cli(&t, None));
+                    let cand_str = core
+                        .read_config(
+                            &self.info.identity,
+                            Datastore::Candidate,
+                            &srv_root,
+                            ReadVersion::Current,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|t| !t.roots().is_empty())
+                        .map_or_else(String::new, |t| rendered_cli(&t, None));
+                    let diff = pipes::render_compare_diff(&run_str, &cand_str);
+                    if diff.trim().is_empty() {
+                        return ("% No modifications to commit.\r\n".to_owned(), false);
+                    }
+                    format!(
+                        "cli {{\r\n    local-node {{\r\n        data\r\n{}\r\n    }}\r\n}}",
+                        indent_block(&diff, 12)
+                    )
+                }
+            }
+        };
+
+        self.finish_filtered_output(formatted, &filters)
+    }
+
+    fn finish_filtered_output(&mut self, text: String, filters: &[OutputFilter]) -> (String, bool) {
+        let filtered = match pipes::apply_text_filters(text, filters) {
+            Ok(t) => t,
+            Err(msg) => return (format!("Error: {msg}\r\n"), false),
+        };
+        let paginated = pipes::paginate_output(
+            filtered,
+            self.terminal.lines,
+            self.configured_terminal_length,
+            filters,
+        );
+        self.pagination = !paginated.remaining_pages.is_empty();
+        self.next_pages = paginated.remaining_pages;
+        (paginated.first_page, false)
+    }
+
+    async fn resolve_compare_version(&self, target: CompareTarget) -> Result<ReadVersion, String> {
+        match target {
+            CompareTarget::Running => Ok(ReadVersion::Current),
+            CompareTarget::Rollback(steps) => {
+                let Ok(count) = usize::try_from(steps) else {
+                    return Err("invalid commit number".to_owned());
+                };
+                let fetch_limit = count.saturating_add(1).saturating_mul(8).max(256);
+                let log = self
+                    .listeners_context
+                    .core
+                    .history_log(&self.info.identity, fetch_limit)
+                    .await
+                    .map(commit_list::filter_user_commits)
+                    .map_err(|e| rendered_error(&e))?;
+                let Some(commit) = log.get(count) else {
+                    return Err("not enough commits in the history".to_owned());
+                };
+                Ok(ReadVersion::Commit(commit.number_value))
+            }
+        }
+    }
+
+    async fn render_version_snapshot(
+        &self,
+        datastore: Datastore,
+        version: ReadVersion,
+        read_target: &crate::tls::NorthboundTarget,
+        scope: Option<&crate::tls::NorthboundTarget>,
+        device: Option<&DeviceId>,
+    ) -> Result<String, String> {
+        let tree_opt = self
+            .listeners_context
+            .core
+            .read_config(&self.info.identity, datastore, read_target, version)
+            .await
+            .map_err(|e| rendered_error(&e))?;
+        let scoped = tree_opt
+            .map(|t| {
+                let Some(path) = scope.map(crate::tls::NorthboundTarget::path) else {
+                    return t;
+                };
+                if path.is_root() {
+                    t
+                } else if t.obtain(path).is_some() {
+                    t.extract(std::slice::from_ref(path))
+                } else {
+                    nos_data::tree::DataTree::new(t.schema().clone())
+                }
+            })
+            .filter(|t| !t.roots().is_empty());
+
+        if scope.is_some() {
+            return Ok(scoped.map_or_else(String::new, |t| rendered_cli(&t, device)));
+        }
+
+        let mut parts = Vec::new();
+        if let Some(server_tree) = &scoped {
+            parts.push(rendered_cli(server_tree, None));
+        }
+        if let Ok(ids) = self.listeners_context.core.list_devices().await {
+            for id in ids {
+                let dev_root = crate::tls::NorthboundTarget::Device {
+                    id: id.clone(),
+                    path: nos_data::path::DataPath::root(),
+                };
+                if let Ok(Some(dev_tree)) = self
+                    .listeners_context
+                    .core
+                    .read_config(&self.info.identity, datastore, &dev_root, version)
+                    .await
+                    && !dev_tree.roots().is_empty()
+                {
+                    parts.push(rendered_cli(&dev_tree, Some(&id)));
+                }
+            }
+        }
+        Ok(parts.join("\r\n!\r\n"))
     }
 
     async fn show_packages(&self, package: Option<&str>) -> String {
@@ -4765,7 +5320,12 @@ impl SessionCli {
             || lower.ends_with(" plan")
             || lower.contains("side-effect-queue")
             || lower.contains("zombies");
-        let is_diff = !reading_state
+        let compare_filter = filters.iter().find_map(|f| match f {
+            OutputFilter::Compare(target) => Some(*target),
+            _ => None,
+        });
+        let is_diff = compare_filter.is_none()
+            && !reading_state
             && ((!had_do
                 && self.context.mode == ModeCli::Configuration
                 && target.is_none()
@@ -4889,33 +5449,36 @@ impl SessionCli {
             let scoped_tree = tree_opt.filter(|t| !t.roots().is_empty());
 
             if scope.is_some() || reading_state {
-                let Some(scoped_tree) = scoped_tree else {
-                    return ("% No entries found.\r\n".to_owned(), false);
-                };
-                if lower.contains("display curly-braces") {
-                    rendered_curly(&scoped_tree)
-                } else if lower.contains("display xml") {
-                    encoder_xml(
-                        &scoped_tree,
-                        &EncodingOptions {
-                            indentation: Some(2),
-                            ..EncodingOptions::default()
-                        },
-                    )
-                } else if lower.contains("display json") {
-                    encoder_json(
-                        &scoped_tree,
-                        &JsonEncodingOptions {
-                            scope: if reading_state {
-                                nos_data::validation::Scope::All
-                            } else {
-                                nos_data::validation::Scope::Config
-                            },
-                            ..JsonEncodingOptions::default()
-                        },
-                    )
-                } else {
-                    rendered_cli(&scoped_tree, device)
+                match scoped_tree {
+                    None if compare_filter.is_some() => String::new(),
+                    None => return ("% No entries found.\r\n".to_owned(), false),
+                    Some(scoped_tree) => {
+                        if lower.contains("display curly-braces") {
+                            rendered_curly(&scoped_tree)
+                        } else if lower.contains("display xml") {
+                            encoder_xml(
+                                &scoped_tree,
+                                &EncodingOptions {
+                                    indentation: Some(2),
+                                    ..EncodingOptions::default()
+                                },
+                            )
+                        } else if lower.contains("display json") {
+                            encoder_json(
+                                &scoped_tree,
+                                &JsonEncodingOptions {
+                                    scope: if reading_state {
+                                        nos_data::validation::Scope::All
+                                    } else {
+                                        nos_data::validation::Scope::Config
+                                    },
+                                    ..JsonEncodingOptions::default()
+                                },
+                            )
+                        } else {
+                            rendered_cli(&scoped_tree, device)
+                        }
+                    }
                 }
             } else {
                 let mut device_trees = Vec::new();
@@ -4944,9 +5507,11 @@ impl SessionCli {
                     }
                 }
                 if scoped_tree.is_none() && device_trees.is_empty() {
-                    return ("% No entries found.\r\n".to_owned(), false);
-                }
-                if lower.contains("display curly-braces") {
+                    if compare_filter.is_none() {
+                        return ("% No entries found.\r\n".to_owned(), false);
+                    }
+                    String::new()
+                } else if lower.contains("display curly-braces") {
                     let mut parts = Vec::new();
                     if let Some(server_tree) = &scoped_tree {
                         parts.push(rendered_curly(server_tree));
@@ -5095,46 +5660,33 @@ impl SessionCli {
                 }
             }
         }
-        for filter in &filters {
-            match filter {
-                OutputFilter::Include(pattern) => {
-                    text = text
-                        .lines()
-                        .filter(|line| line.contains(pattern))
-                        .collect::<Vec<_>>()
-                        .join("\r\n")
-                }
-                OutputFilter::Exclude(pattern) => {
-                    text = text
-                        .lines()
-                        .filter(|line| !line.contains(pattern))
-                        .collect::<Vec<_>>()
-                        .join("\r\n")
-                }
-                OutputFilter::Tally => text = text.lines().count().to_string(),
-                _ => {}
+        if let Some(cmp_target) = compare_filter {
+            if reading_state {
+                return (
+                    "Error: compare filter applies only to configuration data\r\n".to_owned(),
+                    false,
+                );
             }
+            let cmp_version = match self.resolve_compare_version(cmp_target).await {
+                Ok(v) => v,
+                Err(msg) => return (format!("Error: {msg}\r\n"), false),
+            };
+            let reference = match self
+                .render_version_snapshot(
+                    Datastore::Running,
+                    cmp_version,
+                    read_target,
+                    scope,
+                    device,
+                )
+                .await
+            {
+                Ok(r) => r,
+                Err(msg) => return (format!("Error: {msg}\r\n"), false),
+            };
+            text = pipes::render_compare_diff(&reference, &text);
         }
-        if lower.contains("| nomore")
-            || filters.contains(&OutputFilter::WithoutPagination)
-            || self.terminal.lines == 0
-        {
-            self.pagination = false;
-        } else {
-            let n = usize::from(self.terminal.lines.max(1));
-            let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
-            if lines.len() > n {
-                self.next_pages.clear();
-                let sequence = lines.split_off(n);
-                self.next_pages = sequence
-                    .chunks(n)
-                    .map(|page| format!("{}\r\n", page.join("\r\n")))
-                    .collect();
-                text = format!("{}\r\n--More--", lines.join("\r\n"));
-            }
-        }
-        text.push_str("\r\n");
-        (text, false)
+        self.finish_filtered_output(text, &filters)
     }
 }
 

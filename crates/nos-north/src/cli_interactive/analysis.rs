@@ -93,6 +93,26 @@ impl Default for CliContext {
     }
 }
 
+/// Dry-run output format requested via `commit dry-run outformat <format>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DryRunOutformat {
+    /// C-style / curly-braces CLI diff (`outformat cli`).
+    Cli,
+    /// Native device payload (`outformat native`).
+    Native,
+    /// NETCONF XML payload (`outformat xml`).
+    Xml,
+}
+
+/// Comparison target for the `| compare` output filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareTarget {
+    /// Compare against current `running` (`| compare` or `| compare running`).
+    Running,
+    /// Compare against the commit `n` steps back (`| compare rollback <n>`).
+    Rollback(u64),
+}
+
 /// Output filter after a `|`.
 ///
 /// ```
@@ -122,6 +142,10 @@ pub enum OutputFilter {
     Select(String),
     /// `de-select <expression>`.
     Deselect(String),
+    /// `match <regex>`: keeps lines matching a bounded linear-time regular expression.
+    Match(String),
+    /// `compare [running | rollback <n>]`: diffs configuration output against `running` or history.
+    Compare(CompareTarget),
 }
 
 /// What `show` displays.
@@ -167,8 +191,31 @@ pub enum CliCommand {
         /// `|` filters.
         filters: Vec<OutputFilter>,
     },
-    /// `configure`: enters configuration mode.
+    /// `configure`: enters shared configuration mode.
     Configure,
+    /// `configure exclusive`: enters configuration mode with an exclusive candidate lock.
+    ConfigureExclusive,
+    /// `configure private`: enters configuration mode on a session-isolated private candidate.
+    ConfigurePrivate,
+    /// `rebase`: rebases the session's private candidate onto current `running`.
+    Rebase,
+    /// `terminal length <0..512>`: sets persistent session page height (`0` disables `--More--`).
+    TerminalLength(u16),
+    /// `commit dry-run [outformat cli|native|xml] ...` with structured format or output pipes.
+    CommitDryRun {
+        /// Requested preview format.
+        outformat: DryRunOutformat,
+        /// `confirmed [<seconds>]`.
+        confirmed: Option<u32>,
+        /// `comment <text>`.
+        comment: Option<String>,
+        /// `label <text>`.
+        label: Option<String>,
+        /// `commit-queue async|sync [seconds]|bypass` and its error policy.
+        commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
+        /// Optional `|` filters chained after `commit dry-run`.
+        filters: Vec<OutputFilter>,
+    },
     /// `<path> [<value>]` in configuration mode.
     Define {
         /// Node written.
@@ -234,6 +281,13 @@ impl std::fmt::Debug for CliCommand {
             CliCommand::Empty => f.write_str("Empty"),
             CliCommand::Show { source, .. } => write!(f, "Show({source:?})"),
             CliCommand::Configure => f.write_str("Configure"),
+            CliCommand::ConfigureExclusive => f.write_str("ConfigureExclusive"),
+            CliCommand::ConfigurePrivate => f.write_str("ConfigurePrivate"),
+            CliCommand::Rebase => f.write_str("Rebase"),
+            CliCommand::TerminalLength(len) => write!(f, "TerminalLength({len})"),
+            CliCommand::CommitDryRun { outformat, .. } => {
+                write!(f, "CommitDryRun({outformat:?})")
+            }
             CliCommand::Define { target, .. } => write!(f, "Define({target:?}, value hidden)"),
             CliCommand::Delete { target } => write!(f, "Delete({target:?})"),
             CliCommand::Validate => f.write_str("Validate"),
@@ -433,7 +487,7 @@ fn parse_internal(
         ));
     }
     let commands: &[&str] = if context.mode == ModeCli::Operational {
-        &["configure", "exit", "help", "quit", "show"]
+        &["configure", "exit", "help", "quit", "show", "terminal"]
     } else {
         &[
             "abort",
@@ -444,6 +498,7 @@ fn parse_internal(
             "exit",
             "help",
             "no",
+            "rebase",
             "revert",
             "rollback",
             "show",
@@ -499,15 +554,45 @@ fn parse_internal(
         ));
     }
     let command_show = word(0) == "show" || (word(0) == "do" && word(1) == "show");
+    let command_commit =
+        context.mode == ModeCli::Configuration && !target_show && word(0) == "commit";
     if !filters.is_empty() && !command_show {
-        return Err(error(ts[0].start, "output filters require show", vec![]));
+        if !command_commit {
+            return Err(error(ts[0].start, "output filters require show", vec![]));
+        }
+        if filters.iter().any(|flt| {
+            matches!(
+                flt,
+                OutputFilter::Select(_)
+                    | OutputFilter::Deselect(_)
+                    | OutputFilter::Compare(_)
+                    | OutputFilter::Tabular
+                    | OutputFilter::Display(_)
+            )
+        }) {
+            return Err(error(
+                ts[0].start,
+                "output filter reserved for show",
+                vec![],
+            ));
+        }
+    }
+    if !target_show
+        && (word(0) == "terminal"
+            || (ts.len() >= 2
+                && !word(0).is_empty()
+                && "terminal".starts_with(word(0))
+                && !word(1).is_empty()
+                && "length".starts_with(word(1))))
+    {
+        return parse_terminal(&ts);
     }
     if context.mode == ModeCli::Operational
-        && ts.len() == 1
+        && !target_show
         && !word(0).is_empty()
         && "configure".starts_with(word(0))
     {
-        return Ok(CliCommand::Configure);
+        return parse_configure(&ts);
     }
     if context.mode == ModeCli::Configuration && !target_show && word(0) == "do" {
         let rest_body = &body[ts[0].start + first_raw_len..];
@@ -550,7 +635,17 @@ fn parse_internal(
             "abort" | "revert" if ts.len() == 1 && !target_show => {
                 return Ok(CliCommand::Abandon);
             }
-            "commit" if !target_show => return parse_commit(&ts),
+            "rebase" if !target_show => {
+                if ts.len() != 1 {
+                    return Err(error(
+                        ts[1].start,
+                        "unexpected arguments after rebase",
+                        vec![],
+                    ));
+                }
+                return Ok(CliCommand::Rebase);
+            }
+            "commit" if !target_show => return parse_commit(&ts, filters),
             "rollback" if !target_show && word(1) == "configuration" && ts.len() == 3 => {
                 return word(2)
                     .parse::<u64>()
@@ -1098,13 +1193,14 @@ pub fn complete_now(
                 "quit",
                 "services",
                 "show",
+                "terminal",
                 "who",
             ]
         } else {
             &[
                 "abort", "commit", "copy", "delete", "devices", "do", "end", "exit", "help",
-                "insert", "load", "logout", "move", "no", "rename", "revert", "rollback", "show",
-                "top", "up", "validate", "who",
+                "insert", "load", "logout", "move", "no", "rebase", "rename", "revert", "rollback",
+                "show", "terminal", "top", "up", "validate", "who",
             ]
         };
         let mut props = prop_words(
@@ -1162,6 +1258,40 @@ pub fn complete_now(
         return props;
     }
     let first = complete[0].text.as_str();
+    if context.mode == ModeCli::Operational && first == "configure" {
+        return if complete.len() == 1 {
+            prop_words(
+                ["exclusive", "private"]
+                    .into_iter()
+                    .filter(|w| w.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Configuration session mode",
+                ProposalKind::Command,
+            )
+        } else {
+            vec![]
+        };
+    }
+    if first == "terminal" {
+        return match complete.len() {
+            1 => prop_words(
+                ["length"]
+                    .into_iter()
+                    .filter(|w| w.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Set terminal page length",
+                ProposalKind::Command,
+            ),
+            2 if complete[1].text == "length" && path_prefix.is_empty() => vec![Proposal {
+                text: "<0..512>".to_owned(),
+                help: Some("Lines per page (0 disables pagination)".to_owned()),
+                kind: ProposalKind::DataValue,
+            }],
+            _ => vec![],
+        };
+    }
     if first == "logout" {
         return match complete.len() {
             1 => prop_words(
@@ -1430,7 +1560,16 @@ pub fn complete_now(
         }
     } else if matches!(
         first,
-        "configure" | "exit" | "quit" | "help" | "abort" | "end" | "up" | "validate" | "who"
+        "configure"
+            | "exit"
+            | "quit"
+            | "help"
+            | "abort"
+            | "end"
+            | "up"
+            | "validate"
+            | "who"
+            | "rebase"
     ) {
         return vec![];
     }
@@ -1609,12 +1748,25 @@ fn complete_pipe(line_before_cursor: &str, pipe_pos: usize) -> Vec<Proposal> {
     } else {
         &tokens[..tokens.len().saturating_sub(1)]
     };
+    let before_words: Vec<&str> = before.split_whitespace().collect();
+    let show_idx = usize::from(before_words.first() == Some(&"do"));
+    let is_show_cfg_or_cand = before_words.get(show_idx) == Some(&"show")
+        && matches!(
+            before_words.get(show_idx + 1).copied(),
+            Some("configuration" | "candidate")
+        );
     if complete.is_empty() {
         let mut available = vec![
             "count", "display", "exclude", "include", "more", "nomore", "tab",
         ];
         if is_show {
             available.extend(["de-select", "select"]);
+        }
+        if !prefix.is_empty() || is_show_cfg_or_cand {
+            available.push("match");
+            if is_show {
+                available.push("compare");
+            }
         }
         return prop_words(
             available
@@ -1678,6 +1830,28 @@ fn complete_pipe(line_before_cursor: &str, pipe_pos: usize) -> Vec<Proposal> {
             help: Some("Field expression".to_owned()),
             kind: ProposalKind::DataValue,
         }],
+        "match" if complete.len() == 1 && prefix.is_empty() => vec![Proposal {
+            text: "<regex>".to_owned(),
+            help: Some("Bounded regular expression to match".to_owned()),
+            kind: ProposalKind::DataValue,
+        }],
+        "compare" if is_show => match complete.len() {
+            1 => prop_words(
+                ["rollback", "running"]
+                    .into_iter()
+                    .filter(|x| x.starts_with(prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Comparison target",
+                ProposalKind::Command,
+            ),
+            2 if complete[1].text == "rollback" && prefix.is_empty() => vec![Proposal {
+                text: "<commit-number>".to_owned(),
+                help: Some("Number of commits back to compare against".to_owned()),
+                kind: ProposalKind::DataValue,
+            }],
+            _ => vec![],
+        },
         _ => vec![],
     }
 }
@@ -1731,53 +1905,82 @@ fn complete_commit(complete: &[Token], path_prefix: &str) -> Vec<Proposal> {
         );
     }
     let mut used = std::collections::HashSet::new();
-    let mut i = 1;
+    let mut iter = complete[1..].iter().peekable();
     let mut after_confirmed = false;
-    while i < complete.len() {
+    while let Some(tok) = iter.next() {
         after_confirmed = false;
-        match complete[i].text.as_str() {
+        match tok.text.as_str() {
             "dry-run" => {
                 if !used.insert("dry-run") {
                     return vec![];
                 }
-                i += 1;
+            }
+            "outformat" => {
+                if !used.contains("dry-run") || !used.insert("outformat") {
+                    return vec![];
+                }
+                match iter.next() {
+                    Some(fmt_tok) => {
+                        if !matches!(fmt_tok.text.as_str(), "cli" | "native" | "xml") {
+                            return vec![];
+                        }
+                    }
+                    None => {
+                        return prop_words(
+                            ["cli", "native", "xml"]
+                                .into_iter()
+                                .filter(|fmt| fmt.starts_with(path_prefix))
+                                .map(str::to_owned)
+                                .collect(),
+                            "Dry-run output format",
+                            ProposalKind::Command,
+                        );
+                    }
+                }
             }
             "confirmed" => {
                 if !used.insert("confirmed") {
                     return vec![];
                 }
-                i += 1;
-                if i < complete.len() && complete[i].text.parse::<u32>().is_ok() {
-                    i += 1;
-                } else if i == complete.len() {
+                if iter
+                    .peek()
+                    .is_some_and(|next| next.text.parse::<u32>().is_ok())
+                {
+                    let _ = iter.next();
+                } else if iter.peek().is_none() {
                     after_confirmed = true;
                 }
             }
             "commit-queue" => {
-                if !used.insert("commit-queue") || i + 1 >= complete.len() {
+                if !used.insert("commit-queue") {
                     return vec![];
                 }
-                let mode = complete[i + 1].text.as_str();
+                let Some(mode_tok) = iter.next() else {
+                    return vec![];
+                };
+                let mode = mode_tok.text.as_str();
                 if !matches!(mode, "async" | "sync" | "bypass") {
                     return vec![];
                 }
-                i += 2;
-                if mode == "sync" && i < complete.len() && complete[i].text.parse::<u64>().is_ok() {
-                    i += 1;
+                if mode == "sync"
+                    && iter
+                        .peek()
+                        .is_some_and(|next| next.text.parse::<u64>().is_ok())
+                {
+                    let _ = iter.next();
                 }
-                if i < complete.len() && complete[i].text == "error-option" {
-                    if i + 1 >= complete.len() || !used.insert("error-option") {
+                if iter.peek().is_some_and(|next| next.text == "error-option") {
+                    let _ = iter.next();
+                    if iter.next().is_none() || !used.insert("error-option") {
                         return vec![];
                     }
-                    i += 2;
                 }
             }
             "comment" => {
                 if !used.insert("comment") {
                     return vec![];
                 }
-                i += 1;
-                if i >= complete.len() {
+                if iter.next().is_none() {
                     return if path_prefix.is_empty() {
                         vec![Proposal {
                             text: "<comment>".to_owned(),
@@ -1788,14 +1991,12 @@ fn complete_commit(complete: &[Token], path_prefix: &str) -> Vec<Proposal> {
                         vec![]
                     };
                 }
-                i += 1;
             }
             "label" => {
                 if !used.insert("label") {
                     return vec![];
                 }
-                i += 1;
-                if i >= complete.len() {
+                if iter.next().is_none() {
                     return if path_prefix.is_empty() {
                         vec![Proposal {
                             text: "<label>".to_owned(),
@@ -1806,13 +2007,16 @@ fn complete_commit(complete: &[Token], path_prefix: &str) -> Vec<Proposal> {
                         vec![]
                     };
                 }
-                i += 1;
             }
             _ => return vec![],
         }
     }
+    let mut base_options = vec!["comment", "confirmed", "dry-run", "label"];
+    if used.contains("dry-run") {
+        base_options.push("outformat");
+    }
     let mut props = prop_words(
-        ["comment", "confirmed", "dry-run", "label"]
+        base_options
             .into_iter()
             .filter(|opt| !used.contains(opt) && opt.starts_with(path_prefix))
             .map(str::to_owned)
@@ -2148,15 +2352,17 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
             return Err(error(offset, "filter text too long", vec![]));
         }
         let known = [
+            "compare",
             "count",
-            "nomore",
-            "more",
-            "tab",
-            "include",
-            "exclude",
-            "display",
-            "select",
             "de-select",
+            "display",
+            "exclude",
+            "include",
+            "match",
+            "more",
+            "nomore",
+            "select",
+            "tab",
         ];
         let exact = known.contains(&raw);
         let possible = known
@@ -2215,6 +2421,35 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
             }
             "select" if !v.is_empty() && ft.len() == 2 => OutputFilter::Select(v.to_owned()),
             "de-select" if !v.is_empty() && ft.len() == 2 => OutputFilter::Deselect(v.to_owned()),
+            "match" => {
+                if ft.len() != 2 {
+                    return Err(error(offset, "expected a single regex after match", vec![]));
+                }
+                let pat = pattern.unwrap_or(v);
+                super::pipes::compile_bounded_regex(pat)
+                    .map_err(|msg| error(offset, &msg, vec![]))?;
+                OutputFilter::Match(pat.to_owned())
+            }
+            "compare" => match ft.len() {
+                1 => OutputFilter::Compare(CompareTarget::Running),
+                2 if !v.is_empty() && "running".starts_with(v) => {
+                    OutputFilter::Compare(CompareTarget::Running)
+                }
+                3 if !v.is_empty() && "rollback".starts_with(v) => {
+                    let steps = ft[2]
+                        .text
+                        .parse::<u64>()
+                        .map_err(|_| error(offset, "invalid rollback commit number", vec![]))?;
+                    OutputFilter::Compare(CompareTarget::Rollback(steps))
+                }
+                _ => {
+                    return Err(error(
+                        offset,
+                        "invalid compare target",
+                        vec!["rollback".into(), "running".into()],
+                    ));
+                }
+            },
             _ => {
                 return Err(error(
                     offset,
@@ -2502,32 +2737,89 @@ fn description_help(description: Option<&str>) -> Option<String> {
         .unwrap_or(description.len());
     Some(description[..end].to_owned())
 }
-fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
+fn parse_configure(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
+    if ts.len() == 1 {
+        return Ok(CliCommand::Configure);
+    }
+    if ts.len() > 2 {
+        return Err(error(
+            ts[2].start,
+            "unexpected arguments after configure",
+            vec![],
+        ));
+    }
+    match resolve_prefix(&ts[1].text, &["exclusive", "private"]) {
+        Some("exclusive") => Ok(CliCommand::ConfigureExclusive),
+        Some("private") => Ok(CliCommand::ConfigurePrivate),
+        _ => Err(error(
+            ts[1].start,
+            "unknown configure mode",
+            vec!["exclusive".into(), "private".into()],
+        )),
+    }
+}
+
+fn parse_terminal(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
+    if ts.len() < 2 || ts[1].text.is_empty() || !"length".starts_with(&ts[1].text) {
+        let pos = ts.get(1).map_or(ts[0].start, |t| t.start);
+        return Err(error(
+            pos,
+            "expected 'length' after terminal",
+            vec!["length".into()],
+        ));
+    }
+    if ts.len() != 3 {
+        let pos = ts.get(3).map_or(ts[1].start, |t| t.start);
+        return Err(error(pos, "expected terminal length <0..512>", vec![]));
+    }
+    let len = ts[2]
+        .text
+        .parse::<u16>()
+        .ok()
+        .filter(|&n| n <= super::pipes::MAX_TERMINAL_LENGTH)
+        .ok_or_else(|| {
+            error(
+                ts[2].start,
+                "terminal length must be an integer between 0 and 512",
+                vec![],
+            )
+        })?;
+    Ok(CliCommand::TerminalLength(len))
+}
+
+fn parse_commit(ts: &[Token], filters: Vec<OutputFilter>) -> Result<CliCommand, AnalysisError> {
     if ts.len() == 2 && ts[1].text == "check" {
+        if !filters.is_empty() {
+            return Err(error(
+                ts[0].start,
+                "output filters on commit require dry-run",
+                vec![],
+            ));
+        }
         return Ok(CliCommand::Validate);
     }
     let mut confirmed = None;
     let mut comment = None;
     let mut label = None;
     let mut without_effect = false;
+    let mut outformat = None;
     let mut commit_queue = None;
     let mut seen_items = std::collections::HashSet::new();
-    let mut i = 1;
-    while i < ts.len() {
-        match ts[i].text.as_str() {
+    let mut iter = ts[1..].iter().peekable();
+    while let Some(tok) = iter.next() {
+        match tok.text.as_str() {
             "confirmed" => {
                 if !seen_items.insert("confirmed") {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                    return Err(error(tok.start, "commit option repeated", vec![]));
                 }
-                i += 1;
-                if i < ts.len()
-                    && let Ok(n) = ts[i].text.parse::<u32>()
+                if let Some(next) = iter.peek()
+                    && let Ok(n) = next.text.parse::<u32>()
                 {
                     if n == 0 {
-                        return Err(error(ts[i].start, "confirmed timeout is zero", vec![]));
+                        return Err(error(next.start, "confirmed timeout is zero", vec![]));
                     }
                     confirmed = Some(n);
-                    i += 1;
+                    let _ = iter.next();
                 }
                 if confirmed.is_none() {
                     confirmed = Some(30);
@@ -2535,46 +2827,75 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
             }
             "dry-run" => {
                 if !seen_items.insert("dry-run") {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                    return Err(error(tok.start, "commit option repeated", vec![]));
                 }
                 without_effect = true;
-                i += 1;
             }
-            "commit-queue" if i + 1 < ts.len() => {
-                if !seen_items.insert("commit-queue") {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+            "outformat" => {
+                if !seen_items.insert("outformat") {
+                    return Err(error(tok.start, "commit option repeated", vec![]));
                 }
-                let dispatch = match ts[i + 1].text.as_str() {
+                let Some(fmt_tok) = iter.next() else {
+                    return Err(error(
+                        tok.start,
+                        "missing format after outformat",
+                        vec!["cli".into(), "native".into(), "xml".into()],
+                    ));
+                };
+                let parsed_fmt = match resolve_prefix(&fmt_tok.text, &["cli", "native", "xml"]) {
+                    Some("cli") => DryRunOutformat::Cli,
+                    Some("native") => DryRunOutformat::Native,
+                    Some("xml") => DryRunOutformat::Xml,
+                    _ => {
+                        return Err(error(
+                            fmt_tok.start,
+                            "invalid dry-run outformat",
+                            vec!["cli".into(), "native".into(), "xml".into()],
+                        ));
+                    }
+                };
+                outformat = Some(parsed_fmt);
+            }
+            "commit-queue" => {
+                let Some(mode_tok) = iter.next() else {
+                    return Err(error(tok.start, "unknown commit option", vec![]));
+                };
+                if !seen_items.insert("commit-queue") {
+                    return Err(error(tok.start, "commit option repeated", vec![]));
+                }
+                let dispatch = match mode_tok.text.as_str() {
                     "async" => nos_txn::commit_queue::Dispatch::Asynchronous,
                     "sync" => nos_txn::commit_queue::Dispatch::Synchronous,
                     "bypass" => nos_txn::commit_queue::Dispatch::Bypass,
-                    _ => return Err(error(ts[i + 1].start, "invalid commit-queue mode", vec![])),
+                    _ => return Err(error(mode_tok.start, "invalid commit-queue mode", vec![])),
                 };
-                i += 2;
                 let timeout = if dispatch == nos_txn::commit_queue::Dispatch::Synchronous
-                    && i < ts.len()
-                    && let Ok(seconds) = ts[i].text.parse::<u64>()
+                    && let Some(next) = iter.peek()
+                    && let Ok(seconds) = next.text.parse::<u64>()
                 {
                     if seconds == 0 {
-                        return Err(error(ts[i].start, "commit-queue timeout is zero", vec![]));
+                        return Err(error(next.start, "commit-queue timeout is zero", vec![]));
                     }
-                    i += 1;
+                    let _ = iter.next();
                     Some(std::time::Duration::from_secs(seconds))
                 } else {
                     None
                 };
                 let mut error_option = None;
-                if i < ts.len() && ts[i].text == "error-option" {
-                    if !seen_items.insert("error-option") || i + 1 >= ts.len() {
-                        return Err(error(ts[i].start, "invalid error-option", vec![]));
+                if iter.peek().is_some_and(|next| next.text == "error-option") {
+                    let err_tok = iter.next().unwrap_or(tok);
+                    let Some(val_tok) = iter.next() else {
+                        return Err(error(err_tok.start, "invalid error-option", vec![]));
+                    };
+                    if !seen_items.insert("error-option") {
+                        return Err(error(err_tok.start, "invalid error-option", vec![]));
                     }
-                    error_option = Some(match ts[i + 1].text.as_str() {
+                    error_option = Some(match val_tok.text.as_str() {
                         "continue-on-error" => nos_txn::commit_queue::ErrorOption::Continue,
                         "rollback-on-error" => nos_txn::commit_queue::ErrorOption::Rollback,
                         "stop-on-error" => nos_txn::commit_queue::ErrorOption::Stop,
-                        _ => return Err(error(ts[i + 1].start, "invalid error-option", vec![])),
+                        _ => return Err(error(val_tok.start, "invalid error-option", vec![])),
                     });
-                    i += 2;
                 }
                 commit_queue = Some(crate::tls::NorthCommitQueueOptions {
                     dispatch,
@@ -2583,21 +2904,43 @@ fn parse_commit(ts: &[Token]) -> Result<CliCommand, AnalysisError> {
                     services: Vec::new(),
                 });
             }
-            "comment" | "label" if i + 1 < ts.len() => {
-                let key = ts[i].text.as_str();
+            "comment" | "label" => {
+                let Some(val_tok) = iter.next() else {
+                    return Err(error(tok.start, "unknown commit option", vec![]));
+                };
+                let key = tok.text.as_str();
                 if !seen_items.insert(key) {
-                    return Err(error(ts[i].start, "commit option repeated", vec![]));
+                    return Err(error(tok.start, "commit option repeated", vec![]));
                 }
-                let val = ts[i + 1].text.clone();
+                let val = val_tok.text.clone();
                 if key == "comment" {
-                    comment = Some(val)
+                    comment = Some(val);
                 } else {
-                    label = Some(val)
+                    label = Some(val);
                 }
-                i += 2;
             }
-            _ => return Err(error(ts[i].start, "unknown commit option", vec![])),
+            _ => return Err(error(tok.start, "unknown commit option", vec![])),
         }
+    }
+    if outformat.is_some() && !without_effect {
+        return Err(error(ts[0].start, "outformat requires dry-run", vec![]));
+    }
+    if !filters.is_empty() && !without_effect {
+        return Err(error(
+            ts[0].start,
+            "output filters on commit require dry-run",
+            vec![],
+        ));
+    }
+    if outformat.is_some() || !filters.is_empty() {
+        return Ok(CliCommand::CommitDryRun {
+            outformat: outformat.unwrap_or(DryRunOutformat::Cli),
+            confirmed,
+            comment,
+            label,
+            commit_queue,
+            filters,
+        });
     }
     Ok(CliCommand::Commit {
         confirmed,
@@ -3780,7 +4123,7 @@ mod tests {
         );
         assert_eq!(
             names("commit dry-run ", &cfg()),
-            vec!["comment", "confirmed", "label"]
+            vec!["comment", "confirmed", "label", "outformat"]
         );
         assert_eq!(
             names("commit confirmed ", &cfg()),
