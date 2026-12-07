@@ -155,6 +155,86 @@ fn package_show_command(line: &str, mode: ModeCli) -> Option<Option<&str>> {
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResourcePoolShowQuery {
+    kind: Option<&'static str>,
+    pool: Option<String>,
+    show_allocations: bool,
+}
+
+fn parse_resource_pools_show_command(
+    line: &str,
+    mode: ModeCli,
+    has_rm_module: bool,
+) -> Option<Result<ResourcePoolShowQuery, String>> {
+    if !has_rm_module {
+        return None;
+    }
+    let words = line.split_whitespace().collect::<Vec<_>>();
+    let (had_do, words) = if mode == ModeCli::Configuration
+        && words.first().is_some_and(|w| w.eq_ignore_ascii_case("do"))
+    {
+        (true, &words[1..])
+    } else {
+        (false, &words[..])
+    };
+    if words.len() < 2
+        || !words[0].eq_ignore_ascii_case("show")
+        || !words[1].eq_ignore_ascii_case("resource-pools")
+    {
+        return None;
+    }
+    // In configuration mode without `do`, plain `show resource-pools` displays candidate config.
+    if mode == ModeCli::Configuration && !had_do {
+        return None;
+    }
+    let rest = &words[2..];
+    match rest {
+        [] => Some(Ok(ResourcePoolShowQuery {
+            kind: None,
+            pool: None,
+            show_allocations: false,
+        })),
+        [w] if w.eq_ignore_ascii_case("allocations") => Some(Ok(ResourcePoolShowQuery {
+            kind: None,
+            pool: None,
+            show_allocations: true,
+        })),
+        [kind_word, pool_name]
+            if kind_word.eq_ignore_ascii_case("id") || kind_word.eq_ignore_ascii_case("ip") =>
+        {
+            let kind = if kind_word.eq_ignore_ascii_case("id") {
+                "id"
+            } else {
+                "ip"
+            };
+            Some(Ok(ResourcePoolShowQuery {
+                kind: Some(kind),
+                pool: Some((*pool_name).to_owned()),
+                show_allocations: false,
+            }))
+        }
+        [kind_word, pool_name, alloc_word]
+            if (kind_word.eq_ignore_ascii_case("id") || kind_word.eq_ignore_ascii_case("ip"))
+                && alloc_word.eq_ignore_ascii_case("allocations") =>
+        {
+            let kind = if kind_word.eq_ignore_ascii_case("id") {
+                "id"
+            } else {
+                "ip"
+            };
+            Some(Ok(ResourcePoolShowQuery {
+                kind: Some(kind),
+                pool: Some((*pool_name).to_owned()),
+                show_allocations: true,
+            }))
+        }
+        _ => Some(Err(
+            "usage: show resource-pools [id <pool> | ip <pool>] [allocations]".to_owned(),
+        )),
+    }
+}
+
 fn command_reserved_configuration(lower: &str) -> bool {
     lower == "abort"
         || lower == "revert"
@@ -3110,6 +3190,17 @@ impl SessionCli {
         if let Some(package) = package_show_command(line, self.context.mode) {
             return (self.show_packages(package).await, false);
         }
+        let has_rm_module = self
+            .listeners_context
+            .core
+            .schema_server()
+            .module_ref("nos-resource-manager")
+            .is_some();
+        if let Some(query) =
+            parse_resource_pools_show_command(line, self.context.mode, has_rm_module)
+        {
+            return (self.show_resource_pools(query).await, false);
+        }
         if let Some(service_req) = parse_service_command(line, self.context.mode) {
             return (self.run_service_command(service_req).await, false);
         }
@@ -4128,6 +4219,228 @@ impl SessionCli {
             Ok(rows) => devices::render_list(&rows),
             Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
         }
+    }
+
+    /// `show resource-pools [id <pool> | ip <pool>] [allocations]`: operational resource pool
+    /// telemetry read from `/nos-resource-manager:resource-pools-state`.
+    async fn show_resource_pools(&self, parsed: Result<ResourcePoolShowQuery, String>) -> String {
+        use std::fmt::Write as _;
+
+        let query = match parsed {
+            Ok(q) => q,
+            Err(msg) => return format!("Error: {msg}\r\n"),
+        };
+        let core = &self.listeners_context.core;
+        let state_path =
+            nos_data::path::DataPath::parse("/nos-resource-manager:resource-pools-state")
+                .unwrap_or_else(|_| nos_data::path::DataPath::root());
+        let auth_target = crate::tls::NorthboundTarget::Server(state_path.clone());
+        if core
+            .authorize(
+                &self.info.identity,
+                crate::tls::AccessAction::Read,
+                &auth_target,
+            )
+            .is_err()
+        {
+            return "Error: access denied\r\n".to_owned();
+        }
+        let root_target = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        let tree = match core.read_state(&self.info.identity, &root_target).await {
+            Ok(Some(tree)) => tree,
+            Ok(None) => return "No resource pools configured.\r\n".to_owned(),
+            Err(err) => return format!("Error: {}\r\n", rendered_error(&err)),
+        };
+
+        struct PoolRow {
+            kind: &'static str,
+            name: String,
+            mode: String,
+            shrink: String,
+            capacity: String,
+            allocated: String,
+            draining: String,
+            available: String,
+            util: String,
+            free_items: Vec<String>,
+            allocations: Vec<(String, String, String, String)>,
+        }
+
+        let mut pools: Vec<PoolRow> = Vec::new();
+        if let Some(root_view) = tree.obtain(&state_path) {
+            for child in root_view.children() {
+                let (kind, val_leaf, free_leaf, mode_leaf) = match child.name() {
+                    "id-pool" => ("id", "value", "free-range", "strategy"),
+                    "ip-pool" => ("ip", "prefix", "free-block", "family"),
+                    _ => continue,
+                };
+                if let Some(filter_kind) = query.kind
+                    && filter_kind != kind
+                {
+                    continue;
+                }
+                let mut name = String::new();
+                let mut mode = String::new();
+                let mut shrink = String::new();
+                let mut capacity = "0".to_owned();
+                let mut allocated = "0".to_owned();
+                let mut draining = "0".to_owned();
+                let mut available = "0".to_owned();
+                let mut util = "0".to_owned();
+                let mut free_items = Vec::new();
+                let mut allocations = Vec::new();
+
+                for field in child.children() {
+                    let fname = field.name();
+                    if fname == "name" {
+                        if let Some(v) = field.value() {
+                            name = v.canonical_form();
+                        }
+                    } else if fname == mode_leaf {
+                        if let Some(v) = field.value() {
+                            mode = v.canonical_form();
+                        }
+                    } else if fname == "shrink-policy" {
+                        if let Some(v) = field.value() {
+                            shrink = v.canonical_form();
+                        }
+                    } else if fname == "total-capacity" {
+                        if let Some(v) = field.value() {
+                            capacity = v.canonical_form();
+                        }
+                    } else if fname == "allocated-count" {
+                        if let Some(v) = field.value() {
+                            allocated = v.canonical_form();
+                        }
+                    } else if fname == "draining-count" {
+                        if let Some(v) = field.value() {
+                            draining = v.canonical_form();
+                        }
+                    } else if fname == "available-count" {
+                        if let Some(v) = field.value() {
+                            available = v.canonical_form();
+                        }
+                    } else if fname == "utilization-percent" {
+                        if let Some(v) = field.value() {
+                            util = v.canonical_form();
+                        }
+                    } else if fname == free_leaf {
+                        if let Some(v) = field.value() {
+                            free_items.push(v.canonical_form());
+                        }
+                    } else if fname == "allocation" {
+                        let mut alloc_id = String::new();
+                        let mut alloc_val = String::new();
+                        let mut status = "active".to_owned();
+                        let mut owner = "<manual>".to_owned();
+                        for af in field.children() {
+                            let aname = af.name();
+                            if aname == "allocation-id" {
+                                if let Some(v) = af.value() {
+                                    alloc_id = v.canonical_form();
+                                }
+                            } else if aname == val_leaf {
+                                if let Some(v) = af.value() {
+                                    alloc_val = v.canonical_form();
+                                }
+                            } else if aname == "status" {
+                                if let Some(v) = af.value() {
+                                    status = v.canonical_form();
+                                }
+                            } else if aname == "owner-service"
+                                && let Some(v) = af.value()
+                            {
+                                owner = v.canonical_form();
+                            }
+                        }
+                        allocations.push((alloc_id, alloc_val, status, owner));
+                    }
+                }
+                if let Some(wanted_pool) = &query.pool
+                    && &name != wanted_pool
+                {
+                    continue;
+                }
+                pools.push(PoolRow {
+                    kind,
+                    name,
+                    mode,
+                    shrink,
+                    capacity,
+                    allocated,
+                    draining,
+                    available,
+                    util,
+                    free_items,
+                    allocations,
+                });
+            }
+        }
+
+        if pools.is_empty() {
+            if let (Some(kind), Some(pool_name)) = (query.kind, query.pool.as_deref()) {
+                return format!("Error: {kind} pool '{pool_name}' not found\r\n");
+            }
+            return "No resource pools configured.\r\n".to_owned();
+        }
+
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "{:<5} {:<18} {:<12} {:<8} {:<14} {:<10} {:<9} {:<14} UTIL%",
+            "TYPE", "POOL", "MODE", "SHRINK", "CAPACITY", "ALLOCATED", "DRAINING", "AVAILABLE"
+        );
+        for row in &pools {
+            let _ = writeln!(
+                out,
+                "{:<5} {:<18} {:<12} {:<8} {:<14} {:<10} {:<9} {:<14} {}%",
+                row.kind,
+                row.name,
+                row.mode,
+                row.shrink,
+                row.capacity,
+                row.allocated,
+                row.draining,
+                row.available,
+                row.util
+            );
+        }
+
+        if query.pool.is_some() {
+            for row in &pools {
+                let free_summary = if row.free_items.is_empty() {
+                    "none".to_owned()
+                } else {
+                    row.free_items.join(", ")
+                };
+                let _ = writeln!(out, "Free ({}:{}): {free_summary}", row.kind, row.name);
+            }
+        }
+
+        if query.show_allocations {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "{:<18} {:<24} {:<20} {:<10} OWNER",
+                "POOL", "ALLOCATION-ID", "VALUE", "STATUS"
+            );
+            let mut any_alloc = false;
+            for row in &pools {
+                for (alloc_id, val, status, owner) in &row.allocations {
+                    any_alloc = true;
+                    let _ = writeln!(
+                        out,
+                        "{:<18} {:<24} {:<20} {:<10} {}",
+                        row.name, alloc_id, val, status, owner
+                    );
+                }
+            }
+            if !any_alloc {
+                let _ = writeln!(out, "(no allocations)");
+            }
+        }
+
+        out.replace('\n', "\r\n")
     }
 
     async fn run_commit_queue_command(

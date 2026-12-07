@@ -512,6 +512,9 @@ pub enum ServiceError {
         /// What changed: `device <name>` or `annex <key>`.
         element: String,
     },
+    /// Transactional resource manager (`id-allocator` / `ipaddress-allocator`) failure.
+    #[error("resource manager: {0}")]
+    ResourceManager(Box<crate::resource_manager::ResourceManagerError>),
 }
 
 impl ServiceError {
@@ -542,6 +545,7 @@ impl ServiceError {
             ServiceError::LimitExceeded { .. } => "LimiteDepassee",
             ServiceError::InvalidDevice { .. } => "EquipementInvalide",
             ServiceError::ServiceConflict { .. } => "ConflitService",
+            ServiceError::ResourceManager(_) => "GestionnaireRessources",
         }
     }
 }

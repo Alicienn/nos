@@ -2971,6 +2971,30 @@ fn err(code: proto::CodeErreur, class_name: &str, message: &str) -> Option<proto
     })
 }
 fn service_error(e: nos_services::errors::ServiceError) -> proto::ErreurPont {
+    use nos_services::resource_manager::ResourceManagerError as RmErr;
+
+    if let nos_services::errors::ServiceError::ResourceManager(rm) = &e {
+        let (code, class_name) = match rm.as_ref() {
+            RmErr::PoolExhausted { .. } => {
+                (proto::CodeErreur::ResourceExhausted, "PoolExhaustedError")
+            }
+            RmErr::PoolNotFound { .. } => (proto::CodeErreur::Data, "PoolNotFoundError"),
+            RmErr::OwnerMismatch { .. }
+            | RmErr::RequestedAlreadyAllocated { .. }
+            | RmErr::AllocationOwnedByService { .. }
+            | RmErr::PoolNotEmptyOnDelete { .. }
+            | RmErr::PoolShrinkRejected { .. } => {
+                (proto::CodeErreur::Conflict, "AllocationConflictError")
+            }
+            _ => (proto::CodeErreur::Data, "ResourceError"),
+        };
+        return proto::ErreurPont {
+            code: code as i32,
+            class_name: class_name.into(),
+            message: sanitize_line(&rm.to_string(), ERROR_MESSAGE_LENGTH_MAX),
+            trace: String::new(),
+        };
+    }
     proto::ErreurPont {
         code: proto::CodeErreur::Data as i32,
         class_name: "ErreurService".into(),
@@ -3951,6 +3975,168 @@ impl proto::server_server::Server for GrpcBridge {
             tracing::info!(target:"nos_compat::python",vm=%vm_name,component=%format!("paquet:{component}"),message=%message);
         }
         Ok(Response::new(proto::JournalReponse {}))
+    }
+    async fn allocate_id(
+        &self,
+        r: Request<proto::AllocateIdDemande>,
+    ) -> Result<Response<proto::AllocateIdReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        field(&d.pool, 256)?;
+        field(&d.allocation_id, 1024)?;
+        let c = d
+            .context
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("context missing"))?;
+        let a = access(&self.vm, c)?;
+        let requested = d.has_requested_id.then_some(d.requested_id);
+        let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
+        match tokio::time::timeout(timeout, a.allocate_id(&d.pool, &d.allocation_id, requested))
+            .await
+        {
+            Ok(Ok(value)) => Ok(Response::new(proto::AllocateIdReponse {
+                value,
+                error: None,
+            })),
+            Ok(Err(e)) => Ok(Response::new(proto::AllocateIdReponse {
+                value: 0,
+                error: Some(service_error(e)),
+            })),
+            Err(_) => Ok(Response::new(proto::AllocateIdReponse {
+                value: 0,
+                error: err(
+                    proto::CodeErreur::Timeout,
+                    "DelaiDepasse",
+                    "request exceeded its time limit",
+                ),
+            })),
+        }
+    }
+    async fn read_id_allocation(
+        &self,
+        r: Request<proto::ReadIdAllocationDemande>,
+    ) -> Result<Response<proto::ReadIdAllocationReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        field(&d.pool, 256)?;
+        field(&d.allocation_id, 1024)?;
+        let c = d
+            .context
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("context missing"))?;
+        let a = access(&self.vm, c)?;
+        let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
+        match tokio::time::timeout(timeout, a.read_id_allocation(&d.pool, &d.allocation_id)).await {
+            Ok(Ok(value)) => Ok(Response::new(proto::ReadIdAllocationReponse {
+                present: value.is_some(),
+                value: value.unwrap_or_default(),
+                error: None,
+            })),
+            Ok(Err(e)) => Ok(Response::new(proto::ReadIdAllocationReponse {
+                present: false,
+                value: 0,
+                error: Some(service_error(e)),
+            })),
+            Err(_) => Ok(Response::new(proto::ReadIdAllocationReponse {
+                present: false,
+                value: 0,
+                error: err(
+                    proto::CodeErreur::Timeout,
+                    "DelaiDepasse",
+                    "request exceeded its time limit",
+                ),
+            })),
+        }
+    }
+    async fn allocate_ip(
+        &self,
+        r: Request<proto::AllocateIpDemande>,
+    ) -> Result<Response<proto::AllocateIpReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        field(&d.pool, 256)?;
+        field(&d.allocation_id, 1024)?;
+        field(&d.requested_prefix, 128)?;
+        let c = d
+            .context
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("context missing"))?;
+        let a = access(&self.vm, c)?;
+        let Ok(prefix_len) = u8::try_from(d.prefix_len) else {
+            return Ok(Response::new(proto::AllocateIpReponse {
+                prefix: String::new(),
+                error: err(
+                    proto::CodeErreur::Data,
+                    "ResourceError",
+                    &format!("invalid prefix length {}", d.prefix_len),
+                ),
+            }));
+        };
+        let requested = (!d.requested_prefix.is_empty()).then_some(d.requested_prefix.as_str());
+        let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
+        match tokio::time::timeout(
+            timeout,
+            a.allocate_ip(&d.pool, &d.allocation_id, prefix_len, requested),
+        )
+        .await
+        {
+            Ok(Ok(prefix)) => Ok(Response::new(proto::AllocateIpReponse {
+                prefix,
+                error: None,
+            })),
+            Ok(Err(e)) => Ok(Response::new(proto::AllocateIpReponse {
+                prefix: String::new(),
+                error: Some(service_error(e)),
+            })),
+            Err(_) => Ok(Response::new(proto::AllocateIpReponse {
+                prefix: String::new(),
+                error: err(
+                    proto::CodeErreur::Timeout,
+                    "DelaiDepasse",
+                    "request exceeded its time limit",
+                ),
+            })),
+        }
+    }
+    async fn read_ip_allocation(
+        &self,
+        r: Request<proto::ReadIpAllocationDemande>,
+    ) -> Result<Response<proto::ReadIpAllocationReponse>, Status> {
+        auth(&r, &self.vm)?;
+        let d = r.into_inner();
+        identity(&self.vm, d.context.as_ref())?;
+        field(&d.pool, 256)?;
+        field(&d.allocation_id, 1024)?;
+        let c = d
+            .context
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("context missing"))?;
+        let a = access(&self.vm, c)?;
+        let timeout = request_timeout(&self.vm, c.transaction, self.inner.config.request_timeout);
+        match tokio::time::timeout(timeout, a.read_ip_allocation(&d.pool, &d.allocation_id)).await {
+            Ok(Ok(prefix)) => Ok(Response::new(proto::ReadIpAllocationReponse {
+                present: prefix.is_some(),
+                prefix: prefix.unwrap_or_default(),
+                error: None,
+            })),
+            Ok(Err(e)) => Ok(Response::new(proto::ReadIpAllocationReponse {
+                present: false,
+                prefix: String::new(),
+                error: Some(service_error(e)),
+            })),
+            Err(_) => Ok(Response::new(proto::ReadIpAllocationReponse {
+                present: false,
+                prefix: String::new(),
+                error: err(
+                    proto::CodeErreur::Timeout,
+                    "DelaiDepasse",
+                    "request exceeded its time limit",
+                ),
+            })),
+        }
     }
 }
 

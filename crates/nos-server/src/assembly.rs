@@ -211,6 +211,7 @@ fn current_traceparent() -> Option<String> {
 mod devices_projection;
 mod multi_device_plan;
 mod preview_mask;
+mod resource_manager;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -236,8 +237,9 @@ pub struct ServerCore {
     plans_candidate: Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<DeviceId>>>,
     candidate_plan_texts: Mutex<HashMap<nos_txn::tracked::IdTransaction, String>>,
     plans_candidate_expired: Mutex<BTreeSet<nos_txn::tracked::IdTransaction>>,
-    /// Server-only candidate plans, keyed by the synthetic northbound plan identifier.
-    server_config_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, Vec<u8>>>,
+    /// Server-only candidate plans (`Some(bytes)` for server config edits, `None` for
+    /// rollback-annex-only candidate commits), keyed by the synthetic northbound plan identifier.
+    server_config_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, Option<Vec<u8>>>>,
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
     /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
     lower_queue: tokio::sync::OnceCell<Arc<LowerQueue>>,
@@ -551,7 +553,7 @@ impl ServerCore {
             schema_server,
             nacm_equipements: None,
             sources_yang,
-            package_modules: vec!["nos-kickers".to_owned()],
+            package_modules: vec!["nos-kickers".to_owned(), "nos-resource-manager".to_owned()],
             cli_host_name: None,
             northbound_locks: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
@@ -597,12 +599,10 @@ impl ServerCore {
     /// NETCONF `<hello>`.
     pub fn with_package_modules(mut self, modules: Vec<String>) -> Self {
         self.package_modules = modules;
-        if !self
-            .package_modules
-            .iter()
-            .any(|module| module == "nos-kickers")
-        {
-            self.package_modules.push("nos-kickers".to_owned());
+        for builtin in ["nos-kickers", "nos-resource-manager"] {
+            if !self.package_modules.iter().any(|module| module == builtin) {
+                self.package_modules.push(builtin.to_owned());
+            }
         }
         self
     }
@@ -1782,6 +1782,7 @@ impl ServerCore {
             app_tag: None,
             info: Vec::new(),
         })?;
+        self.validate_resource_pools_config(tree, service_tree)?;
         Ok(
             nos_data::codec_xml::encoder_xml(
                 tree,
@@ -3327,7 +3328,6 @@ impl nos_north::tls::Core for ServerCore {
                     .collect::<Vec<_>>();
                 let mut candidates = candidates;
                 candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-                let server_config_write = self.server_config_candidate_write().await?;
                 let service_pending = self
                     .service_candidate
                     .lock()
@@ -3336,6 +3336,7 @@ impl nos_north::tls::Core for ServerCore {
                 if service_pending && let Some(plan) = self.plan_service_candidate().await? {
                     return Ok(plan);
                 }
+                let server_config_write = self.server_config_candidate_write().await?;
                 if candidates.is_empty() && self.has_service_confirmation() {
                     // The commit that confirms a confirmed commit of services has nothing to write.
                     return self.register_service_plan(Vec::new(), true).await;
@@ -3345,12 +3346,13 @@ impl nos_north::tls::Core for ServerCore {
                     if !pending_ned.is_empty() && server_config_write.is_none() {
                         return self.register_inventory_ned_plan(pending_ned, true);
                     }
-                    if let Some(bytes) = server_config_write {
+                    let has_rollback_annexes = !self.rollback_annex_writes()?.is_empty();
+                    if server_config_write.is_some() || has_rollback_annexes {
                         let plan = self.server_only_north_plan()?;
                         self.server_config_plans
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .insert(plan.plan.id, bytes.clone());
+                            .insert(plan.plan.id, server_config_write);
                         self.candidate_plan_texts
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
@@ -3403,7 +3405,7 @@ impl nos_north::tls::Core for ServerCore {
                     self.server_config_plans
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id_plan, bytes);
+                        .insert(id_plan, Some(bytes));
                     format!("{text}server configuration will change\n")
                 } else {
                     text
@@ -3585,7 +3587,7 @@ impl nos_north::tls::Core for ServerCore {
                         ),
                     });
                 }
-                let server_only_bytes = if candidate_ids.is_none() {
+                let server_only_entry = if candidate_ids.is_none() {
                     self.server_config_plans
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -3594,10 +3596,28 @@ impl nos_north::tls::Core for ServerCore {
                 } else {
                     None
                 };
-                if let Some(bytes) = server_only_bytes {
+                if let Some(maybe_bytes) = server_only_entry {
                     let kicker_before = self.server.running_server_kicker_tree().ok();
-                    let _rollback_writes = self.rollback_annex_writes()?;
-                    let annexes = [(SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes))];
+                    let mut annexes = self.rollback_annex_writes()?;
+                    let had_rollback = !annexes.is_empty();
+                    let has_explicit_server_candidate = self
+                        .server_candidate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_some();
+                    if let Some(bytes) = maybe_bytes
+                        && (!had_rollback || has_explicit_server_candidate)
+                    {
+                        annexes.retain(|(k, _)| k != SERVER_CONFIG_ANNEX_KEY);
+                        annexes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes.clone())));
+                        let pool_writes = self
+                            .server
+                            .resource_pool_annex_writes_for_server_config(&bytes)?;
+                        for (pool_key, pool_val) in pool_writes {
+                            annexes.retain(|(k, _)| k != &pool_key);
+                            annexes.push((pool_key, pool_val));
+                        }
+                    }
                     let transaction = self
                         .server
                         .schedule_transaction_with_annexes(Vec::new(), None, None, &annexes)
@@ -3611,6 +3631,13 @@ impl nos_north::tls::Core for ServerCore {
                             &identity.name,
                         )
                         .await?;
+                    if had_rollback {
+                        *self
+                            .server
+                            .memory_services
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = None;
+                    }
                     if matches!(
                         &report.outcome,
                         nos_txn::transaction::TransactionResult::WasApplied { .. }
@@ -3690,17 +3717,34 @@ impl nos_north::tls::Core for ServerCore {
                 } else {
                     Vec::new()
                 };
+                let had_rollback = !annex_writes.is_empty();
+                let has_explicit_server_candidate = self
+                    .server_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
                 let server_candidate_bytes = if candidate_ids.is_some() {
                     self.server_config_plans
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(&plan.plan.id)
                         .cloned()
+                        .flatten()
                 } else {
                     None
                 };
-                if let Some(bytes) = server_candidate_bytes {
-                    annex_writes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes)));
+                if let Some(bytes) = server_candidate_bytes
+                    && (!had_rollback || has_explicit_server_candidate)
+                {
+                    annex_writes.retain(|(k, _)| k != SERVER_CONFIG_ANNEX_KEY);
+                    annex_writes.push((SERVER_CONFIG_ANNEX_KEY.to_owned(), Some(bytes.clone())));
+                    let pool_writes = self
+                        .server
+                        .resource_pool_annex_writes_for_server_config(&bytes)?;
+                    for (pool_key, pool_val) in pool_writes {
+                        annex_writes.retain(|(k, _)| k != &pool_key);
+                        annex_writes.push((pool_key, pool_val));
+                    }
                 }
                 let transaction = self
                     .server
@@ -3875,6 +3919,13 @@ impl nos_north::tls::Core for ServerCore {
                             .unwrap_or_else(PoisonError::into_inner);
                         for id in ids {
                             candidates.remove(&id);
+                        }
+                        if had_rollback {
+                            *self
+                                .server
+                                .memory_services
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = None;
                         }
                         self.rollback_annexes
                             .lock()
@@ -4674,6 +4725,17 @@ impl nos_north::tls::Core for ServerCore {
                         .execute_service_day2_rpc(&identity, &name, &entry)
                         .await;
                 }
+                if device.is_none()
+                    && matches!(op_module.as_deref(), None | Some("nos-resource-manager"))
+                    && matches!(
+                        name.as_str(),
+                        "allocate-id" | "allocate-ip" | "release-allocation"
+                    )
+                {
+                    return self
+                        .execute_resource_manager_rpc(&identity, &name, &entry)
+                        .await;
+                }
                 let id = device.or(id_path);
                 match name.as_str() {
                     "sync-from" => {
@@ -4902,6 +4964,8 @@ impl nos_north::tls::Core for ServerCore {
                         MEMORY_ANNEX_PREFIX,
                         DATA_ANNEX_PREFIX,
                         nos_services::memory::PROPERTIES_ANNEX_PREFIX,
+                        nos_services::resource_manager::store::RM_ID_POOL_ANNEX_PREFIX,
+                        nos_services::resource_manager::store::RM_IP_POOL_ANNEX_PREFIX,
                         SERVER_CONFIG_ANNEX_KEY,
                     ],
                     &*self.server,
@@ -7511,6 +7575,9 @@ pub struct Server {
     operational_deleted: Mutex<Vec<nos_data::path::DataPath>>,
     /// Serializes applies from writable Python MAAPI transactions.
     operational_write_lock: tokio::sync::Mutex<()>,
+    /// Serializes manual `nos-resource-manager` RPC transactions (`allocate-id`, `allocate-ip`,
+    /// `release-allocation`).
+    resource_rpc_lock: tokio::sync::Mutex<()>,
     /// LSA wiring of a top node (WP1018); `None` without an `lsa:` section or in the role lower.
     lsa_top: Mutex<Option<Arc<crate::lsa_wiring::TopWiring>>>,
     /// Lower nodes whose kept copy is behind: the two-stage queue changed them without writing the
@@ -8131,6 +8198,7 @@ impl Server {
             operational_data: Mutex::new(None),
             operational_deleted: Mutex::new(Vec::new()),
             operational_write_lock: tokio::sync::Mutex::new(()),
+            resource_rpc_lock: tokio::sync::Mutex::new(()),
             lsa_top: Mutex::new(None),
             lsa_dirty: Mutex::new(BTreeMap::new()),
         })
@@ -10049,6 +10117,7 @@ impl Server {
         working_configs: &mut DevicesState,
         memory: &ServiceMemory,
         freshness: &mut ServiceFreshness,
+        resource_overlay: &mut nos_services::resource_manager::overlay::AllocationOverlay,
     ) -> Result<nos_services::cycle::PlanService, NorthError> {
         let cycle = CycleServices::new(
             Arc::clone(&self.services_registry),
@@ -10161,7 +10230,10 @@ impl Server {
             );
         }
         let mut plan = None;
+        let group_start_overlay = resource_overlay.clone();
+        let mut winning_overlay = None;
         for _ in 0..8 {
+            let attempt_overlay = Arc::new(Mutex::new(group_start_overlay.clone()));
             let entry = CycleEntry {
                 data,
                 configs: working_configs,
@@ -10180,16 +10252,21 @@ impl Server {
                         message: describe_failure(&e),
                     })?
             } else {
-                cycle.compute(&entry).map_err(|e| match e {
-                    nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
-                        let message = format!(
-                            "device '{device}' has never been synchronized: run sync-from first"
-                        );
-                        tracing::warn!(%device, "service commit refused: device never synchronized");
-                        lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &message)
-                    }
-                    other => NorthError::Service(Box::new(other)),
-                })?
+                cycle
+                    .compute_with_resources(&entry, &attempt_overlay)
+                    .map_err(|e| match e {
+                        nos_services::errors::ServiceError::AbsentDeviceSchema { device } => {
+                            let message = format!(
+                                "device '{device}' has never been synchronized: run sync-from first"
+                            );
+                            tracing::warn!(%device, "service commit refused: device never synchronized");
+                            lsa_denial(nos_north::errors::ErrorLabel::OperationFailed, &message)
+                        }
+                        nos_services::errors::ServiceError::ResourceManager(rm_err) => {
+                            resource_manager::rm_error_to_north(*rm_err)
+                        }
+                        other => NorthError::Service(Box::new(other)),
+                    })?
             };
             let missing = computed
                 .touched_devices()
@@ -10228,9 +10305,13 @@ impl Server {
                 );
             }
             plan = Some(computed);
+            winning_overlay = Some(attempt_overlay);
             if !loaded {
                 break;
             }
+        }
+        if let Some(ov) = winning_overlay {
+            *resource_overlay = ov.lock().unwrap_or_else(PoisonError::into_inner).clone();
         }
         let plan = plan.ok_or_else(|| NorthError::Usage {
             message: "the service cycle produced no plan".to_owned(),
@@ -10314,6 +10395,8 @@ impl Server {
                 &mut freshness,
             )?;
         }
+        let mut resource_overlay =
+            self.prepare_resource_overlay_for_batch(server_config_override)?;
         let mut plan = self
             .compute_classic_group_on_configs(
                 &data,
@@ -10324,8 +10407,15 @@ impl Server {
                 &mut working_configs,
                 &memory,
                 &mut freshness,
+                &mut resource_overlay,
             )
             .await?;
+        self.finalize_resource_overlay_for_batch(&mut resource_overlay, server_config_override)?;
+        resource_overlay.record_freshness(&mut freshness);
+        let final_resource_annexes = resource_overlay
+            .dirty_annexes()
+            .map_err(resource_manager::rm_error_to_north)?;
+        plan = plan.with_resource_annexes(final_resource_annexes);
         for (device, candidate) in candidate_targets {
             let name = device.as_str();
             let base = base_configs.get(name).ok_or_else(|| NorthError::Usage {
@@ -10610,6 +10700,8 @@ impl Server {
         }
 
         let mut classic_memory_modified = false;
+        let mut resource_overlay =
+            self.prepare_resource_overlay_for_batch(server_config_override)?;
         if !classic_groups.is_empty() {
             let mut running_memory = self
                 .memory_service()
@@ -10628,6 +10720,7 @@ impl Server {
                         &mut working_configs,
                         &running_memory,
                         &mut freshness,
+                        &mut resource_overlay,
                     )
                     .await?;
                 classic_memory_modified |= plan.memory_modified();
@@ -10637,6 +10730,11 @@ impl Server {
                 }
             }
         }
+        self.finalize_resource_overlay_for_batch(&mut resource_overlay, server_config_override)?;
+        let dirty_resources = resource_overlay
+            .dirty_annexes()
+            .map_err(resource_manager::rm_error_to_north)?;
+        classic_memory_modified |= !dirty_resources.is_empty();
 
         let mut nano_text = String::new();
         if !nano_requests.is_empty() {
@@ -10933,6 +11031,8 @@ impl Server {
         let mut combined_annexes = AnnexesService::default();
         let mut classic_plans = Vec::with_capacity(prepared_classic.len());
         let mut final_classic_memory = None;
+        let mut resource_overlay =
+            self.prepare_resource_overlay_for_batch(server_config_override)?;
         if !prepared_classic.is_empty() {
             let mut running_memory = self
                 .memory_service()
@@ -10948,6 +11048,7 @@ impl Server {
                         &mut working_configs,
                         &running_memory,
                         &mut freshness,
+                        &mut resource_overlay,
                     )
                     .await?;
                 let group_annexes = nos_services::memory::plan_annexes(&plan)
@@ -10961,6 +11062,12 @@ impl Server {
             }
             final_classic_memory = Some(running_memory);
         }
+        self.finalize_resource_overlay_for_batch(&mut resource_overlay, server_config_override)?;
+        resource_overlay.record_freshness(&mut freshness);
+        let final_resource_annexes = resource_overlay
+            .dirty_annexes()
+            .map_err(resource_manager::rm_error_to_north)?;
+        Self::merge_service_annexes(&mut combined_annexes, &final_resource_annexes);
 
         // Snapshot nano engine before mutating so any failure below restores it atomically.
         let mut nano_snapshot = if !nano_requests.is_empty() {
@@ -11369,6 +11476,9 @@ impl Server {
     fn operational_state_tree(&self, schema: &Arc<YangContext>) -> Result<DataTree, NorthError> {
         let mut tree = DataTree::new(Arc::clone(schema));
         self.write_nano_operational_state(&mut tree)?;
+        let rm_state = self.project_resource_pools_state(schema)?;
+        merge_tree_contents(&mut tree, &rm_state)
+            .map_err(|error| NorthError::Data(Box::new(error)))?;
         let inventory = Inventory::on(&self.store);
         let devices = inventory
             .list_entries()
@@ -15894,11 +16004,17 @@ impl ServerReadProvider {
         nos_compat::errors::CompatError,
     > {
         let (tree, configs) = self.build_snapshot_parts()?;
-        Ok(nos_services::servicepoint::create_read_only_sandbox(
-            tree,
-            configs,
-            Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
-        ))
+        let overlay = resource_manager::load_resource_overlay_from_store(&self.store)
+            .ok()
+            .map(|ov| Arc::new(Mutex::new(ov)));
+        Ok(
+            nos_services::servicepoint::create_read_only_sandbox_with_resources(
+                tree,
+                configs,
+                Arc::clone(&self.schemas_services) as Arc<dyn FournisseurSchemasService>,
+                overlay,
+            ),
+        )
     }
 
     fn build_snapshot_parts(

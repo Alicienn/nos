@@ -42,6 +42,7 @@ fn service_plan_for_devices(
     )
     .with_properties(plan.properties().clone())
     .with_template_traces(plan.template_traces().to_vec())
+    .with_resource_annexes(plan.resource_annexes().clone())
 }
 
 fn service_request_reference(request: &ServiceRequest) -> String {
@@ -1097,7 +1098,9 @@ impl ServerCore {
                 )
                 .await?;
             guard = Some(lock);
-            if plan_service.is_empty() && plan_service.memory_modified() {
+            if plan_service.is_empty()
+                && (plan_service.memory_modified() || !plan_service.resource_annexes().is_empty())
+            {
                 return Err(operation_failed(
                     "the service commit changes no device: use the ordinary commit".to_owned(),
                 ));
@@ -1234,7 +1237,9 @@ impl ServerCore {
                 candidate_targets,
             )
             .await?;
-        if plan_service.is_empty() && plan_service.memory_modified() {
+        if plan_service.is_empty()
+            && (plan_service.memory_modified() || !plan_service.resource_annexes().is_empty())
+        {
             return Err(operation_failed(
                 "the service commit changes no device: use the ordinary commit".to_owned(),
             ));

@@ -528,6 +528,8 @@ pub struct TemplateContext<'a> {
     operation: Option<TemplateOperation>,
     schema_opaque: Option<String>,
     device_ned_ids: BTreeMap<String, String>,
+    resource_overlay:
+        Option<Arc<std::sync::Mutex<crate::resource_manager::overlay::AllocationOverlay>>>,
 }
 
 impl<'a> TemplateContext<'a> {
@@ -552,6 +554,7 @@ impl<'a> TemplateContext<'a> {
             operation: None,
             schema_opaque: None,
             device_ned_ids: BTreeMap::new(),
+            resource_overlay: None,
         }
     }
 
@@ -618,6 +621,31 @@ impl<'a> TemplateContext<'a> {
     ) -> TemplateContext<'a> {
         self.functions.push((name.to_owned(), function));
         self
+    }
+
+    /// Attaches a transactional [`crate::resource_manager::overlay::AllocationOverlay`] to this
+    /// evaluation context and registers the `rm-id`, `rm-ip`, `rm-read-id`, `rm-read-ip`, and
+    /// `rm-ip-host` XPath functions.
+    pub fn with_resource_overlay(
+        mut self,
+        overlay: Arc<std::sync::Mutex<crate::resource_manager::overlay::AllocationOverlay>>,
+    ) -> TemplateContext<'a> {
+        let fallback_owner = (!self.instance.is_root())
+            .then(|| crate::memory::IdInstance::from_path(&self.instance));
+        for (name, func) in
+            crate::resource_manager::xpath::resource_xpath_functions(&overlay, fallback_owner)
+        {
+            self.functions.push((name.to_owned(), func));
+        }
+        self.resource_overlay = Some(overlay);
+        self
+    }
+
+    /// Attached transactional [`crate::resource_manager::overlay::AllocationOverlay`], if any.
+    pub fn resource_overlay(
+        &self,
+    ) -> Option<&Arc<std::sync::Mutex<crate::resource_manager::overlay::AllocationOverlay>>> {
+        self.resource_overlay.as_ref()
     }
 
     /// Data view. Function written.
@@ -831,6 +859,11 @@ impl<'a, 'b> Evaluation<'a, 'b> {
             compiled_functions: nos_data::xpath::nso_extension_functions()
                 .into_iter()
                 .map(|(fn_name, f)| (fn_name.to_owned(), f))
+                .chain(std::iter::once((
+                    "rm-ip-host".to_owned(),
+                    Arc::new(crate::resource_manager::xpath::RmIpHostFunction)
+                        as Arc<dyn XPathFunction>,
+                )))
                 .chain(
                     context
                         .functions

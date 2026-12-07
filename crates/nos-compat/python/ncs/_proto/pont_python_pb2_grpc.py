@@ -27,7 +27,7 @@ if _version_not_supported:
 
 class ServerStub:
     """---------------------------------------------------------------------------------------------
-    Service: 20 RPCs (the Rappels stream and 19 unary calls)
+    Service: 20 RPCs (the Rappels stream and 19 unary calls) + 4 Resource Manager RPCs
     ---------------------------------------------------------------------------------------------
 
     """
@@ -158,11 +158,31 @@ class ServerStub:
                 request_serializer=pont__python__pb2.JournalDemande.SerializeToString,
                 response_deserializer=pont__python__pb2.JournalReponse.FromString,
                 _registered_method=True)
+        self.AllocateId = channel.unary_unary(
+                '/nos.pont.v1.Server/AllocateId',
+                request_serializer=pont__python__pb2.AllocateIdDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.AllocateIdReponse.FromString,
+                _registered_method=True)
+        self.ReadIdAllocation = channel.unary_unary(
+                '/nos.pont.v1.Server/ReadIdAllocation',
+                request_serializer=pont__python__pb2.ReadIdAllocationDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.ReadIdAllocationReponse.FromString,
+                _registered_method=True)
+        self.AllocateIp = channel.unary_unary(
+                '/nos.pont.v1.Server/AllocateIp',
+                request_serializer=pont__python__pb2.AllocateIpDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.AllocateIpReponse.FromString,
+                _registered_method=True)
+        self.ReadIpAllocation = channel.unary_unary(
+                '/nos.pont.v1.Server/ReadIpAllocation',
+                request_serializer=pont__python__pb2.ReadIpAllocationDemande.SerializeToString,
+                response_deserializer=pont__python__pb2.ReadIpAllocationReponse.FromString,
+                _registered_method=True)
 
 
 class ServerServicer:
     """---------------------------------------------------------------------------------------------
-    Service: 20 RPCs (the Rappels stream and 19 unary calls)
+    Service: 20 RPCs (the Rappels stream and 19 unary calls) + 4 Resource Manager RPCs
     ---------------------------------------------------------------------------------------------
 
     """
@@ -314,6 +334,30 @@ class ServerServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def AllocateId(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ReadIdAllocation(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def AllocateIp(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ReadIpAllocation(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -437,6 +481,26 @@ def add_ServerServicer_to_server(servicer, server):
                     request_deserializer=pont__python__pb2.JournalDemande.FromString,
                     response_serializer=pont__python__pb2.JournalReponse.SerializeToString,
             ),
+            'AllocateId': grpc.unary_unary_rpc_method_handler(
+                    servicer.AllocateId,
+                    request_deserializer=pont__python__pb2.AllocateIdDemande.FromString,
+                    response_serializer=pont__python__pb2.AllocateIdReponse.SerializeToString,
+            ),
+            'ReadIdAllocation': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReadIdAllocation,
+                    request_deserializer=pont__python__pb2.ReadIdAllocationDemande.FromString,
+                    response_serializer=pont__python__pb2.ReadIdAllocationReponse.SerializeToString,
+            ),
+            'AllocateIp': grpc.unary_unary_rpc_method_handler(
+                    servicer.AllocateIp,
+                    request_deserializer=pont__python__pb2.AllocateIpDemande.FromString,
+                    response_serializer=pont__python__pb2.AllocateIpReponse.SerializeToString,
+            ),
+            'ReadIpAllocation': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReadIpAllocation,
+                    request_deserializer=pont__python__pb2.ReadIpAllocationDemande.FromString,
+                    response_serializer=pont__python__pb2.ReadIpAllocationReponse.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'nos.pont.v1.Server', rpc_method_handlers)
@@ -447,7 +511,7 @@ def add_ServerServicer_to_server(servicer, server):
  # This class is part of an EXPERIMENTAL API.
 class Server:
     """---------------------------------------------------------------------------------------------
-    Service: 20 RPCs (the Rappels stream and 19 unary calls)
+    Service: 20 RPCs (the Rappels stream and 19 unary calls) + 4 Resource Manager RPCs
     ---------------------------------------------------------------------------------------------
 
     """
@@ -1090,6 +1154,114 @@ class Server:
             '/nos.pont.v1.Server/Log',
             pont__python__pb2.JournalDemande.SerializeToString,
             pont__python__pb2.JournalReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def AllocateId(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/AllocateId',
+            pont__python__pb2.AllocateIdDemande.SerializeToString,
+            pont__python__pb2.AllocateIdReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReadIdAllocation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/ReadIdAllocation',
+            pont__python__pb2.ReadIdAllocationDemande.SerializeToString,
+            pont__python__pb2.ReadIdAllocationReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def AllocateIp(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/AllocateIp',
+            pont__python__pb2.AllocateIpDemande.SerializeToString,
+            pont__python__pb2.AllocateIpReponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReadIpAllocation(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/nos.pont.v1.Server/ReadIpAllocation',
+            pont__python__pb2.ReadIpAllocationDemande.SerializeToString,
+            pont__python__pb2.ReadIpAllocationReponse.FromString,
             options,
             channel_credentials,
             insecure,

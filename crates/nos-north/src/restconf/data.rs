@@ -1971,6 +1971,14 @@ pub fn error_response(
                 None,
                 Vec::new(),
             ),
+            nos_services::errors::ServiceError::ResourceManager(_) => (
+                ErrorLabel::OperationFailed,
+                ErrorType::Application,
+                se.to_string(),
+                None,
+                None,
+                Vec::new(),
+            ),
             nos_services::errors::ServiceError::CorruptedMemory { .. }
             | nos_services::errors::ServiceError::MemoryStorage { .. } => {
                 tracing::warn!(error = %se, "RESTCONF service storage error");
