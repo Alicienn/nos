@@ -127,10 +127,10 @@ fn parse_xml_schemas(xml: &[u8]) -> Result<Vec<RemoteSchema>, ConnectionError> {
     let mut field_current: Option<String> = None;
     let mut ongoing_text = String::new();
 
-    let mut id_opt = None;
-    let mut version_opt = None;
-    let mut format_opt = None;
-    let mut ns_opt = None;
+    let mut id_opt: Option<String> = None;
+    let mut version_opt: Option<String> = None;
+    let mut format_opt: Option<String> = None;
+    let mut ns_opt: Option<String> = None;
     let mut locations = Vec::new();
 
     loop {
