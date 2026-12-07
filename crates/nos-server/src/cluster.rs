@@ -570,7 +570,8 @@ impl ClusterNode {
     /// Transfers leadership to `target` (or steps down when `target` is `None`).
     pub async fn transfer_leadership(&self, target: Option<u64>) -> Result<(), ClusterError> {
         let engine = self.shared_engine()?;
-        tokio::time::timeout(self.state.timeout, async move {
+        let transfer_deadline = self.state.timeout.max(Duration::from_secs(10));
+        tokio::time::timeout(transfer_deadline, async move {
             engine.transfer_leader(target).await
         })
         .await

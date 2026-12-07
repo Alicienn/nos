@@ -147,6 +147,7 @@ where
     let message_owned = message.to_owned();
     let store_for_tx = Arc::clone(&store);
     let path_for_tx = users_path.clone();
+    let direct_disk_sync = shared_auth.is_none() && shared_base.is_none();
 
     let new_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, NorthError> {
         let current = read_authoritative_users(&store_for_tx, &path_for_tx)?;
@@ -166,8 +167,9 @@ where
                 }],
             })
             .map_err(map_store_error)?;
-        let mut disk = UserBase::open(&path_for_tx)?;
-        disk.replace_from_bytes(&encoded)?;
+        if direct_disk_sync {
+            sync_users_at_boot(&store_for_tx, &path_for_tx)?;
+        }
         Ok(encoded)
     })
     .await
@@ -231,6 +233,39 @@ mod tests {
             booted_follower.fingerprint("netops").as_deref(),
             "mot-de-passe-robuste-99"
         ));
+
+        // Verify live LocalAuthenticator and shared UserBase branches persist and reload cleanly.
+        let shared_base = Arc::new(RwLock::new(
+            UserBase::open(&leader_users_path).expect("open leader users"),
+        ));
+        let auth = Arc::new(
+            LocalAuthenticator::try_new(
+                Arc::clone(&shared_base),
+                Vec::new(),
+                std::time::Duration::from_secs(60),
+                2,
+            )
+            .expect("local auth")
+            .with_external_reload(store_reload_hook(Arc::clone(&store))),
+        );
+        mutate_users_replicated(
+            Arc::clone(&store),
+            leader_users_path.clone(),
+            None,
+            Some(Arc::clone(&shared_base)),
+            Some(Arc::clone(&auth)),
+            "admin",
+            "create secops user",
+            |base| base.create("secops", "mot-de-passe-secops-88"),
+        )
+        .await
+        .expect("auth-attached mutation committed");
+        assert_eq!(
+            UserBase::open(&leader_users_path)
+                .expect("reopen leader users")
+                .list_entries(),
+            vec!["netops".to_owned(), "secops".to_owned()]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

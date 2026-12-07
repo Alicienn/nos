@@ -873,6 +873,46 @@ pub struct OpenRaftEngine {
     runtime_handle: tokio::runtime::Handle,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferDirective {
+    RejectStaleTerm,
+    QuietForPeer(u64),
+    AlreadyLeader,
+    CampaignNow,
+}
+
+fn classify_transfer_directive(
+    local_id: u64,
+    current_term: u64,
+    current_leader: Option<u64>,
+    req_term: u64,
+    target_node_id: u64,
+) -> TransferDirective {
+    if current_term > req_term {
+        return TransferDirective::RejectStaleTerm;
+    }
+    if target_node_id != local_id {
+        return TransferDirective::QuietForPeer(target_node_id);
+    }
+    if current_leader == Some(local_id) {
+        return TransferDirective::AlreadyLeader;
+    }
+    TransferDirective::CampaignNow
+}
+
+fn non_target_voter_endpoints(
+    voters: &BTreeSet<u64>,
+    mem: &openraft::Membership<u64, openraft::BasicNode>,
+    local_id: u64,
+    target_id: u64,
+) -> Vec<(u64, String)> {
+    voters
+        .iter()
+        .copied()
+        .filter(|id| *id != local_id && *id != target_id)
+        .filter_map(|id| mem.get_node(&id).map(|n| (id, n.addr.clone())))
+        .collect()
+}
 #[tonic::async_trait]
 impl RaftRpcHandler for OpenRaftEngine {
     async fn handle_append_entries(
@@ -914,17 +954,56 @@ impl RaftRpcHandler for OpenRaftEngine {
     async fn handle_transfer_leadership(
         &self,
         _from_node_id: u64,
-        _term: u64,
+        term: u64,
+        target_node_id: u64,
     ) -> Result<bool, StorageError> {
-        self.raft.runtime_config().elect(true);
-        self.raft
-            .trigger()
-            .elect()
-            .await
-            .map(|()| true)
-            .map_err(|e| StorageError::Engine {
-                message: format!("OpenRaft elect trigger failed: {e}"),
-            })
+        let directive = {
+            let rx = self.raft.metrics();
+            let m = rx.borrow();
+            classify_transfer_directive(
+                self.node_id,
+                m.current_term,
+                m.current_leader,
+                term,
+                target_node_id,
+            )
+        };
+        match directive {
+            TransferDirective::RejectStaleTerm => Ok(false),
+            TransferDirective::QuietForPeer(peer_target) => {
+                self.raft.runtime_config().elect(false);
+                let raft_clone = self.raft.clone();
+                let window = self.timeouts.election_max.saturating_mul(3);
+                tokio::spawn(async move {
+                    let _ = raft_clone
+                        .wait(Some(window))
+                        .metrics(
+                            move |m| m.current_leader == Some(peer_target),
+                            "transfer_peer_quiet",
+                        )
+                        .await;
+                    raft_clone.runtime_config().elect(true);
+                });
+                Ok(true)
+            }
+            TransferDirective::AlreadyLeader => {
+                self.raft.runtime_config().heartbeat(true);
+                self.raft.runtime_config().elect(true);
+                Ok(true)
+            }
+            TransferDirective::CampaignNow => {
+                self.raft.runtime_config().heartbeat(true);
+                self.raft.runtime_config().elect(true);
+                self.raft
+                    .trigger()
+                    .elect()
+                    .await
+                    .map(|()| true)
+                    .map_err(|e| StorageError::Engine {
+                        message: format!("OpenRaft elect trigger failed: {e}"),
+                    })
+            }
+        }
     }
 }
 
@@ -1724,13 +1803,16 @@ impl OpenRaftEngine {
             .get_node(&target_id)
             .map(|n| n.addr.clone())
             .ok_or(StorageError::NodeUnknown { id: target_id })?;
+        let other_voters = non_target_voter_endpoints(&voters, mem, self.node_id, target_id);
 
-        if metrics.state == openraft::ServerState::Leader {
+        let was_leader = metrics.state == openraft::ServerState::Leader;
+        if was_leader {
             let _ = self.raft.trigger().heartbeat().await;
             let last_idx = metrics.last_log_index;
-            let _ = tokio::time::timeout(
-                self.timeouts.network_timeout,
-                self.raft.wait(Some(self.timeouts.network_timeout)).metrics(
+            let _ = self
+                .raft
+                .wait(Some(self.timeouts.network_timeout))
+                .metrics(
                     move |m| {
                         m.replication
                             .as_ref()
@@ -1738,26 +1820,56 @@ impl OpenRaftEngine {
                             .is_some_and(|matched| matched.map(|l| l.index) >= last_idx)
                     },
                     "transfer_target_caught_up",
-                ),
-            )
-            .await;
+                )
+                .await;
 
-            // Pause local campaigning for one election window so the target wins cleanly.
+            // Stop outgoing leader heartbeats and campaigning, quiet other voters, and wait out
+            // OpenRaft's `leader_lease` (`election_timeout_max`) so voters grant `target_id`'s vote.
+            self.raft.runtime_config().heartbeat(false);
             self.raft.runtime_config().elect(false);
-            let raft_clone = self.raft.clone();
-            let pause = self.timeouts.election_max;
-            tokio::spawn(async move {
-                tokio::time::sleep(pause).await;
-                raft_clone.runtime_config().elect(true);
-            });
+            for (peer_id, peer_addr) in &other_voters {
+                let _ = self
+                    .network
+                    .send_transfer_leadership(*peer_id, peer_addr, metrics.current_term, target_id)
+                    .await;
+            }
+            let lease_drain = self
+                .timeouts
+                .election_max
+                .saturating_add(Duration::from_millis(40));
+            let _ = self
+                .raft
+                .wait(Some(lease_drain))
+                .metrics(
+                    move |m| m.current_leader == Some(target_id),
+                    "transfer_lease_drain",
+                )
+                .await;
         }
 
-        let accepted = self
+        let send_res = self
             .network
-            .send_transfer_leadership(target_id, &target_addr, metrics.current_term)
-            .await?;
-        if !accepted {
+            .send_transfer_leadership(target_id, &target_addr, metrics.current_term, target_id)
+            .await;
+
+        if was_leader {
+            if matches!(send_res, Ok(true)) {
+                let settle_window = self.timeouts.election_max.saturating_mul(3);
+                let _ = self
+                    .raft
+                    .wait(Some(settle_window))
+                    .metrics(
+                        move |m| m.current_leader == Some(target_id),
+                        "transfer_completed",
+                    )
+                    .await;
+            }
+            self.raft.runtime_config().heartbeat(true);
             self.raft.runtime_config().elect(true);
+        }
+
+        let accepted = send_res?;
+        if !accepted {
             return Err(StorageError::PairRefused {
                 pair: target_addr,
                 reason: "leadership transfer declined".to_owned(),
@@ -2078,5 +2190,42 @@ mod tests {
             }
         ));
         Ok(())
+    }
+
+    #[test]
+    fn transfer_directive_and_non_target_voter_filtering_cover_boundaries() {
+        assert_eq!(
+            classify_transfer_directive(2, 5, Some(1), 4, 2),
+            TransferDirective::RejectStaleTerm
+        );
+        assert_eq!(
+            classify_transfer_directive(2, 5, Some(1), 5, 2),
+            TransferDirective::CampaignNow
+        );
+        assert_eq!(
+            classify_transfer_directive(2, 5, Some(1), 6, 3),
+            TransferDirective::QuietForPeer(3)
+        );
+        assert_eq!(
+            classify_transfer_directive(2, 5, Some(2), 5, 2),
+            TransferDirective::AlreadyLeader
+        );
+
+        let mut nodes = BTreeMap::new();
+        for id in 1..=4_u64 {
+            nodes.insert(
+                id,
+                openraft::BasicNode::new(format!("127.0.0.1:{}", 4900 + id)),
+            );
+        }
+        let voters: BTreeSet<u64> = nodes.keys().copied().collect();
+        let mem = openraft::Membership::new(vec![voters.clone()], nodes);
+        assert_eq!(
+            non_target_voter_endpoints(&voters, &mem, 1, 2),
+            vec![
+                (3, "127.0.0.1:4903".to_owned()),
+                (4, "127.0.0.1:4904".to_owned()),
+            ]
+        );
     }
 }

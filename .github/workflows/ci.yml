@@ -202,6 +202,7 @@ jobs:
         with:
           path: ~/.nos-outils
           key: outils-mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: outils-mut-${{ runner.os }}-${{ runner.arch }}-
       - name: Outils (versions fixes)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
@@ -230,7 +231,7 @@ jobs:
           export PATH="$HOME/.nos-outils/bin:$PATH"
           filtre="$(python3 outils/ci/filtre_nextest.py)"
           # cargo mutants rend 2 (mutants manqués) ou 3 (délais) : c'est seuils.py qui juge, par crate.
-          cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --jobs 2 --timeout 120 --workspace -- --no-tests=pass ${filtre:+-E "$filtre"} || statut=$?
+          cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --jobs 2 --timeout-multiplier 2.0 --workspace -- --no-tests=pass ${filtre:+-E "$filtre"} || statut=$?
           case "${statut:-0}" in 0|2|3) ;; *) echo "cargo mutants a échoué (code ${statut})"; exit 1 ;; esac
           if [ ! -f target/mutants/mutants.out/outcomes.json ]; then echo "Aucun mutant testé (aucun changement de code Rust) : rien à mesurer."; exit 0; fi
           python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json

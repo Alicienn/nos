@@ -270,11 +270,12 @@ impl UserBase {
             return Ok(false);
         }
         let previous = std::mem::replace(&mut self.users, parsed);
-        if self.path.is_some()
-            && let Err(error) = self.write()
-        {
-            self.users = previous;
-            return Err(error);
+        if let Some(path) = self.path.clone() {
+            let outcome = lock_path_file(&path).and_then(|_lock| self.write());
+            if let Err(error) = outcome {
+                self.users = previous;
+                return Err(error);
+            }
         }
         Ok(true)
     }
@@ -307,17 +308,7 @@ impl UserBase {
         F: FnOnce(&mut BTreeMap<String, User>) -> Result<(), NorthError>,
     {
         if let Some(path) = self.path.clone() {
-            let mut lock_name = path.as_os_str().to_os_string();
-            lock_name.push(".verrou");
-            let lock = PathBuf::from(lock_name);
-            let lock_file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(&lock)
-                .map_err(|e| io_error(&lock, e))?;
-            lock_file.lock().map_err(|e| io_error(&lock, e))?;
+            let _lock_file = lock_path_file(&path)?;
             let mut current = UserBase::open(&path)?;
             action(&mut current.users)?;
             current.write()?;
@@ -622,6 +613,19 @@ fn verify_phc_load(text: &str) -> Result<(), ()> {
     }
     Ok(())
 }
+fn lock_path_file(path: &Path) -> Result<File, NorthError> {
+    let mut lock_name = path.as_os_str().to_os_string();
+    lock_name.push(".verrou");
+    let lock = PathBuf::from(lock_name);
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&lock)
+        .map_err(|e| io_error(&lock, e))?;
+    lock_file.lock().map_err(|e| io_error(&lock, e))?;
+    Ok(lock_file)
+}
+
 fn clean_expired_temporary(parent: &Path) {
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
@@ -1345,5 +1349,58 @@ mod tests {
             auth.verify_password("oper", "nouveau-secret-valide", addr, Listener::Restconf)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn replace_from_bytes_rolls_back_on_io_error_and_serializes_concurrent_writers() {
+        // Missing parent directory forces lock_path_file / write I/O error and verifies in-memory rollback.
+        let missing_dir = std::env::temp_dir().join(format!(
+            "nos-users-missing-parent-{}-{}",
+            std::process::id(),
+            TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let broken_path = missing_dir.join("sub").join("utilisateurs.json");
+        let mut base = UserBase::open(&broken_path).unwrap();
+        let mut alice = UserBase::empty();
+        alice.create("alice", "secret-alice-robuste").unwrap();
+        let alice_bytes = alice.to_replicated_bytes().unwrap();
+        assert!(base.replace_from_bytes(&alice_bytes).is_err());
+        assert!(base.list_entries().is_empty());
+
+        // Concurrent writers sharing one utilisateurs.json must never delete each other's .tmp file.
+        let dir = std::env::temp_dir().join(format!(
+            "nos-users-concurrent-{}-{}",
+            std::process::id(),
+            TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let shared_path = dir.join("utilisateurs.json");
+        let mut bob = UserBase::empty();
+        bob.create("bob", "secret-bob-robuste").unwrap();
+        let bob_bytes = bob.to_replicated_bytes().unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for idx in 0..8usize {
+            let p = shared_path.clone();
+            let b = Arc::clone(&barrier);
+            let p1 = alice_bytes.clone();
+            let p2 = bob_bytes.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for round in 0..10usize {
+                    let mut db = UserBase::open(&p).unwrap();
+                    let payload = if (idx + round) % 2 == 0 { &p1 } else { &p2 };
+                    db.replace_from_bytes(payload).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let final_db = UserBase::open(&shared_path).unwrap();
+        let entries = final_db.list_entries();
+        assert!(entries == vec!["alice".to_owned()] || entries == vec!["bob".to_owned()]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

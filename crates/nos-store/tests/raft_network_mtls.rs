@@ -71,8 +71,9 @@ impl RaftRpcHandler for EchoRpcHandler {
         &self,
         _from_node_id: u64,
         _term: u64,
+        target_node_id: u64,
     ) -> Result<bool, StorageError> {
-        self.transfers.fetch_add(1, Ordering::Relaxed);
+        self.transfers.fetch_add(target_node_id, Ordering::Relaxed);
         Ok(true)
     }
 }
@@ -184,14 +185,14 @@ async fn mtls_full_rpc_roundtrip_over_ip_san() -> Result<(), Box<dyn Error>> {
         .await?;
     assert_eq!(snap_resp.vote, openraft::Vote::new_committed(1, 1));
 
-    let accepted = net.send_transfer_leadership(2, &addr, 1).await?;
+    let accepted = net.send_transfer_leadership(2, &addr, 1, 2).await?;
     assert!(accepted);
     assert!(net.peer_reachability(2).is_some_and(|(_, ok)| ok));
 
     assert_eq!(handler.votes.load(Ordering::Relaxed), 1);
     assert_eq!(handler.appends.load(Ordering::Relaxed), 2);
     assert_eq!(handler.snapshots.load(Ordering::Relaxed), 4096);
-    assert_eq!(handler.transfers.load(Ordering::Relaxed), 1);
+    assert_eq!(handler.transfers.load(Ordering::Relaxed), 2);
 
     // Oversized snapshot chunk rejected locally before network send.
     let huge_err = net

@@ -426,11 +426,12 @@ pub trait RaftRpcHandler: Send + Sync + 'static {
         request: openraft::raft::InstallSnapshotRequest<TypeConfigNos>,
     ) -> Result<openraft::raft::InstallSnapshotResponse<u64>, StorageError>;
 
-    /// Processes an incoming leadership transfer request (`TimeoutNow` equivalent).
+    /// Processes an incoming leadership transfer request (`TimeoutNow` / quiet-peer coordination).
     async fn handle_transfer_leadership(
         &self,
         from_node_id: u64,
         term: u64,
+        target_node_id: u64,
     ) -> Result<bool, StorageError>;
 }
 
@@ -789,12 +790,13 @@ impl RaftNetwork {
         }
     }
 
-    /// Sends a `TransferLeadership` RPC asking `target_id` to campaign immediately.
+    /// Sends a `TransferLeadership` RPC coordinating a leadership handoff toward `designated_leader`.
     pub async fn send_transfer_leadership(
         &self,
         target_id: u64,
         target_address: &str,
         term: u64,
+        designated_leader: u64,
     ) -> Result<bool, StorageError> {
         let mut client = match self.connect_and_handshake(target_id, target_address).await {
             Ok(c) => c,
@@ -808,6 +810,7 @@ impl RaftNetwork {
             client.transfer_leadership(Request::new(proto::TransferLeadershipRequest {
                 from_node_id: self.node_id,
                 term,
+                target_node_id: designated_leader,
             })),
         )
         .await;
@@ -1050,8 +1053,13 @@ impl proto::transport_raft_server::TransportRaft for ServiceRaft {
         if req.from_node_id == 0 || req.from_node_id == self.node_id {
             return Err(Status::permission_denied("invalid transfer origin"));
         }
+        let target = if req.target_node_id == 0 {
+            self.node_id
+        } else {
+            req.target_node_id
+        };
         let accepted = handler
-            .handle_transfer_leadership(req.from_node_id, req.term)
+            .handle_transfer_leadership(req.from_node_id, req.term, target)
             .await
             .map_err(storage_error_to_status)?;
         Ok(Response::new(proto::TransferLeadershipResponse {
@@ -1360,6 +1368,119 @@ mod tests {
             .into_inner();
         assert_eq!(ok_resp.version_min, 1);
         assert_eq!(ok_resp.version_max, 1);
+        Ok(())
+    }
+
+    struct CaptureTransferHandler {
+        recorded: Mutex<Vec<(u64, u64, u64)>>,
+        accept: bool,
+    }
+
+    #[tonic::async_trait]
+    impl RaftRpcHandler for CaptureTransferHandler {
+        async fn handle_append_entries(
+            &self,
+            _request: openraft::raft::AppendEntriesRequest<TypeConfigNos>,
+        ) -> Result<openraft::raft::AppendEntriesResponse<u64>, StorageError> {
+            Err(StorageError::ReadOnly)
+        }
+
+        async fn handle_vote(
+            &self,
+            _request: openraft::raft::VoteRequest<u64>,
+        ) -> Result<openraft::raft::VoteResponse<u64>, StorageError> {
+            Err(StorageError::ReadOnly)
+        }
+
+        async fn handle_install_snapshot(
+            &self,
+            _request: openraft::raft::InstallSnapshotRequest<TypeConfigNos>,
+        ) -> Result<openraft::raft::InstallSnapshotResponse<u64>, StorageError> {
+            Err(StorageError::ReadOnly)
+        }
+
+        async fn handle_transfer_leadership(
+            &self,
+            from_node_id: u64,
+            term: u64,
+            target_node_id: u64,
+        ) -> Result<bool, StorageError> {
+            self.recorded
+                .lock()
+                .unwrap()
+                .push((from_node_id, term, target_node_id));
+            Ok(self.accept)
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_leadership_rpc_validates_origin_and_forwards_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use proto::transport_raft_server::TransportRaft;
+
+        let no_handler = ServiceRaft {
+            cluster_name: "c1".to_owned(),
+            node_id: 2,
+            handler: None,
+        };
+        assert!(
+            no_handler
+                .transfer_leadership(Request::new(proto::TransferLeadershipRequest {
+                    from_node_id: 1,
+                    term: 3,
+                    target_node_id: 2,
+                }))
+                .await
+                .is_err_and(|s| s.code() == tonic::Code::Unimplemented)
+        );
+
+        let handler = Arc::new(CaptureTransferHandler {
+            recorded: Mutex::new(Vec::new()),
+            accept: true,
+        });
+        let svc = ServiceRaft {
+            cluster_name: "c1".to_owned(),
+            node_id: 2,
+            handler: Some(handler.clone()),
+        };
+
+        for bad_origin in [0_u64, 2_u64] {
+            assert!(
+                svc.transfer_leadership(Request::new(proto::TransferLeadershipRequest {
+                    from_node_id: bad_origin,
+                    term: 5,
+                    target_node_id: 2,
+                }))
+                .await
+                .is_err_and(|s| s.code() == tonic::Code::PermissionDenied)
+            );
+        }
+
+        // Legacy target_node_id == 0 defaults to local node_id (2); explicit target is preserved.
+        let r1 = svc
+            .transfer_leadership(Request::new(proto::TransferLeadershipRequest {
+                from_node_id: 1,
+                term: 5,
+                target_node_id: 0,
+            }))
+            .await?
+            .into_inner();
+        assert!(r1.accepted);
+
+        let r2 = svc
+            .transfer_leadership(Request::new(proto::TransferLeadershipRequest {
+                from_node_id: 1,
+                term: 6,
+                target_node_id: 4,
+            }))
+            .await?
+            .into_inner();
+        assert!(r2.accepted);
+
+        assert_eq!(
+            *handler.recorded.lock().unwrap(),
+            vec![(1, 5, 2), (1, 6, 4)]
+        );
         Ok(())
     }
 }

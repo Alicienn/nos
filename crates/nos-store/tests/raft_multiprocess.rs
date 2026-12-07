@@ -628,9 +628,21 @@ async fn openraft_fourth_node_snapshot_catchup_audit_transfer_and_readonly()
     assert!(matches!(ro_err, Err(StorageError::ReadOnly)));
     clusters[leader].define_read_only(false).await?;
 
-    // Transfer leadership explicitly to node 2.
+    // Transfer leadership deterministically across two distinct 4-voter targets (third_pos -> follower_pos).
+    let third_pos = (leader + 2) % 3;
+    let third_id = initial_pairs[third_pos].id;
+    clusters[leader].transfer_leader(Some(third_id)).await?;
+    let first_dl = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < first_dl {
+        if clusters[third_pos].status().role == Role::Leader {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(clusters[third_pos].status().role, Role::Leader);
+
     let target_id = initial_pairs[follower_pos].id;
-    clusters[leader].transfer_leader(Some(target_id)).await?;
+    clusters[third_pos].transfer_leader(Some(target_id)).await?;
     let transfer_dl = Instant::now() + Duration::from_secs(6);
     while Instant::now() < transfer_dl {
         if clusters[follower_pos].status().role == Role::Leader {
