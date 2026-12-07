@@ -2549,6 +2549,9 @@ async fn execute(
             let mut plan = match c.core.prepare_plan(&ident, modifications).await {
                 Ok(x) => x,
                 Err(e) => {
+                    if let Some(rpc) = cluster_not_leader_error(&e) {
+                        return (Err(rpc), None);
+                    }
                     if matches!(
                         &e,
                         crate::errors::NorthError::Protocol {
@@ -3602,7 +3605,49 @@ fn extract_txn_error(e: &crate::errors::NorthError) -> Option<&nos_txn::errors::
     }
 }
 
+fn cluster_not_leader_error(e: &crate::errors::NorthError) -> Option<JsonRpcError> {
+    match e {
+        crate::errors::NorthError::Protocol {
+            app_tag: Some(tag),
+            info,
+            message,
+            ..
+        } if matches!(tag.as_str(), "not-leader" | "step-leader") => {
+            let leader = info
+                .iter()
+                .find(|(k, _)| k == "leader")
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty() && v != "unknown");
+            Some(JsonRpcError {
+                code: -32010,
+                type_: "cluster.not_leader".to_owned(),
+                message: message.clone(),
+                data: json!({ "leader": leader }),
+            })
+        }
+        crate::errors::NorthError::Storage(se) => match se.as_ref() {
+            nos_store::errors::StorageError::LeaderStep { known_leader } => Some(JsonRpcError {
+                code: -32010,
+                type_: "cluster.not_leader".to_owned(),
+                message: se.to_string(),
+                data: json!({ "leader": known_leader }),
+            }),
+            nos_store::errors::StorageError::QuorumLost => Some(JsonRpcError {
+                code: -32010,
+                type_: "cluster.not_leader".to_owned(),
+                message: se.to_string(),
+                data: json!({ "leader": serde_json::Value::Null }),
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
+    if let Some(rpc) = cluster_not_leader_error(&e) {
+        return rpc;
+    }
     if matches!(
         &e,
         crate::errors::NorthError::Protocol {
@@ -3672,6 +3717,9 @@ fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
 }
 
 fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
+    if let Some(rpc) = cluster_not_leader_error(&e) {
+        return rpc;
+    }
     if let Some(txn) = extract_txn_error(&e) {
         if let nos_txn::errors::TxnError::ValidationDenied(report) = txn {
             let errors = report

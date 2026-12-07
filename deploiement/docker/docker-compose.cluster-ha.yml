@@ -1,0 +1,63 @@
+# 3-node OpenRaft High-Availability cluster topology over mutual TLS gRPC.
+# Ephemeral certificates and configs are generated at runtime by `gen-cluster-certs.sh`
+# inside `${NOS_CLUSTER_HA_DIR}` (never committed to Git).
+services:
+  nos-1:
+    image: nos-server:essai
+    restart: unless-stopped
+    volumes:
+      - "${NOS_CLUSTER_HA_DIR:?set NOS_CLUSTER_HA_DIR via gen-cluster-certs.sh}/nos-1:/run/nos-tls:ro"
+      - "${NOS_CLUSTER_HA_DIR:?set NOS_CLUSTER_HA_DIR via gen-cluster-certs.sh}/nos-1/config.yaml:/etc/nos/config.yaml:ro"
+      - nos-ha-1-data:/var/lib/nos
+    ports:
+      - "127.0.0.1:18888:8888"
+      - "127.0.0.1:1830:830"
+      - "127.0.0.1:12024:2024"
+      - "127.0.0.1:19464:9464"
+    networks:
+      nos-cluster-net:
+        ipv4_address: 172.28.55.11
+
+  nos-2:
+    image: nos-server:essai
+    restart: unless-stopped
+    volumes:
+      - "${NOS_CLUSTER_HA_DIR:?set NOS_CLUSTER_HA_DIR via gen-cluster-certs.sh}/nos-2:/run/nos-tls:ro"
+      - "${NOS_CLUSTER_HA_DIR:?set NOS_CLUSTER_HA_DIR via gen-cluster-certs.sh}/nos-2/config.yaml:/etc/nos/config.yaml:ro"
+      - nos-ha-2-data:/var/lib/nos
+    ports:
+      - "127.0.0.1:28888:8888"
+      - "127.0.0.1:2830:830"
+      - "127.0.0.1:22024:2024"
+      - "127.0.0.1:29464:9464"
+    networks:
+      nos-cluster-net:
+        ipv4_address: 172.28.55.12
+
+  nos-3:
+    image: nos-server:essai
+    restart: unless-stopped
+    volumes:
+      - "${NOS_CLUSTER_HA_DIR:?set NOS_CLUSTER_HA_DIR via gen-cluster-certs.sh}/nos-3:/run/nos-tls:ro"
+      - "${NOS_CLUSTER_HA_DIR:?set NOS_CLUSTER_HA_DIR via gen-cluster-certs.sh}/nos-3/config.yaml:/etc/nos/config.yaml:ro"
+      - nos-ha-3-data:/var/lib/nos
+    ports:
+      - "127.0.0.1:38888:8888"
+      - "127.0.0.1:3830:830"
+      - "127.0.0.1:32024:2024"
+      - "127.0.0.1:39464:9464"
+    networks:
+      nos-cluster-net:
+        ipv4_address: 172.28.55.13
+
+networks:
+  nos-cluster-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.55.0/24
+
+volumes:
+  nos-ha-1-data:
+  nos-ha-2-data:
+  nos-ha-3-data:

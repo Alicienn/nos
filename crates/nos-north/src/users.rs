@@ -173,7 +173,7 @@ static ARGON2_COUNTER: AtomicU64 = AtomicU64::new(0);
 static FAKE_FINGERPRINT: OnceLock<Option<String>> = OnceLock::new();
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct User {
     fingerprint: String,
     keys: Vec<String>,
@@ -232,81 +232,51 @@ impl UserBase {
 
     fn do_load(&mut self) -> Result<(), NorthError> {
         let path = match &self.path {
-            Some(p) => p,
+            Some(p) => p.clone(),
             None => return Ok(()),
         };
-        let meta = fs::metadata(path).map_err(|e| io_error(path, e))?;
-        if meta.len() > 4 * 1024 * 1024 {
-            return Err(io_reason(path, "user database larger than 4 MiB"));
+        let meta = fs::metadata(&path).map_err(|e| io_error(&path, e))?;
+        if meta.len() > USERS_BYTES_MAX as u64 {
+            return Err(io_reason(&path, "user database larger than 4 MiB"));
         }
-        let file = File::open(path).map_err(|e| io_error(path, e))?;
+        let file = File::open(&path).map_err(|e| io_error(&path, e))?;
         let mut bytes = Vec::new();
-        file.take(4 * 1024 * 1024 + 1)
+        file.take(USERS_BYTES_MAX as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|e| io_error(path, e))?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| io_reason(path, "users base unreadable or corrupted"))?;
-        let object_value = value
-            .as_object()
-            .ok_or_else(|| io_reason(path, "users base corrupted"))?;
-        if object_value
-            .get("version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(1)
-        {
-            return Err(io_reason(path, "unknown users base version"));
-        }
-        let lines = object_value
-            .get("utilisateurs")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| io_reason(path, "corrupted user list"))?;
-        let mut users = BTreeMap::new();
-        for line in lines {
-            let name = line
-                .get("nom")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| io_reason(path, "user name missing"))?;
-            validate_name(name)
-                .map_err(|_| io_reason(path, "invalid user name in the database"))?;
-            let fingerprint = line
-                .get("empreinte")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| io_reason(path, "fingerprint missing from the database"))?;
-            verify_phc_load(fingerprint)
-                .map_err(|_| io_reason(path, "corrupted fingerprint in the database"))?;
-            let json_keys = line
-                .get("cles")
-                .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| io_reason(path, "corrupted keys in the database"))?;
-            if json_keys.len() > PUBLIC_KEYS_MAX {
-                return Err(io_reason(path, "too many keys in the database"));
-            }
-            let mut keys = Vec::new();
-            for key in json_keys {
-                let text = key
-                    .as_str()
-                    .ok_or_else(|| io_reason(path, "corrupted key in the database"))?;
-                parse_key(text)
-                    .map_err(|_| io_reason(path, "corrupted public key in the database"))?;
-                keys.push(text.to_owned());
-            }
-            if users
-                .insert(
-                    name.to_owned(),
-                    User {
-                        fingerprint: fingerprint.to_owned(),
-                        keys,
-                    },
-                )
-                .is_some()
-            {
-                return Err(io_reason(path, "duplicate user name in the database"));
-            }
-        }
-        self.users = users;
+            .map_err(|e| io_error(&path, e))?;
+        self.users = parse_users_bytes(&bytes, &path)?;
         self.modification = meta.modified().ok();
         self.size = Some(meta.len());
         Ok(())
+    }
+
+    /// Encodes the user database (Argon2id PHC hashes and SSH public keys) as replicated JSON bytes.
+    pub fn to_replicated_bytes(&self) -> Result<Vec<u8>, NorthError> {
+        let path = self
+            .path
+            .as_deref()
+            .unwrap_or_else(|| Path::new("<replicated-users>"));
+        encode_users_bytes(&self.users, path)
+    }
+
+    /// Replaces the user database from replicated JSON bytes, persisting atomically when file-backed.
+    pub fn replace_from_bytes(&mut self, bytes: &[u8]) -> Result<bool, NorthError> {
+        let label = self
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("<replicated-users>"));
+        let parsed = parse_users_bytes(bytes, &label)?;
+        if self.users == parsed {
+            return Ok(false);
+        }
+        let previous = std::mem::replace(&mut self.users, parsed);
+        if self.path.is_some()
+            && let Err(error) = self.write()
+        {
+            self.users = previous;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// Reloads the file if its date or size changed since the last read.
@@ -364,15 +334,7 @@ impl UserBase {
         let Some(path) = self.path.as_ref() else {
             return Ok(());
         };
-        let lines: Vec<serde_json::Value> = self
-            .users
-            .iter()
-            .map(
-                |(name, u)| serde_json::json!({"nom":name,"empreinte":u.fingerprint,"cles":u.keys}),
-            )
-            .collect();
-        let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"utilisateurs":lines}))
-            .map_err(|_| io_reason(path, "cannot encode the user database"))?;
+        let bytes = encode_users_bytes(&self.users, path)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -565,6 +527,81 @@ impl std::fmt::Debug for UserBase {
     }
 }
 
+const USERS_BYTES_MAX: usize = 4 * 1024 * 1024;
+
+fn encode_users_bytes(users: &BTreeMap<String, User>, path: &Path) -> Result<Vec<u8>, NorthError> {
+    let lines: Vec<serde_json::Value> = users
+        .iter()
+        .map(|(name, u)| serde_json::json!({"nom":name,"empreinte":u.fingerprint,"cles":u.keys}))
+        .collect();
+    serde_json::to_vec(&serde_json::json!({"version":1,"utilisateurs":lines}))
+        .map_err(|_| io_reason(path, "cannot encode the user database"))
+}
+
+fn parse_users_bytes(bytes: &[u8], path: &Path) -> Result<BTreeMap<String, User>, NorthError> {
+    if bytes.len() > USERS_BYTES_MAX {
+        return Err(io_reason(path, "user database larger than 4 MiB"));
+    }
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| io_reason(path, "users base unreadable or corrupted"))?;
+    let object_value = value
+        .as_object()
+        .ok_or_else(|| io_reason(path, "users base corrupted"))?;
+    if object_value
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+    {
+        return Err(io_reason(path, "unknown users base version"));
+    }
+    let lines = object_value
+        .get("utilisateurs")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| io_reason(path, "corrupted user list"))?;
+    let mut users = BTreeMap::new();
+    for line in lines {
+        let name = line
+            .get("nom")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| io_reason(path, "user name missing"))?;
+        validate_name(name).map_err(|_| io_reason(path, "invalid user name in the database"))?;
+        let fingerprint = line
+            .get("empreinte")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| io_reason(path, "fingerprint missing from the database"))?;
+        verify_phc_load(fingerprint)
+            .map_err(|_| io_reason(path, "corrupted fingerprint in the database"))?;
+        let json_keys = line
+            .get("cles")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| io_reason(path, "corrupted keys in the database"))?;
+        if json_keys.len() > PUBLIC_KEYS_MAX {
+            return Err(io_reason(path, "too many keys in the database"));
+        }
+        let mut keys = Vec::new();
+        for key in json_keys {
+            let text = key
+                .as_str()
+                .ok_or_else(|| io_reason(path, "corrupted key in the database"))?;
+            parse_key(text).map_err(|_| io_reason(path, "corrupted public key in the database"))?;
+            keys.push(text.to_owned());
+        }
+        if users
+            .insert(
+                name.to_owned(),
+                User {
+                    fingerprint: fingerprint.to_owned(),
+                    keys,
+                },
+            )
+            .is_some()
+        {
+            return Err(io_reason(path, "duplicate user name in the database"));
+        }
+    }
+    Ok(users)
+}
+
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).into()
@@ -709,6 +746,9 @@ fn insert_cached_key(cache: &mut PasswordCacheEntries, key: [u8; 32], value: [u8
     cache.0.insert(key, (Instant::now(), value));
 }
 
+/// External reload callback invoked by [`LocalAuthenticator`] to pull replicated user state.
+pub type ExternalReloadHook = Arc<dyn Fn(&mut UserBase) -> Result<bool, NorthError> + Send + Sync>;
+
 /// Local authenticator for passwords, SSH keys and client certificates.
 pub struct LocalAuthenticator {
     base: Arc<RwLock<UserBase>>,
@@ -723,8 +763,40 @@ pub struct LocalAuthenticator {
     waiters: Mutex<usize>,
     signal: Condvar,
     last_reread: Mutex<Instant>,
+    external_reload: Option<ExternalReloadHook>,
 }
 impl LocalAuthenticator {
+    /// Attaches a callback that synchronizes [`UserBase`] from a replicated store during reloads.
+    pub fn with_external_reload(mut self, hook: ExternalReloadHook) -> Self {
+        self.external_reload = Some(hook);
+        self
+    }
+
+    /// Forces an immediate reload of the user database (disk and external hook) and clears the password cache on change.
+    pub fn invalidate_and_reload(&self) -> Result<bool, NorthError> {
+        {
+            let mut last = self
+                .last_reread
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *last = Instant::now();
+        }
+        let mut base = self
+            .base
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = base.reload_if_modified()?;
+        if let Some(hook) = &self.external_reload
+            && hook(&mut base)?
+        {
+            changed = true;
+        }
+        if changed {
+            self.clear_cache();
+        }
+        Ok(changed)
+    }
+
     /// Creates a local authenticator, with a bounded cache and adjustable hashing concurrency.
     pub fn new(
         base: Arc<RwLock<UserBase>>,
@@ -773,6 +845,7 @@ impl LocalAuthenticator {
             waiters: Mutex::new(0),
             signal: Condvar::new(),
             last_reread: Mutex::new(reread_instant_initial(Instant::now())),
+            external_reload: None,
         })
     }
     fn not_initialized(
@@ -794,6 +867,7 @@ impl LocalAuthenticator {
             waiters: Mutex::new(0),
             signal: Condvar::new(),
             last_reread: Mutex::new(Instant::now()),
+            external_reload: None,
         }
     }
     fn clear_cache(&self) {
@@ -814,19 +888,15 @@ impl LocalAuthenticator {
         h.finalize().into()
     }
     fn reload(&self) -> Result<(), NorthError> {
-        let mut last = self
-            .last_reread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.elapsed() >= Duration::from_secs(1) {
-            *last = Instant::now();
-            let mut base = self
-                .base
-                .write()
+        let should_reload = {
+            let last = self
+                .last_reread
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if base.reload_if_modified()? {
-                self.clear_cache();
-            }
+            last.elapsed() >= Duration::from_secs(1)
+        };
+        if should_reload {
+            self.invalidate_and_reload()?;
         }
         Ok(())
     }
@@ -1175,5 +1245,105 @@ mod tests {
         let duration = start.elapsed();
         assert!(fingerprint.is_ok());
         eprintln!("WP425 Argon2id hashing for {PASSWORD_MAX} bytes in release: {duration:?}");
+    }
+
+    #[test]
+    fn replicated_bytes_roundtrip_idempotence_and_bounds() {
+        let path = std::env::temp_dir().join(format!(
+            "nos-users-replicated-{}-{}.json",
+            std::process::id(),
+            TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_file(&path);
+
+        let mut source = UserBase::empty();
+        source.create("alice", "mot-de-passe-alice-123").unwrap();
+        let ssh_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti alice@test";
+        source.add_public_key("alice", ssh_key).unwrap();
+        let encoded = source.to_replicated_bytes().unwrap();
+
+        let mut target = UserBase::open(&path).unwrap();
+        assert!(target.replace_from_bytes(&encoded).unwrap());
+        assert!(!target.replace_from_bytes(&encoded).unwrap());
+        assert_eq!(target.list_entries(), vec!["alice".to_owned()]);
+        assert!(target.known_public_key("alice", ssh_key));
+        assert!(UserBase::verify_fingerprint(
+            target.fingerprint("alice").as_deref(),
+            "mot-de-passe-alice-123"
+        ));
+
+        let reopened = UserBase::open(&path).unwrap();
+        assert_eq!(reopened.list_entries(), vec!["alice".to_owned()]);
+        assert!(reopened.known_public_key("alice", ssh_key));
+
+        // Corrupted payload leaves in-memory state untouched.
+        assert!(
+            target
+                .replace_from_bytes(b"{\"version\":2,\"utilisateurs\":[]}")
+                .is_err()
+        );
+        assert_eq!(target.list_entries(), vec!["alice".to_owned()]);
+
+        // Boundary check on USERS_BYTES_MAX (exact limit parses past size gate, +1 rejected).
+        let mut exact = b"{\"version\":1,\"utilisateurs\":[]}".to_vec();
+        exact.resize(USERS_BYTES_MAX, b' ');
+        assert!(parse_users_bytes(&exact, Path::new("exact.json")).is_ok());
+        let mut over = exact;
+        over.push(b' ');
+        assert!(target.replace_from_bytes(&over).is_err());
+        assert_eq!(target.list_entries(), vec!["alice".to_owned()]);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn external_reload_hook_updates_users_and_invalidates_password_cache() {
+        let mut initial = UserBase::empty();
+        initial.create("oper", "ancien-secret-valide").unwrap();
+        let shared_base = Arc::new(RwLock::new(initial));
+
+        let mut updated = UserBase::empty();
+        updated.create("oper", "nouveau-secret-valide").unwrap();
+        let replicated_payload = Arc::new(Mutex::new(updated.to_replicated_bytes().unwrap()));
+        let hook_payload = Arc::clone(&replicated_payload);
+
+        let auth = LocalAuthenticator::try_new(
+            Arc::clone(&shared_base),
+            Vec::new(),
+            Duration::from_secs(60),
+            2,
+        )
+        .unwrap();
+
+        // Populate password cache before installing the external reload hook.
+        let addr: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(
+            auth.verify_password("oper", "ancien-secret-valide", addr, Listener::Restconf)
+                .is_ok()
+        );
+        {
+            let c = auth.cache.lock().unwrap();
+            assert_eq!(c.0.len(), 1);
+        }
+
+        let auth = auth.with_external_reload(Arc::new(move |base| {
+            let bytes = hook_payload.lock().unwrap().clone();
+            base.replace_from_bytes(&bytes)
+        }));
+
+        assert!(auth.invalidate_and_reload().unwrap());
+        {
+            let c = auth.cache.lock().unwrap();
+            assert!(c.0.is_empty());
+        }
+        assert!(!auth.invalidate_and_reload().unwrap());
+        assert!(
+            auth.verify_password("oper", "ancien-secret-valide", addr, Listener::Restconf)
+                .is_err()
+        );
+        assert!(
+            auth.verify_password("oper", "nouveau-secret-valide", addr, Listener::Restconf)
+                .is_ok()
+        );
     }
 }

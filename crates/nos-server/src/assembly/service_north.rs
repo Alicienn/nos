@@ -1763,7 +1763,7 @@ impl ServerCore {
         if format == nos_north::tls::DryRunPreviewFormat::Cli && entries.is_empty() {
             let server_pair = if let Some(pair) = private_server_preview {
                 Some(pair)
-            } else if let Some(bytes) = shared_server_plan {
+            } else if let Some(Some(bytes)) = shared_server_plan {
                 let before = self.running_server_config_tree()?;
                 let env = format!(
                     "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{}</data>",

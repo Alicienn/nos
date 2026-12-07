@@ -45,6 +45,14 @@ use nos_services::memory::{DATA_ANNEX_PREFIX, IdInstance, MEMORY_ANNEX_PREFIX, S
 
 /// Versioned server configuration stored as a single commit annex.
 const SERVER_CONFIG_ANNEX_KEY: &str = "server_configuration";
+/// Prefix of replicated device YANG schema bundles in the store annexes.
+const SCHEMA_BUNDLE_ANNEX_PREFIX: &str = "schemas/bundle/";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ReplicatedSchemaBundle {
+    xml_library: String,
+    modules: Vec<(String, String)>,
+}
 
 /// Adds every node in `source` to `target` while preserving unrelated siblings already present.
 fn merge_tree_contents(
@@ -249,6 +257,9 @@ pub struct ServerCore {
     /// rollback-annex-only candidate commits), keyed by the synthetic northbound plan identifier.
     server_config_plans: Mutex<HashMap<nos_txn::tracked::IdTransaction, Option<Vec<u8>>>>,
     cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
+    cluster_name: Mutex<String>,
+    cluster_redirect_writes: std::sync::atomic::AtomicBool,
+    cluster_peer_restconf: Mutex<HashMap<String, String>>,
     /// Commit queue of the `nos-lsa` operations (WP1009), started on the first call.
     lower_queue: tokio::sync::OnceCell<Arc<LowerQueue>>,
     /// Validated global commit queue settings used for ordinary and LSA lower commits.
@@ -562,12 +573,22 @@ impl ServerCore {
                 }
             });
         }
+        let mut default_package_modules = vec!["nos-kickers".to_owned()];
+        if schema_server.module_ref("nos-resource-manager").is_some() {
+            default_package_modules.push("nos-resource-manager".to_owned());
+        }
+        if schema_server.module_ref("nos-onboarding").is_some() {
+            default_package_modules.push("nos-onboarding".to_owned());
+        }
+        if schema_server.module_ref("nos-cluster").is_some() {
+            default_package_modules.push("nos-cluster".to_owned());
+        }
         Self {
             server,
             schema_server,
             nacm_equipements: None,
             sources_yang,
-            package_modules: vec!["nos-kickers".to_owned(), "nos-resource-manager".to_owned()],
+            package_modules: default_package_modules,
             cli_host_name: None,
             northbound_locks: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
@@ -580,6 +601,9 @@ impl ServerCore {
             plans_candidate_expired: Mutex::new(BTreeSet::new()),
             server_config_plans: Mutex::new(HashMap::new()),
             cluster_node: Mutex::new(None),
+            cluster_name: Mutex::new(String::new()),
+            cluster_redirect_writes: std::sync::atomic::AtomicBool::new(false),
+            cluster_peer_restconf: Mutex::new(HashMap::new()),
             lower_queue: tokio::sync::OnceCell::new(),
             queue_settings: Mutex::new(nos_txn::commit_queue::QueueSettings::default()),
             top_labels: crate::lsa_durable::DurableLabels::new(
@@ -621,6 +645,14 @@ impl ServerCore {
                 self.package_modules.push(builtin.to_owned());
             }
         }
+        if self.schema_server.module_ref("nos-cluster").is_some()
+            && !self
+                .package_modules
+                .iter()
+                .any(|module| module == "nos-cluster")
+        {
+            self.package_modules.push("nos-cluster".to_owned());
+        }
         self
     }
 
@@ -638,18 +670,190 @@ impl ServerCore {
 
     /// Attaches the Raft node before the northbound gates are opened.
     pub fn attach_cluster(&self, node: Arc<crate::cluster::ClusterNode>) {
+        self.server.attach_cluster_node(Arc::clone(&node));
         *self
             .cluster_node
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(node);
     }
 
+    /// Attaches the Raft node and spawns a background demotion listener that purges uncommitted
+    /// candidate edits and northbound locks whenever this node transitions to follower.
+    pub fn attach_cluster_arc(self: &Arc<Self>, node: Arc<crate::cluster::ClusterNode>) {
+        self.attach_cluster(Arc::clone(&node));
+        if tokio::runtime::Handle::try_current().is_ok()
+            && let Ok(mut rx) = node.subscribe_events()
+        {
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(nos_store::replication::ClusterEvent::BecomesFollower { .. }) => {
+                            let Some(core) = weak.upgrade() else {
+                                break;
+                            };
+                            core.purge_uncommitted_candidates();
+                        }
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if weak.strong_count() == 0 {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+    }
+
+    /// Returns the attached Raft cluster node, if configured.
+    pub fn cluster_node(&self) -> Option<Arc<crate::cluster::ClusterNode>> {
+        self.cluster_node
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Clears uncommitted RAM candidate datastores, prepared plans, and northbound locks.
+    pub fn purge_uncommitted_candidates(&self) {
+        self.candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        *self
+            .server_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .server
+            .server_candidate_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .service_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.inventory_ned_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.rollback_annexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.northbound_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.multi_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.service_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.invalidate_candidate_plans();
+    }
+
+    /// Configures the cluster name and optional RESTCONF `307 Temporary Redirect` policy for
+    /// Follower write requests (`redirect_writes` + per-member `advertise_restconf` base URLs).
+    pub fn set_cluster_redirect_policy(
+        &self,
+        cluster_name: String,
+        redirect_writes: bool,
+        peer_restconf: HashMap<String, String>,
+    ) {
+        *self
+            .cluster_name
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = cluster_name;
+        self.cluster_redirect_writes
+            .store(redirect_writes, Ordering::Release);
+        *self
+            .cluster_peer_restconf
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = peer_restconf;
+    }
+
+    fn enrich_cluster_redirect_error(&self, error: NorthError) -> NorthError {
+        if !self.cluster_redirect_writes.load(Ordering::Acquire) {
+            return error;
+        }
+        let NorthError::Protocol {
+            error_type,
+            label,
+            path,
+            message,
+            app_tag: Some(tag),
+            mut info,
+        } = error
+        else {
+            return error;
+        };
+        if tag != "not-leader" {
+            return NorthError::Protocol {
+                error_type,
+                label,
+                path,
+                message,
+                app_tag: Some(tag),
+                info,
+            };
+        }
+        if info.iter().any(|(k, _)| k == "redirect-base") {
+            return NorthError::Protocol {
+                error_type,
+                label,
+                path,
+                message,
+                app_tag: Some(tag),
+                info,
+            };
+        }
+        let map = self
+            .cluster_peer_restconf
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut redirect_url = info
+            .iter()
+            .find(|(k, _)| k == "leader")
+            .and_then(|(_, leader)| map.get(leader).cloned());
+        if redirect_url.is_none()
+            && let Some(node) = self.cluster_node()
+            && let Some(leader) = node.status().leader
+        {
+            redirect_url = map
+                .get(&leader.id.to_string())
+                .or_else(|| map.get(&leader.address))
+                .cloned();
+        }
+        if let Some(url) = redirect_url {
+            info.push(("redirect-base".to_owned(), url));
+        }
+        NorthError::Protocol {
+            error_type,
+            label,
+            path,
+            message,
+            app_tag: Some(tag),
+            info,
+        }
+    }
+
     fn keep_cluster_write(&self) -> Result<(), NorthError> {
         let node = self
             .cluster_node
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        refuse_if_follower(node.as_deref())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let outcome = refuse_if_follower(node.as_deref())
+            .map_err(|err| self.enrich_cluster_redirect_error(err));
+        if outcome.is_err() {
+            self.purge_uncommitted_candidates();
+        }
+        outcome
     }
 
     /// What a client may see of a tree it read: the leaves its NACM rules hide are removed
@@ -3202,6 +3406,13 @@ impl nos_north::tls::Core for ServerCore {
                             self.server.operational_state_tree(&self.schema_server)?;
                         merge_tree_contents(&mut tree, &operational)
                             .map_err(|error| NorthError::Data(Box::new(error)))?;
+                        if let Some(node) = self.cluster_node() {
+                            crate::cluster_admin::project_cluster_state_tree(
+                                &self.schema_server,
+                                &mut tree,
+                                &node.status(),
+                            )?;
+                        }
                         Ok(Some(tree))
                     }
                     .await
@@ -3417,7 +3628,10 @@ impl nos_north::tls::Core for ServerCore {
                     }
                     let pending_onb = self.pending_onboarding_candidate();
                     let has_rollback_annexes = !self.rollback_annex_writes()?.is_empty();
-                    if !pending_onb.is_empty() && server_config_write.is_none() && !has_rollback_annexes {
+                    if !pending_onb.is_empty()
+                        && server_config_write.is_none()
+                        && !has_rollback_annexes
+                    {
                         return self.register_onboarding_plan(pending_onb, true);
                     }
                     if server_config_write.is_some() || has_rollback_annexes {
@@ -4488,6 +4702,7 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, ()> {
         let identity = identity.clone();
         Box::pin(async move {
+            self.keep_cluster_write()?;
             let Some(session) = identity.session else {
                 return Err(NorthError::Protocol {
                     error_type: nos_north::errors::ErrorType::Protocol,
@@ -4834,6 +5049,26 @@ impl nos_north::tls::Core for ServerCore {
                     };
                     self.commit_queue_operation_internal(operation).await?;
                     return Ok(None);
+                }
+                if device.is_none()
+                    && matches!(op_module.as_deref(), None | Some("nos-cluster"))
+                {
+                    let cluster_name = self
+                        .cluster_name
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    if let Some(out) = crate::cluster_admin::execute_cluster_yang_rpc(
+                        &self.schema_server,
+                        self.cluster_node().as_ref(),
+                        &cluster_name,
+                        &entry,
+                    )
+                    .await
+                    .map_err(|e| self.enrich_cluster_redirect_error(e))?
+                    {
+                        return Ok(out);
+                    }
                 }
                 if device.is_none()
                     && matches!(op_module.as_deref(), None | Some("nos-server"))
@@ -7735,6 +7970,7 @@ pub struct Server {
     yang_file_max_mib: u64,
     compiled_schemas: onboarding::CompiledSchemaCache,
     master_key_override: Mutex<Option<Arc<MasterKey>>>,
+    cache_schemas_dir: PathBuf,
     cache: CacheSchemas,
     schemas: Mutex<SchemasState>,
     locks: LockManager,
@@ -7767,6 +8003,14 @@ pub struct Server {
     /// Lower nodes whose kept copy is behind: the two-stage queue changed them without writing the
     /// copy. The value is the number of the latest element that touched the node.
     lsa_dirty: Mutex<BTreeMap<DeviceId, u64>>,
+    /// Attached Raft cluster node for southbound fencing and user replication.
+    cluster_node: Mutex<Option<Arc<crate::cluster::ClusterNode>>>,
+    /// Shared user database synchronized with `"aaa/users_v1"`.
+    synced_users: Mutex<Option<Arc<std::sync::RwLock<nos_north::users::UserBase>>>>,
+    /// Shared northbound authenticator invalidated when `"aaa/users_v1"` updates.
+    synced_auth: Mutex<Option<Arc<nos_north::users::LocalAuthenticator>>>,
+    /// Optional deterministic pre-write southbound fencing hook for HA integration tests.
+    pre_southbound_write_hook: Mutex<Option<crate::cluster::PreSouthboundWriteHook>>,
 }
 
 #[derive(Default)]
@@ -8381,6 +8625,7 @@ impl Server {
             yang_file_max_mib: configuration.yang_file_max_mib,
             compiled_schemas: onboarding::CompiledSchemaCache::default(),
             master_key_override: Mutex::new(None),
+            cache_schemas_dir: configuration.cache_schemas.clone(),
             cache,
             schemas: Mutex::new(SchemasState::default()),
             locks: LockManager::new(),
@@ -8410,7 +8655,303 @@ impl Server {
             resource_rpc_lock: tokio::sync::Mutex::new(()),
             lsa_top: Mutex::new(None),
             lsa_dirty: Mutex::new(BTreeMap::new()),
+            cluster_node: Mutex::new(None),
+            synced_users: Mutex::new(None),
+            synced_auth: Mutex::new(None),
+            pre_southbound_write_hook: Mutex::new(None),
         })
+    }
+
+    /// Attaches the local Raft node to this server so southbound NETCONF connectors and replicated
+    /// user mutations enforce leader lease and term fencing.
+    pub fn attach_cluster_node(&self, node: Arc<crate::cluster::ClusterNode>) {
+        *self
+            .cluster_node
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(node);
+    }
+
+    /// Returns the attached Raft cluster node, if configured.
+    pub fn cluster_node(&self) -> Option<Arc<crate::cluster::ClusterNode>> {
+        self.cluster_node
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Attaches the live [`nos_north::users::UserBase`] and [`nos_north::users::LocalAuthenticator`]
+    /// so replicated commits immediately refresh authentication state.
+    pub fn attach_user_authenticator(
+        &self,
+        base: Arc<std::sync::RwLock<nos_north::users::UserBase>>,
+        auth: Arc<nos_north::users::LocalAuthenticator>,
+    ) {
+        *self
+            .synced_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(base);
+        *self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(auth);
+    }
+
+    /// Installs or clears a deterministic callback fired right before each mutating southbound RPC.
+    pub fn set_pre_southbound_write_hook(
+        &self,
+        hook: Option<crate::cluster::PreSouthboundWriteHook>,
+    ) {
+        *self
+            .pre_southbound_write_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    /// Wraps a southbound [`NetconfConnector`] with the active Raft leader fencing token (`term` +
+    /// quorum lease) when running inside a cluster.
+    pub fn fenced_connector(
+        &self,
+        inner: NetconfConnector,
+    ) -> Result<crate::cluster::FencedNetconfConnector<NetconfConnector>, NorthError> {
+        let hook = self
+            .pre_southbound_write_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(node) = self.cluster_node() {
+            let token = node.token().map_err(adapt_cluster_error)?;
+            Ok(
+                crate::cluster::FencedNetconfConnector::fenced(inner, node, token.term)
+                    .with_pre_write_hook(hook),
+            )
+        } else {
+            Ok(crate::cluster::FencedNetconfConnector::unfenced(inner).with_pre_write_hook(hook))
+        }
+    }
+
+    /// Replicates a device YANG schema bundle (`"schemas/bundle/<fingerprint>"`) through Raft when
+    /// running in a cluster so followers and joining nodes can decode commits and compile plans
+    /// without contacting the device over `<get-schema>`.
+    fn replicate_schema_bundle_if_needed(
+        &self,
+        schema: &Arc<YangContext>,
+        author: &str,
+    ) -> Result<(), NorthError> {
+        if self.cluster_node().is_none() {
+            return Ok(());
+        }
+        let fp = schema.fingerprint();
+        let annex_key = format!("{SCHEMA_BUNDLE_ANNEX_PREFIX}{fp}");
+        if self
+            .store
+            .read_annex(&annex_key)
+            .map_err(|e| NorthError::Storage(Box::new(e)))?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let module_names: BTreeSet<String> = schema
+            .modules_ref()
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let mut primary = Vec::new();
+        let mut extras = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&self.cache_schemas_dir) {
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if !(fname.ends_with(".yang") || fname.ends_with(".yin")) {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let stem = fname.split(['@', '.']).next().unwrap_or("");
+                if module_names.contains(stem) {
+                    primary.push((fname, content));
+                } else {
+                    extras.push((fname, content));
+                }
+            }
+        }
+        let mut total_bytes: usize = primary
+            .iter()
+            .map(|(k, v)| k.len().saturating_add(v.len()))
+            .sum();
+        for (fname, content) in extras {
+            let added = fname.len().saturating_add(content.len());
+            if total_bytes.saturating_add(added) > 3 * 1024 * 1024 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(added);
+            primary.push((fname, content));
+        }
+        let bundle = ReplicatedSchemaBundle {
+            xml_library: schema.xml_library(),
+            modules: primary,
+        };
+        let payload = yaml_serde::to_string(&bundle)
+            .map_err(|e| NorthError::Usage {
+                message: format!("cannot serialize schema bundle: {e}"),
+            })?
+            .into_bytes();
+        let mut tx = self
+            .store
+            .writing()
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        tx.add(nos_store::engine::DeviceChange::Annex {
+            key: annex_key,
+            bytes: Some(payload),
+        })
+        .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        tx.validate(author.to_owned(), format!("schemas: replicate {fp}"), now())
+            .map_err(|e| NorthError::Storage(Box::new(e)))?;
+        Ok(())
+    }
+
+    fn hydrate_schema_bundle_bytes(
+        &self,
+        fp_hint: Option<&SchemaFingerprint>,
+        raw: &[u8],
+    ) -> Option<Arc<YangContext>> {
+        let bundle: ReplicatedSchemaBundle = yaml_serde::from_slice(raw).ok()?;
+        std::fs::create_dir_all(&self.cache_schemas_dir).ok()?;
+        for (fname, content) in &bundle.modules {
+            if fname.is_empty()
+                || fname.len() > 255
+                || fname.contains(['/', '\\', '\0'])
+                || fname.contains("..")
+                || !(fname.ends_with(".yang") || fname.ends_with(".yin"))
+            {
+                continue;
+            }
+            let dst = self.cache_schemas_dir.join(fname);
+            if !dst.is_file() {
+                write_atomic(&dst, content.as_bytes());
+            }
+        }
+        let set =
+            ModuleSet::from_library_xml(bundle.xml_library.as_bytes(), "ietf-datastores:running")
+                .ok()?;
+        let compile = ContextBuilder::from_set(&set, &self.cache)
+            .ok()?
+            .compile()
+            .ok()?;
+        let ctx = Arc::new(compile);
+        let actual_fp = ctx.fingerprint();
+        if std::fs::create_dir_all(self.folder_libraries()).is_ok() {
+            let fp_path = self.schema_fingerprint_path(&actual_fp);
+            if !fp_path.is_file() {
+                write_atomic(&fp_path, bundle.xml_library.as_bytes());
+            }
+        }
+        let canonical = {
+            let mut state = self.lock_schemas();
+            Arc::clone(
+                state
+                    .by_fingerprint
+                    .entry(actual_fp)
+                    .or_insert_with(|| Arc::clone(&ctx)),
+            )
+        };
+        if fp_hint.is_none_or(|expected| *expected == actual_fp) {
+            Some(canonical)
+        } else {
+            None
+        }
+    }
+
+    fn hydrate_schema_from_store(
+        &self,
+        fingerprint: &SchemaFingerprint,
+    ) -> Option<Arc<YangContext>> {
+        let annex_key = format!("{SCHEMA_BUNDLE_ANNEX_PREFIX}{fingerprint}");
+        let raw = self.store.read_annex(&annex_key).ok().flatten()?;
+        self.hydrate_schema_bundle_bytes(Some(fingerprint), &raw)
+    }
+
+    fn hydrate_all_schema_bundles_from_store(&self) {
+        let Ok(keys) = self.store.annex_keys(SCHEMA_BUNDLE_ANNEX_PREFIX) else {
+            return;
+        };
+        for key in keys {
+            if let Ok(Some(raw)) = self.store.read_annex(&key) {
+                let _ = self.hydrate_schema_bundle_bytes(None, &raw);
+            }
+        }
+    }
+
+    /// Reloads all in-memory caches derived from replicated store annexes (`ServiceMemory`,
+    /// `Inventory` device profiles/NED schemas, server candidate cache, and `"aaa/users_v1"`).
+    pub fn reload_replicated_state(&self) {
+        *self
+            .memory_services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .server_candidate_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.hydrate_all_schema_bundles_from_store();
+        let inventory = Inventory::on(&self.store);
+        if let Ok(devices) = inventory.list_entries() {
+            let live_names: BTreeSet<String> = devices.iter().map(|d| d.id.to_string()).collect();
+            {
+                let mut profiles = self
+                    .schemas_services
+                    .profiles
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                profiles.retain(|name, _| live_names.contains(name));
+                for device in &devices {
+                    profiles.insert(device.id.to_string(), device.profile.clone());
+                }
+            }
+            {
+                let mut ned_ids = self
+                    .schemas_services
+                    .ned_ids
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                ned_ids.retain(|name, _| live_names.contains(name));
+                for device in &devices {
+                    if let Ok(Some(ned_id)) = inventory.ned_id(&device.id) {
+                        ned_ids.insert(device.id.to_string(), ned_id);
+                    } else {
+                        ned_ids.remove(device.id.as_str());
+                    }
+                }
+            }
+            {
+                self.schemas_services
+                    .by_device
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .retain(|name, _| live_names.contains(name));
+            }
+            for device in &devices {
+                if let Some(profile) = self.profiles.obtain(&device.profile) {
+                    let _ = self.obtain_or_rebuild_schema(device, profile);
+                }
+            }
+        }
+        let synced_auth = self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(auth) = synced_auth {
+            let _ = auth.invalidate_and_reload();
+        } else {
+            let users_path = self.data.join("utilisateurs.json");
+            let _ = crate::users_sync::sync_users_at_boot(&self.store, &users_path);
+        }
     }
 
     /// Attaches the LSA wiring of a top node. Services, `device` commands and the queue of the
@@ -8520,6 +9061,29 @@ impl Server {
         self.resume_transactions("systeme", false)
             .await
             .map_err(|e| anyhow::anyhow!("resuming unfinished transactions at startup : {e}"))
+    }
+
+    /// Reloads replicated caches and resolves unfinished transactions upon becoming Raft leader,
+    /// retrying briefly when an evicted leader's closing NETCONF session momentarily holds a
+    /// device datastore lock.
+    pub async fn conclude_leader_intentions(
+        &self,
+    ) -> Result<nos_txn::transaction::ResumptionReport> {
+        self.reload_replicated_state();
+        for attempt in 0_u8..10 {
+            let report = self.resume_at_startup().await?;
+            let has_transient_unresolved = report.manual_changes.is_empty()
+                && report.transactions.iter().any(|tx| {
+                    tx.devices.iter().any(|(_, issue)| {
+                        *issue == nos_txn::transaction::IssueResumption::ToResolve
+                    })
+                });
+            if !has_transient_unresolved || attempt == 9 {
+                return Ok(report);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        }
+        self.resume_at_startup().await
     }
 
     /// The audit log of the server.
@@ -8769,6 +9333,11 @@ impl Server {
 
     /// Persists the pending changes of the J7 alarm table.
     pub fn persist_alarms_j7(&self) -> Result<usize> {
+        if let Some(node) = self.cluster_node()
+            && (!node.is_ready_for_writes() || node.status().read_only)
+        {
+            return Ok(0);
+        }
         self.table_alarms
             .persist()
             .map_err(|_| anyhow::anyhow!("cannot persist the alarm table"))
@@ -9021,6 +9590,10 @@ impl Server {
         if let Some(ctx) = found {
             return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx));
         }
+        if let Some(ctx) = self.hydrate_schema_from_store(&fp) {
+            return Ok(self.record_schema(&eq.id, eq.capabilities.clone(), ctx));
+        }
+        self.hydrate_all_schema_bundles_from_store();
 
         let builder = ContextBuilder::from_set(&set, &self.cache).map_err(|source| {
             Box::new(DeviceError::Models {
@@ -9238,11 +9811,13 @@ impl Server {
         }
 
         let schema = res_schema.map_err(|e| NorthError::Device(Box::new(e)))?;
+        let recorded = self.record_schema(&eq.id, caps.clone(), schema);
+        self.replicate_schema_bundle_if_needed(&recorded, author)?;
         Inventory::on(&self.store)
             .memorize_capabilities(&eq.id, &caps, author, now())
             .map_err(|e| NorthError::Device(Box::new(e)))?;
 
-        Ok(self.record_schema(&eq.id, caps, schema))
+        Ok(recorded)
     }
 
     async fn ensure_device_ready(&self, id: &DeviceId, author: &str) -> Result<(), NorthError> {
@@ -9386,6 +9961,9 @@ impl Server {
                 }
             }
         };
+
+        let schema = self.record_schema(&eq.id, caps_session.clone(), schema);
+        self.replicate_schema_bundle_if_needed(&schema, author)?;
 
         let mut settings = session.settings().cloned();
         if profile.name == nos_connect::profile::NED_ID_DEFAULT_PROFILE
@@ -9673,7 +10251,7 @@ impl Server {
             .flatten()
             .map(|stored| stored.tree)
             .unwrap_or_else(|| DataTree::new(Arc::clone(&schema)));
-        let connector = NetconfConnector::per_profile(effective_profile);
+        let connector = self.fenced_connector(NetconfConnector::per_profile(effective_profile))?;
         let options = OptionsApplication {
             fingerprint_expected: fingerprint,
             timestamp: now(),
@@ -9753,6 +10331,10 @@ impl Server {
                     .or_insert_with(|| Arc::clone(&ctx)),
             );
             return Some(canonical_form);
+        }
+
+        if let Some(ctx) = self.hydrate_schema_from_store(fingerprint) {
+            return Some(ctx);
         }
 
         let devices = match Inventory::on(&self.store).list_entries() {
@@ -12334,7 +12916,9 @@ impl TransactionExecutor for Server {
                 });
             }
         }
-        let connector = NetconfConnector::new();
+        let connector = self
+            .fenced_connector(NetconfConnector::new())
+            .map_err(|e| memory_storage_error(e.to_string()))?;
         let clock = SystemClock;
         let rules_actor = crate::operations_j7::actor_for_author(&options.author)
             .or_else(|| crate::operations_j7::actor_for_author("nos-server"));
@@ -13896,58 +14480,141 @@ impl nos_north::commands::UsersEngine for Server {
         &self,
     ) -> impl std::future::Future<Output = Result<Vec<String>, NorthError>> + Send {
         std::future::ready(
-            nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-                .map(|base| base.list_entries()),
+            crate::users_sync::read_authoritative_users(
+                &self.store,
+                &self.data.join("utilisateurs.json"),
+            )
+            .map(|base| base.list_entries()),
         )
     }
 
-    fn add_user(
-        &self,
-        name: &str,
-        password: &str,
-    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-            .and_then(|mut base| base.create(name, password));
-        std::future::ready(outcome)
+    async fn add_user(&self, name: &str, password: &str) -> Result<(), NorthError> {
+        let name_owned = name.to_owned();
+        let password_owned = password.to_owned();
+        let shared_base = self
+            .synced_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let shared_auth = self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        crate::users_sync::mutate_users_replicated(
+            Arc::clone(&self.store),
+            self.data.join("utilisateurs.json"),
+            self.cluster_node(),
+            shared_base,
+            shared_auth,
+            "nos-server",
+            &format!("aaa: add user {name}"),
+            move |base| base.create(&name_owned, &password_owned),
+        )
+        .await
     }
 
-    fn delete_user(
-        &self,
-        name: &str,
-    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-            .and_then(|mut base| base.delete(name));
-        std::future::ready(outcome)
+    async fn delete_user(&self, name: &str) -> Result<(), NorthError> {
+        let name_owned = name.to_owned();
+        let shared_base = self
+            .synced_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let shared_auth = self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        crate::users_sync::mutate_users_replicated(
+            Arc::clone(&self.store),
+            self.data.join("utilisateurs.json"),
+            self.cluster_node(),
+            shared_base,
+            shared_auth,
+            "nos-server",
+            &format!("aaa: delete user {name}"),
+            move |base| base.delete(&name_owned),
+        )
+        .await
     }
 
-    fn change_user_password(
-        &self,
-        name: &str,
-        password: &str,
-    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-            .and_then(|mut base| base.change_password(name, password));
-        std::future::ready(outcome)
+    async fn change_user_password(&self, name: &str, password: &str) -> Result<(), NorthError> {
+        let name_owned = name.to_owned();
+        let password_owned = password.to_owned();
+        let shared_base = self
+            .synced_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let shared_auth = self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        crate::users_sync::mutate_users_replicated(
+            Arc::clone(&self.store),
+            self.data.join("utilisateurs.json"),
+            self.cluster_node(),
+            shared_base,
+            shared_auth,
+            "nos-server",
+            &format!("aaa: update password for {name}"),
+            move |base| base.change_password(&name_owned, &password_owned),
+        )
+        .await
     }
 
-    fn add_user_key(
-        &self,
-        name: &str,
-        openssh_key: &str,
-    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-            .and_then(|mut base| base.add_public_key(name, openssh_key));
-        std::future::ready(outcome)
+    async fn add_user_key(&self, name: &str, openssh_key: &str) -> Result<(), NorthError> {
+        let name_owned = name.to_owned();
+        let key_owned = openssh_key.to_owned();
+        let shared_base = self
+            .synced_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let shared_auth = self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        crate::users_sync::mutate_users_replicated(
+            Arc::clone(&self.store),
+            self.data.join("utilisateurs.json"),
+            self.cluster_node(),
+            shared_base,
+            shared_auth,
+            "nos-server",
+            &format!("aaa: add public key for {name}"),
+            move |base| base.add_public_key(&name_owned, &key_owned),
+        )
+        .await
     }
 
-    fn delete_user_key(
-        &self,
-        name: &str,
-        fingerprint: &str,
-    ) -> impl std::future::Future<Output = Result<(), NorthError>> + Send {
-        let outcome = nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-            .and_then(|mut base| base.delete_public_key(name, fingerprint));
-        std::future::ready(outcome)
+    async fn delete_user_key(&self, name: &str, fingerprint: &str) -> Result<(), NorthError> {
+        let name_owned = name.to_owned();
+        let fp_owned = fingerprint.to_owned();
+        let shared_base = self
+            .synced_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let shared_auth = self
+            .synced_auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        crate::users_sync::mutate_users_replicated(
+            Arc::clone(&self.store),
+            self.data.join("utilisateurs.json"),
+            self.cluster_node(),
+            shared_base,
+            shared_auth,
+            "nos-server",
+            &format!("aaa: delete public key for {name}"),
+            move |base| base.delete_public_key(&name_owned, &fp_owned),
+        )
+        .await
     }
 
     fn list_user_keys(
@@ -13955,8 +14622,11 @@ impl nos_north::commands::UsersEngine for Server {
         name: &str,
     ) -> impl std::future::Future<Output = Result<Vec<String>, NorthError>> + Send {
         std::future::ready(
-            nos_north::users::UserBase::open(&self.data.join("utilisateurs.json"))
-                .and_then(|base| base.public_keys(name)),
+            crate::users_sync::read_authoritative_users(
+                &self.store,
+                &self.data.join("utilisateurs.json"),
+            )
+            .and_then(|base| base.public_keys(name)),
         )
     }
 }
@@ -14787,7 +15457,7 @@ impl TransactionsEngine for Server {
         author: &str,
     ) -> Result<nos_txn::transaction::TransactionReport, NorthError> {
         let start = std::time::Instant::now();
-        let connector = NetconfConnector::new();
+        let connector = self.fenced_connector(NetconfConnector::new())?;
         let clock = SystemClock;
         let rules_actor = crate::operations_j7::actor_for_author(author)
             .or_else(|| crate::operations_j7::actor_for_author("nos-server"));
@@ -14842,7 +15512,7 @@ impl TransactionsEngine for Server {
         message: Option<&str>,
         author: &str,
     ) -> Result<ConfirmationReport, NorthError> {
-        let connector = NetconfConnector::new();
+        let connector = self.fenced_connector(NetconfConnector::new())?;
         let clock = SystemClock;
         let mut ctx = TransactionContext::new(&self.store, &connector, &self.locks, self, &clock)
             .with_audit(&self.audit_log)
@@ -16871,34 +17541,35 @@ pub fn refuse_if_follower(node: Option<&crate::cluster::ClusterNode>) -> Result<
     adapt_result_guards_cluster(node.refuse_if_follower())
 }
 
-fn adapt_result_guards_cluster(
-    outcome: Result<(), crate::cluster::ClusterError>,
-) -> Result<(), NorthError> {
-    match outcome {
-        Ok(()) => Ok(()),
-        Err(crate::cluster::ClusterError::LeaderStep { known_leader }) => {
+pub(crate) fn adapt_cluster_error(error: crate::cluster::ClusterError) -> NorthError {
+    match error {
+        crate::cluster::ClusterError::LeaderStep { known_leader } => {
             let leader = known_leader.unwrap_or_else(|| "unknown".to_owned());
-            Err(NorthError::Protocol {
+            NorthError::Protocol {
                 error_type: nos_north::errors::ErrorType::Application,
                 label: nos_north::errors::ErrorLabel::OperationFailed,
                 path: None,
                 message: format!("operation impossible, resource unavailable; leader : {leader}"),
                 app_tag: Some("not-leader".to_owned()),
                 info: vec![("leader".to_owned(), leader)],
-            })
+            }
         }
-        Err(crate::cluster::ClusterError::Storage(error)) => {
-            Err(NorthError::Storage(Box::new(error)))
-        }
-        Err(_) => Err(NorthError::Protocol {
+        crate::cluster::ClusterError::Storage(error) => NorthError::Storage(Box::new(error)),
+        _ => NorthError::Protocol {
             error_type: nos_north::errors::ErrorType::Application,
             label: nos_north::errors::ErrorLabel::OperationFailed,
             path: None,
             message: "operation impossible, cluster quorum unavailable".to_owned(),
             app_tag: Some("not-leader".to_owned()),
             info: Vec::new(),
-        }),
+        },
     }
+}
+
+fn adapt_result_guards_cluster(
+    outcome: Result<(), crate::cluster::ClusterError>,
+) -> Result<(), NorthError> {
+    outcome.map_err(adapt_cluster_error)
 }
 
 /// Binds a control Unix socket with a private directory and rights limited to the user.

@@ -67,7 +67,28 @@ pub fn build_authenticator_from_section(
         4,
     )
     .context("initializing LocalAuthenticator")?;
-    let local_arc: Arc<dyn Authenticator> = Arc::new(local);
+    build_authenticator_with_local_and_observer(auth, Arc::new(local), observer)
+}
+
+/// Wraps a pre-configured [`LocalAuthenticator`] (such as one wired with Raft cluster user-base
+/// replication hooks) inside the enterprise [`CompositeAuthenticator`] configured by `j4`.
+pub fn build_authenticator_with_local(
+    j4: &ConfigurationJ4,
+    local: Arc<LocalAuthenticator>,
+) -> Result<Arc<dyn Authenticator>> {
+    build_authenticator_with_local_and_observer(
+        &j4.authentication,
+        local,
+        Arc::new(ServerAaaObserver),
+    )
+}
+
+fn build_authenticator_with_local_and_observer(
+    auth: &AuthenticationJ4,
+    local: Arc<LocalAuthenticator>,
+    observer: Arc<dyn AaaObserver>,
+) -> Result<Arc<dyn Authenticator>> {
+    let local_arc: Arc<dyn Authenticator> = local;
 
     let oidc = match &auth.oidc {
         Some(cfg) => Some(Arc::new(

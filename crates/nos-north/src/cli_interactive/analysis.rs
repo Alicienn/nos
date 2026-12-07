@@ -1212,6 +1212,17 @@ pub fn complete_now(
             "CLI command",
             ProposalKind::Command,
         );
+        if context.mode == ModeCli::Operational
+            && schema_server.module_ref("nos-cluster").is_some()
+            && "cluster".starts_with(&path_prefix)
+        {
+            props.push(Proposal {
+                text: "cluster".to_owned(),
+                help: Some("Cluster administration".to_owned()),
+                kind: ProposalKind::Command,
+            });
+            props.sort_by(|a, b| a.text.cmp(&b.text));
+        }
         if context.mode == ModeCli::Configuration {
             let schema_local = if context
                 .position
@@ -1358,23 +1369,58 @@ pub fn complete_now(
     }
     let has_do = first == "do" && context.mode == ModeCli::Configuration;
     if has_do && complete.len() == 1 {
-        return prop_words(
-            [
-                "configure",
-                "devices",
-                "exit",
-                "help",
-                "quit",
-                "services",
-                "show",
-            ]
-            .into_iter()
-            .filter(|x| x.starts_with(&path_prefix))
-            .map(str::to_owned)
-            .collect(),
-            "CLI command",
-            ProposalKind::Command,
-        );
+        let mut words: Vec<String> = [
+            "configure",
+            "devices",
+            "exit",
+            "help",
+            "quit",
+            "services",
+            "show",
+        ]
+        .into_iter()
+        .filter(|x| x.starts_with(&path_prefix))
+        .map(str::to_owned)
+        .collect();
+        if schema_server.module_ref("nos-cluster").is_some() && "cluster".starts_with(&path_prefix)
+        {
+            words.push("cluster".to_owned());
+            words.sort();
+        }
+        return prop_words(words, "CLI command", ProposalKind::Command);
+    }
+    if schema_server.module_ref("nos-cluster").is_some()
+        && ((context.mode == ModeCli::Operational && first == "cluster")
+            || (has_do && complete.get(1).is_some_and(|t| t.text == "cluster")))
+    {
+        let offset = usize::from(has_do);
+        let after = &complete[offset + 1..];
+        return match after.len() {
+            0 => prop_words(
+                [
+                    "add-node",
+                    "read-only",
+                    "remove-node",
+                    "transfer-leadership",
+                ]
+                .into_iter()
+                .filter(|w| w.starts_with(&path_prefix))
+                .map(str::to_owned)
+                .collect(),
+                "Cluster action",
+                ProposalKind::Command,
+            ),
+            1 if after[0].text == "read-only" => prop_words(
+                ["false", "true"]
+                    .into_iter()
+                    .filter(|w| w.starts_with(&path_prefix))
+                    .map(str::to_owned)
+                    .collect(),
+                "Enable or disable cluster read-only mode",
+                ProposalKind::DataValue,
+            ),
+            _ => vec![],
+        };
     }
     if has_do
         && complete.len() >= 2
@@ -1421,6 +1467,15 @@ pub fn complete_now(
                 "show command",
                 ProposalKind::Command,
             );
+            if schema_server.module_ref("nos-cluster").is_some()
+                && "cluster".starts_with(&path_prefix)
+            {
+                props.push(Proposal {
+                    text: "cluster".to_owned(),
+                    help: Some("Show Raft cluster status".to_owned()),
+                    kind: ProposalKind::Command,
+                });
+            }
             let scope_schema = if !has_do
                 && context
                     .position
@@ -1489,6 +1544,21 @@ pub fn complete_now(
                         ProposalKind::Command,
                     ),
                     _ => vec![],
+                };
+            }
+            "cluster" if schema_server.module_ref("nos-cluster").is_some() => {
+                return if after.len() == 1 {
+                    prop_words(
+                        ["status"]
+                            .into_iter()
+                            .filter(|w| w.starts_with(&path_prefix))
+                            .map(str::to_owned)
+                            .collect(),
+                        "Show Raft cluster status",
+                        ProposalKind::Command,
+                    )
+                } else {
+                    vec![]
                 };
             }
             "history" => {

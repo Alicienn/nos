@@ -124,6 +124,9 @@ struct MeasuresDay8 {
     node: String,
     delay: std::collections::BTreeMap<String, u64>,
     elections: u64,
+    term: u64,
+    peers_up: u64,
+    quorum: bool,
     elements: std::collections::BTreeMap<String, i64>,
     fleet_memory: u64,
     fleet_connections: i64,
@@ -173,6 +176,71 @@ pub fn observe_cluster_election() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     measures.elections = measures.elections.saturating_add(1);
+}
+
+/// Updates the current Raft term, reachable peer count, and quorum flag.
+pub fn observe_cluster_term_quorum(term: u64, peers_up: u64, quorum: bool) {
+    let mut measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    measures.term = term;
+    measures.peers_up = peers_up;
+    measures.quorum = quorum;
+}
+
+/// Synchronizes all Raft cluster Prometheus gauges from a [`nos_store::replication::ClusterStatus`] snapshot.
+pub fn observe_cluster_status(status: &nos_store::replication::ClusterStatus) {
+    let role = match status.role {
+        nos_store::replication::Role::Leader => "leader",
+        nos_store::replication::Role::Follower => "follower",
+        nos_store::replication::Role::Candidate => "candidate",
+        nos_store::replication::Role::Learner => "learner",
+        nos_store::replication::Role::Deactivated => "deactivated",
+    };
+    let voters_total = status
+        .members
+        .iter()
+        .filter(|m| !matches!(m.role, nos_store::replication::Role::Learner))
+        .count();
+    let reachable_voters = status
+        .members
+        .iter()
+        .filter(|m| {
+            !matches!(m.role, nos_store::replication::Role::Learner)
+                && (m.id == status.node_id || m.reachable)
+        })
+        .count();
+    let peers_up = status
+        .members
+        .iter()
+        .filter(|m| m.id != status.node_id && m.reachable)
+        .count() as u64;
+    let leader_reachable = status.leader.as_ref().is_some_and(|l| {
+        l.id == status.node_id || status.members.iter().any(|m| m.id == l.id && m.reachable)
+    });
+    let quorum = match status.role {
+        nos_store::replication::Role::Leader => {
+            voters_total > 0 && reachable_voters.saturating_mul(2) > voters_total
+        }
+        nos_store::replication::Role::Follower | nos_store::replication::Role::Learner => {
+            voters_total > 0 && leader_reachable
+        }
+        nos_store::replication::Role::Candidate | nos_store::replication::Role::Deactivated => {
+            false
+        }
+    };
+    let mut measures = measures_j8()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    measures.node = status.node_id.to_string();
+    measures.role = role.to_owned();
+    measures.term = status.term;
+    measures.peers_up = peers_up;
+    measures.quorum = quorum;
+    measures.delay.clear();
+    for member in status.members.iter().take(5) {
+        measures.delay.insert(member.id.to_string(), member.delay);
+    }
 }
 
 /// Updates the number of queue items for a stable state.
@@ -1129,14 +1197,39 @@ fn metrics_registry(
         Opts::new("nos_cluster_lag_entries", "Raft log lag per peer"),
         &["pair"],
     )?;
+    let replication_lag = GaugeVec::new(
+        Opts::new(
+            "nos_cluster_replication_lag",
+            "Raft replication lag in log entries per peer",
+        ),
+        &["pair"],
+    )?;
     for (pair, count) in &measures.delay {
         delay.with_label_values(&[pair]).set(*count as f64);
+        replication_lag
+            .with_label_values(&[pair])
+            .set(*count as f64);
     }
     let elections = prometheus::IntCounter::with_opts(Opts::new(
         "nos_cluster_elections_total",
         "Raft elections observed",
     ))?;
     elections.inc_by(measures.elections);
+    let cluster_term = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_cluster_term",
+        "Current Raft term observed by the local node",
+    ))?;
+    cluster_term.set(i64::try_from(measures.term).unwrap_or(i64::MAX));
+    let cluster_peers_up = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_cluster_peers_up",
+        "Number of reachable Raft peer nodes",
+    ))?;
+    cluster_peers_up.set(i64::try_from(measures.peers_up).unwrap_or(i64::MAX));
+    let cluster_quorum = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_cluster_quorum",
+        "1 when the Raft cluster currently has quorum and an active leader, 0 otherwise",
+    ))?;
+    cluster_quorum.set(i64::from(measures.quorum));
     let elements = prometheus::IntGaugeVec::new(
         Opts::new("nos_commit_queue_items", "Queue items per state"),
         &["state"],
@@ -1175,7 +1268,11 @@ fn metrics_registry(
     rss.set(i64::try_from(resident_memory_bytes().unwrap_or_default()).unwrap_or(i64::MAX));
     registry.register(Box::new(role))?;
     registry.register(Box::new(delay))?;
+    registry.register(Box::new(replication_lag))?;
     registry.register(Box::new(elections))?;
+    registry.register(Box::new(cluster_term))?;
+    registry.register(Box::new(cluster_peers_up))?;
+    registry.register(Box::new(cluster_quorum))?;
     registry.register(Box::new(elements))?;
     registry.register(Box::new(memory_fleet))?;
     registry.register(Box::new(connections))?;
@@ -1914,5 +2011,74 @@ mod tests {
         task.abort();
         let _ = task.await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn observe_cluster_status_exports_live_raft_gauges() {
+        use nos_store::engine::CommitNumber;
+        use nos_store::replication::{ClusterStatus, LogState, NodeStatus, PairConfigure, Role};
+
+        let status = ClusterStatus {
+            node_id: 1,
+            role: Role::Leader,
+            leader: Some(PairConfigure {
+                id: 1,
+                address: "127.0.0.1:4571".to_owned(),
+                name: "ha".to_owned(),
+            }),
+            term: 9,
+            members: vec![
+                NodeStatus {
+                    id: 1,
+                    address: "127.0.0.1:4571".to_owned(),
+                    role: Role::Leader,
+                    log_state: LogState::ToSynced,
+                    delay: 0,
+                    reachable: true,
+                },
+                NodeStatus {
+                    id: 2,
+                    address: "127.0.0.1:4572".to_owned(),
+                    role: Role::Follower,
+                    log_state: LogState::ToSynced,
+                    delay: 3,
+                    reachable: true,
+                },
+                NodeStatus {
+                    id: 3,
+                    address: "127.0.0.1:4573".to_owned(),
+                    role: Role::Follower,
+                    log_state: LogState::Unreachable,
+                    delay: 11,
+                    reachable: false,
+                },
+            ],
+            connected: vec![1, 2],
+            last_applied: CommitNumber(14),
+            active_protocol: 2,
+            read_only: false,
+        };
+        observe_cluster_status(&status);
+        let reg = metrics_registry(&std::collections::BTreeMap::new()).expect("registry");
+        let mut buf = Vec::new();
+        TextEncoder::new()
+            .encode(&reg.gather(), &mut buf)
+            .expect("encode");
+        let text = String::from_utf8(buf).expect("utf8");
+        assert!(
+            text.contains("nos_cluster_role{node=\"1\",role=\"leader\"} 1"),
+            "{text}"
+        );
+        assert!(text.contains("nos_cluster_term 9"), "{text}");
+        assert!(text.contains("nos_cluster_peers_up 1"), "{text}");
+        assert!(text.contains("nos_cluster_quorum 1"), "{text}");
+        assert!(
+            text.contains("nos_cluster_lag_entries{pair=\"2\"} 3"),
+            "{text}"
+        );
+        assert!(
+            text.contains("nos_cluster_replication_lag{pair=\"2\"} 3"),
+            "{text}"
+        );
     }
 }

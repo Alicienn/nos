@@ -3,6 +3,7 @@
 pub mod aaa_wiring;
 pub mod assembly;
 pub mod cluster;
+pub mod cluster_admin;
 pub mod config;
 pub mod kickers;
 mod lsa_durable;
@@ -12,3 +13,4 @@ pub mod observability;
 pub mod operations_j7;
 pub mod server_schema;
 pub mod update;
+pub mod users_sync;

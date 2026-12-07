@@ -110,6 +110,11 @@ pub struct ClusterJ8 {
     pub authority: PathBuf,
     /// Raft timeouts.
     pub timeouts: ClusterTimeoutsJ8,
+    /// When enabled, RESTCONF mutating requests on a Follower respond with HTTP `307` toward the
+    /// advertised RESTCONF URL of the current Leader instead of `503`.
+    pub redirect_writes: bool,
+    /// Optional advertised HTTPS base URL (`https://host:port`) for this node's RESTCONF listener.
+    pub advertise_restconf: Option<String>,
 }
 
 /// Address of a peer member.
@@ -119,6 +124,8 @@ pub struct PairJ8 {
     pub id: u64,
     /// Address of the peer.
     pub address: SocketAddr,
+    /// Optional advertised HTTPS base URL (`https://host:port`) for this peer's RESTCONF listener.
+    pub advertise_restconf: Option<String>,
 }
 
 /// Configurable Raft timeouts.
@@ -520,12 +527,18 @@ struct ClusterYaml {
     authority: String,
     #[serde(default)]
     timeouts: ClusterTimeoutsYaml,
+    #[serde(default)]
+    redirect_writes: bool,
+    #[serde(default)]
+    advertise_restconf: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairYaml {
     id: u64,
     address: String,
+    #[serde(default)]
+    advertise_restconf: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1502,9 +1515,15 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                     if p.id == 0 || !ids.insert(p.id) || !addresses.insert(pair_address) {
                         bail!("cluster.pairs contains a duplicated identifier or address");
                     }
+                    let advertise_restconf = p
+                        .advertise_restconf
+                        .as_deref()
+                        .map(validate_advertise_restconf)
+                        .transpose()?;
                     Ok(PairJ8 {
                         id: p.id,
                         address: pair_address,
+                        advertise_restconf,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -1515,6 +1534,11 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             {
                 bail!("cluster.timeouts is invalid");
             }
+            let advertise_restconf = g
+                .advertise_restconf
+                .as_deref()
+                .map(validate_advertise_restconf)
+                .transpose()?;
             Ok(ClusterJ8 {
                 name: g.name,
                 node_id: g.node_id,
@@ -1530,6 +1554,8 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                     election_max_ms: g.timeouts.election_max_ms,
                     write_s: g.timeouts.write_s,
                 },
+                redirect_writes: g.redirect_writes,
+                advertise_restconf,
             })
         })
         .transpose()?;
@@ -2596,6 +2622,27 @@ fn verify_otlp_url(value: &str) -> Result<()> {
     }
 }
 
+fn validate_advertise_restconf(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        bail!("cluster.advertise_restconf must be a bounded HTTPS origin without whitespace");
+    }
+    let Some(authority) = trimmed.strip_prefix("https://") else {
+        bail!("cluster.advertise_restconf must start with https://");
+    };
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| matches!(c, '/' | '?' | '#' | '@'))
+    {
+        bail!("cluster.advertise_restconf must be an HTTPS origin (https://host[:port])");
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn choose_duration(
     option: Option<Duration>,
     env: Option<std::ffi::OsString>,
@@ -3485,6 +3532,64 @@ mod tests {
         std::fs::write(&cfg_file, bad_san_yaml).expect("bad san yaml");
         let err_san = format!("{:#}", load_j4(&cfg_file).expect_err("bad san rejected"));
         assert!(err_san.contains("certificate_rules.san"), "{err_san}");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cluster_redirect_writes_and_advertise_restconf_validation() {
+        let root = std::env::temp_dir().join(format!(
+            "nos-cfg-cluster-redir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("tmp root");
+        let cfg = root.join("cluster.yaml");
+
+        // Default fields keep backward compatibility when omitted.
+        let yaml_default = format!(
+            "version: 1\nschema_cache: {}\ncluster:\n  name: ha\n  node_id: 1\n  address: 127.0.0.1:4571\n  certificate: /tmp/c.pem\n  key: /tmp/k.pem\n  authority: /tmp/ca.pem\n  pairs:\n    - id: 2\n      address: 127.0.0.1:4572\n    - id: 3\n      address: 127.0.0.1:4573\n",
+            root.join("cache").display()
+        );
+        std::fs::write(&cfg, yaml_default).expect("write default");
+        let loaded_def = load_j4(&cfg).expect("load default");
+        let cl_def = loaded_def.j8.cluster.expect("cluster section");
+        assert!(!cl_def.redirect_writes);
+        assert_eq!(cl_def.advertise_restconf, None);
+        assert!(cl_def.pairs.iter().all(|p| p.advertise_restconf.is_none()));
+
+        // Explicit valid HTTPS origins normalize trailing slashes.
+        let yaml_opt = format!(
+            "version: 1\nschema_cache: {}\ncluster:\n  name: ha\n  node_id: 1\n  address: 127.0.0.1:4571\n  redirect_writes: true\n  advertise_restconf: https://nos-1.internal:8881/\n  certificate: /tmp/c.pem\n  key: /tmp/k.pem\n  authority: /tmp/ca.pem\n  pairs:\n    - id: 2\n      address: 127.0.0.1:4572\n      advertise_restconf: https://nos-2.internal:8882\n    - id: 3\n      address: 127.0.0.1:4573\n      advertise_restconf: https://172.28.55.13:8883/\n",
+            root.join("cache").display()
+        );
+        std::fs::write(&cfg, yaml_opt).expect("write opt");
+        let loaded_opt = load_j4(&cfg).expect("load opt");
+        let cl_opt = loaded_opt.j8.cluster.expect("cluster section");
+        assert!(cl_opt.redirect_writes);
+        assert_eq!(
+            cl_opt.advertise_restconf.as_deref(),
+            Some("https://nos-1.internal:8881")
+        );
+        assert_eq!(
+            cl_opt.pairs[0].advertise_restconf.as_deref(),
+            Some("https://nos-2.internal:8882")
+        );
+        assert_eq!(
+            cl_opt.pairs[1].advertise_restconf.as_deref(),
+            Some("https://172.28.55.13:8883")
+        );
+
+        // Plain HTTP or path-containing advertise_restconf is rejected.
+        for bad in [
+            "http://nos-1.internal:8881",
+            "https://nos-1.internal:8881/restconf",
+            "https://user@nos-1.internal:8881",
+        ] {
+            assert!(validate_advertise_restconf(bad).is_err(), "{bad} must fail");
+        }
 
         let _ = std::fs::remove_dir_all(root);
     }

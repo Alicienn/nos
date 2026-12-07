@@ -236,6 +236,93 @@ fn parse_resource_pools_show_command(
     }
 }
 
+enum ClusterCliCommand {
+    ShowStatus,
+    TransferLeadership(Option<u64>),
+    SetReadOnly(bool),
+    AddNode { id: u64, address: String },
+    RemoveNode { id: u64 },
+}
+
+fn parse_cluster_cli_command(effective_line: &str) -> Option<Result<ClusterCliCommand, String>> {
+    let words = effective_line.split_whitespace().collect::<Vec<_>>();
+    if words.len() >= 2
+        && words[0].eq_ignore_ascii_case("show")
+        && words[1].eq_ignore_ascii_case("cluster")
+    {
+        if words.len() == 2 || (words.len() == 3 && words[2].eq_ignore_ascii_case("status")) {
+            return Some(Ok(ClusterCliCommand::ShowStatus));
+        }
+        return Some(Err("usage: show cluster status".to_owned()));
+    }
+    if words
+        .first()
+        .is_none_or(|w| !w.eq_ignore_ascii_case("cluster"))
+    {
+        return None;
+    }
+    let Some(sub) = words.get(1) else {
+        return Some(Err(
+            "usage: cluster <transfer-leadership|read-only|add-node|remove-node> ...".to_owned(),
+        ));
+    };
+    if sub.eq_ignore_ascii_case("transfer-leadership") || sub.eq_ignore_ascii_case("transfer") {
+        match words.get(2..) {
+            Some([]) | None => Some(Ok(ClusterCliCommand::TransferLeadership(None))),
+            Some([target]) => match target.parse::<u64>().ok().filter(|n| *n > 0) {
+                Some(id) => Some(Ok(ClusterCliCommand::TransferLeadership(Some(id)))),
+                None => Some(Err(
+                    "usage: cluster transfer-leadership [<node-id>]".to_owned()
+                )),
+            },
+            Some([flag, target]) if flag.eq_ignore_ascii_case("--to") => {
+                match target.parse::<u64>().ok().filter(|n| *n > 0) {
+                    Some(id) => Some(Ok(ClusterCliCommand::TransferLeadership(Some(id)))),
+                    None => Some(Err(
+                        "usage: cluster transfer-leadership [<node-id>]".to_owned()
+                    )),
+                }
+            }
+            _ => Some(Err(
+                "usage: cluster transfer-leadership [<node-id>]".to_owned()
+            )),
+        }
+    } else if sub.eq_ignore_ascii_case("read-only") {
+        match words.get(2..) {
+            Some([val]) if matches!(val.to_ascii_lowercase().as_str(), "true" | "on") => {
+                Some(Ok(ClusterCliCommand::SetReadOnly(true)))
+            }
+            Some([val]) if matches!(val.to_ascii_lowercase().as_str(), "false" | "off") => {
+                Some(Ok(ClusterCliCommand::SetReadOnly(false)))
+            }
+            _ => Some(Err("usage: cluster read-only <true|false>".to_owned())),
+        }
+    } else if sub.eq_ignore_ascii_case("add-node") || sub.eq_ignore_ascii_case("add") {
+        match words.get(2..) {
+            Some([id_str, addr]) => match id_str.parse::<u64>().ok().filter(|n| *n > 0) {
+                Some(id) if !addr.trim().is_empty() => Some(Ok(ClusterCliCommand::AddNode {
+                    id,
+                    address: (*addr).to_owned(),
+                })),
+                _ => Some(Err("usage: cluster add-node <node-id> <ip:port>".to_owned())),
+            },
+            _ => Some(Err("usage: cluster add-node <node-id> <ip:port>".to_owned())),
+        }
+    } else if sub.eq_ignore_ascii_case("remove-node") || sub.eq_ignore_ascii_case("remove") {
+        match words.get(2..) {
+            Some([id_str]) => match id_str.parse::<u64>().ok().filter(|n| *n > 0) {
+                Some(id) => Some(Ok(ClusterCliCommand::RemoveNode { id })),
+                None => Some(Err("usage: cluster remove-node <node-id>".to_owned())),
+            },
+            _ => Some(Err("usage: cluster remove-node <node-id>".to_owned())),
+        }
+    } else {
+        Some(Err(
+            "usage: cluster <transfer-leadership|read-only|add-node|remove-node> ...".to_owned(),
+        ))
+    }
+}
+
 fn command_reserved_configuration(lower: &str) -> bool {
     lower == "abort"
         || lower == "rebase"
@@ -3529,6 +3616,22 @@ impl SessionCli {
         {
             return (self.show_resource_pools(query).await, false);
         }
+        if self
+            .listeners_context
+            .core
+            .schema_server()
+            .module_ref("nos-cluster")
+            .is_some()
+            && (self.context.mode == ModeCli::Operational
+                || had_do
+                || effective_lower.starts_with("show cluster"))
+            && let Some(cluster_cmd) = parse_cluster_cli_command(effective_line)
+        {
+            return (
+                self.run_cluster_cli_command(cluster_cmd, had_do).await,
+                false,
+            );
+        }
         if let Some(service_req) = parse_service_command(line, self.context.mode) {
             return (self.run_service_command(service_req).await, false);
         }
@@ -5466,6 +5569,164 @@ impl SessionCli {
         {
             Ok(text) => text.replace("\r\n", "\n").replace('\n', "\r\n"),
             Err(error) => format!("Error: {}\r\n", rendered_error(&error)),
+        }
+    }
+
+    async fn run_cluster_cli_command(
+        &self,
+        parsed: Result<ClusterCliCommand, String>,
+        had_do: bool,
+    ) -> String {
+        let cmd = match parsed {
+            Ok(c) => c,
+            Err(msg) => return format!("Error: {msg}\r\n"),
+        };
+        let core = &self.listeners_context.core;
+        let schema = core.schema_server();
+        match cmd {
+            ClusterCliCommand::ShowStatus => {
+                let Ok(path) = nos_data::path::DataPath::parse("/nos-cluster:cluster-state") else {
+                    return "Error: cluster state schema unavailable\r\n".to_owned();
+                };
+                let target = crate::tls::NorthboundTarget::Server(path.clone());
+                if core
+                    .authorize(&self.info.identity, crate::tls::AccessAction::Read, &target)
+                    .is_err()
+                {
+                    return "Error: access denied\r\n".to_owned();
+                }
+                let tree = match core.read_state(&self.info.identity, &target).await {
+                    Ok(Some(t)) => t,
+                    Ok(None) => return "Cluster: disabled (standalone mode)\r\n".to_owned(),
+                    Err(e) => return format!("Error: {}\r\n", rendered_error(&e)),
+                };
+                if tree.obtain(&path).is_none() {
+                    return "Cluster: disabled (standalone mode)\r\n".to_owned();
+                }
+                let leaf_val = |rel: &str| -> String {
+                    nos_data::path::DataPath::parse(&format!("/nos-cluster:cluster-state/{rel}"))
+                        .ok()
+                        .and_then(|p| tree.obtain(&p))
+                        .and_then(|v| v.value().map(nos_data::value::DataValue::canonical_form))
+                        .unwrap_or_else(|| "-".to_owned())
+                };
+                let mut out = format!(
+                    "node_id: {}\r\nrole: {}\r\nterm: {}\r\nleader_id: {}\r\nleader_address: {}\r\nquorum: {}\r\nread_only: {}\r\nlast_applied_commit: {}\r\nactive_protocol: {}\r\n",
+                    leaf_val("node-id"),
+                    leaf_val("role"),
+                    leaf_val("term"),
+                    leaf_val("leader-id"),
+                    leaf_val("leader-address"),
+                    leaf_val("quorum"),
+                    leaf_val("read-only"),
+                    leaf_val("last-applied-commit"),
+                    leaf_val("active-protocol"),
+                );
+                if let Some(root_view) = tree.obtain(&path) {
+                    let members: Vec<_> = root_view
+                        .children()
+                        .into_iter()
+                        .filter(|c| c.name() == "member")
+                        .collect();
+                    if !members.is_empty() {
+                        out.push_str("members:\r\n");
+                        for m in members {
+                            let child_text = |field: &str| -> String {
+                                m.children()
+                                    .into_iter()
+                                    .find(|c| c.name() == field)
+                                    .and_then(|c| {
+                                        c.value().map(nos_data::value::DataValue::canonical_form)
+                                    })
+                                    .unwrap_or_else(|| "-".to_owned())
+                            };
+                            out.push_str(&format!(
+                                "  - id={} address={} role={} state={} lag={} reachable={}\r\n",
+                                child_text("id"),
+                                child_text("address"),
+                                child_text("role"),
+                                child_text("log-state"),
+                                child_text("lag-entries"),
+                                child_text("reachable"),
+                            ));
+                        }
+                    }
+                }
+                out
+            }
+            other => {
+                if self.context.mode == ModeCli::Configuration && !had_do {
+                    return "Error: cluster commands are available in operational mode\r\n"
+                        .to_owned();
+                }
+                let (rpc_path_str, input_json) = match other {
+                    ClusterCliCommand::ShowStatus => unreachable!(),
+                    ClusterCliCommand::TransferLeadership(Some(target_id)) => (
+                        "/nos-cluster:cluster-transfer-leadership",
+                        serde_json::json!({
+                            "nos-cluster:input": { "target-node-id": target_id.to_string() }
+                        }),
+                    ),
+                    ClusterCliCommand::TransferLeadership(None) => (
+                        "/nos-cluster:cluster-transfer-leadership",
+                        serde_json::json!({ "nos-cluster:input": {} }),
+                    ),
+                    ClusterCliCommand::SetReadOnly(enabled) => (
+                        "/nos-cluster:cluster-set-read-only",
+                        serde_json::json!({
+                            "nos-cluster:input": { "enabled": enabled }
+                        }),
+                    ),
+                    ClusterCliCommand::AddNode { id, address } => (
+                        "/nos-cluster:cluster-add-node",
+                        serde_json::json!({
+                            "nos-cluster:input": {
+                                "node-id": id.to_string(),
+                                "address": address,
+                            }
+                        }),
+                    ),
+                    ClusterCliCommand::RemoveNode { id } => (
+                        "/nos-cluster:cluster-remove-node",
+                        serde_json::json!({
+                            "nos-cluster:input": { "node-id": id.to_string() }
+                        }),
+                    ),
+                };
+                let Ok(op_path) = nos_data::path::DataPath::parse(rpc_path_str) else {
+                    return "Error: invalid cluster RPC path\r\n".to_owned();
+                };
+                let json_bytes = serde_json::to_vec(&input_json).unwrap_or_default();
+                let entry = match nos_data::codec_json::decoder_operation_json(
+                    &schema,
+                    &json_bytes,
+                    &nos_data::codec_json::JsonDecodingContext::OperationEntry(op_path),
+                    &nos_data::codec_json::JsonDecodingOptions::default(),
+                ) {
+                    Ok(e) => e,
+                    Err(e) => return format!("Error: {e}\r\n"),
+                };
+                match core
+                    .execute_operation(&self.info.identity, None, entry)
+                    .await
+                {
+                    Ok(Some(output)) => {
+                        let text = output
+                            .nodes
+                            .iter()
+                            .find_map(|n| match n {
+                                nos_data::codec_json::NodeOperation::Leaf { value, .. } => {
+                                    Some(value.canonical_form())
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "OK".to_owned());
+                        format!("{text}\r\n")
+                    }
+                    Ok(None) => "OK\r\n".to_owned(),
+                    Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
+                }
+            }
         }
     }
 

@@ -418,12 +418,28 @@ struct LogState {
     entries: BTreeMap<u64, RaftLogEntry>,
     purge: Option<u64>,
     vote: Option<PersistentVote>,
+    entries_v2: BTreeMap<u64, openraft::Entry<TypeConfigNos>>,
+    purged_v2: Option<openraft::LogId<u64>>,
+    committed_v2: Option<openraft::LogId<u64>>,
+    vote_v2: Option<openraft::Vote<u64>>,
+    sm_meta_v2: Option<Vec<u8>>,
 }
 
 const RAFT_LOG_TABLE: redb::TableDefinition<u64, &[u8]> =
     redb::TableDefinition::new("raft_journal");
+const RAFT_LOG_V2_TABLE: redb::TableDefinition<u64, &[u8]> =
+    redb::TableDefinition::new("raft_journal_v2");
 const TABLE_RAFT_VOTE: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("raft_vote");
 const TABLE_RAFT_META: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("raft_meta");
+
+/// Metadata key storing the durable `openraft` v2 vote in `raft_meta`.
+pub const META_KEY_VOTE_V2: &str = "vote_v2";
+/// Metadata key storing the durable `openraft` v2 purged log id in `raft_meta`.
+pub const META_KEY_PURGED_LOG_ID: &str = "purged_log_id";
+/// Metadata key storing the durable `openraft` v2 committed log id in `raft_meta`.
+pub const META_KEY_COMMITTED_LOG_ID: &str = "committed_log_id";
+/// Metadata key storing the durable `openraft` v2 state machine metadata in `raft_meta`.
+pub const META_KEY_SM_STATE_V2: &str = "sm_state_v2";
 
 /// Entry stored with its Raft index and term.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,6 +472,9 @@ impl RaftLog {
             let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
             let _ = tx
                 .open_table(RAFT_LOG_TABLE)
+                .map_err(|e| err_engine(e.to_string()))?;
+            let _ = tx
+                .open_table(RAFT_LOG_V2_TABLE)
                 .map_err(|e| err_engine(e.to_string()))?;
             let _ = tx
                 .open_table(TABLE_RAFT_VOTE)
@@ -528,6 +547,66 @@ impl RaftLog {
                     });
                 }
                 state.purge = Some(raw_purge);
+            }
+            if let Some(v) = mt
+                .get(META_KEY_VOTE_V2)
+                .map_err(|e| err_engine(e.to_string()))?
+            {
+                state.vote_v2 = Some(decode_vote_v2(v.value())?);
+            }
+            if let Some(v) = mt
+                .get(META_KEY_PURGED_LOG_ID)
+                .map_err(|e| err_engine(e.to_string()))?
+            {
+                state.purged_v2 = Some(decode_log_id_v2(META_KEY_PURGED_LOG_ID, v.value())?);
+            }
+            if let Some(v) = mt
+                .get(META_KEY_COMMITTED_LOG_ID)
+                .map_err(|e| err_engine(e.to_string()))?
+            {
+                state.committed_v2 = Some(decode_log_id_v2(META_KEY_COMMITTED_LOG_ID, v.value())?);
+            }
+            if let Some(v) = mt
+                .get(META_KEY_SM_STATE_V2)
+                .map_err(|e| err_engine(e.to_string()))?
+            {
+                state.sm_meta_v2 = Some(v.value().to_vec());
+            }
+            let table_v2 = tx
+                .open_table(RAFT_LOG_V2_TABLE)
+                .map_err(|e| err_engine(e.to_string()))?;
+            for row in table_v2.iter().map_err(|e| err_engine(e.to_string()))? {
+                let (k, v) = row.map_err(|e| err_engine(e.to_string()))?;
+                let bytes = v.value();
+                load_bytes = load_bytes
+                    .checked_add(bytes.len() as u64)
+                    .ok_or_else(|| corrupted("total size of the v2 journal overflowed"))?;
+                if load_bytes > MEMORY_CAP_J8 as u64
+                    || options.bytes_cap.is_some_and(|cap| load_bytes > cap)
+                {
+                    return Err(StorageError::InsufficientSpace {
+                        message: "existing Raft v2 journal exceeds the configured limit".to_owned(),
+                    });
+                }
+                let entry = decode_openraft_entry(bytes)?;
+                if entry.log_id.index != k.value() {
+                    return Err(StorageError::Corrupted {
+                        table: "raft_journal_v2".to_owned(),
+                        key: k.value().to_string(),
+                        reason: "entry index does not match table key".to_owned(),
+                    });
+                }
+                state.entries_v2.insert(k.value(), entry);
+            }
+            if let (Some(purged), Some((&first_v2, _))) =
+                (state.purged_v2, state.entries_v2.first_key_value())
+                && first_v2 <= purged.index
+            {
+                return Err(StorageError::Corrupted {
+                    table: "raft_meta".to_owned(),
+                    key: META_KEY_PURGED_LOG_ID.to_owned(),
+                    reason: "v2 entries present at or below purged_log_id".to_owned(),
+                });
             }
             let vt = tx
                 .open_table(TABLE_RAFT_VOTE)
@@ -751,6 +830,314 @@ impl RaftLog {
     /// Returns the most recent purged inclusive index.
     pub fn last_index_purge(&self) -> Result<Option<u64>, StorageError> {
         Ok(self.data.lock().unwrap_or_else(|p| p.into_inner()).purge)
+    }
+
+    /// Saves an `openraft` v2 vote durably under `vote_v2` in `raft_meta`.
+    pub fn save_vote_v2(&self, vote: &openraft::Vote<u64>) -> Result<(), StorageError> {
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        let encoded = encode_vote_v2(vote);
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(TABLE_RAFT_META)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                t.insert(META_KEY_VOTE_V2, encoded.as_slice())
+                    .map_err(|e| err_engine(e.to_string()))?;
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        s.vote_v2 = Some(*vote);
+        Ok(())
+    }
+
+    /// Reads the durable `openraft` v2 vote from `vote_v2`.
+    pub fn read_vote_v2(&self) -> Result<Option<openraft::Vote<u64>>, StorageError> {
+        Ok(self.data.lock().unwrap_or_else(|p| p.into_inner()).vote_v2)
+    }
+
+    /// Saves or clears the durable `openraft` v2 committed log identifier under `committed_log_id`.
+    pub fn save_committed_v2(
+        &self,
+        committed: Option<openraft::LogId<u64>>,
+    ) -> Result<(), StorageError> {
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(TABLE_RAFT_META)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                match committed {
+                    Some(id) => {
+                        let encoded = encode_log_id_v2(&id);
+                        t.insert(META_KEY_COMMITTED_LOG_ID, encoded.as_slice())
+                            .map_err(|e| err_engine(e.to_string()))?;
+                    }
+                    None => {
+                        let _ = t
+                            .remove(META_KEY_COMMITTED_LOG_ID)
+                            .map_err(|e| err_engine(e.to_string()))?;
+                    }
+                }
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        s.committed_v2 = committed;
+        Ok(())
+    }
+
+    /// Reads the durable `openraft` v2 committed log identifier.
+    pub fn read_committed_v2(&self) -> Result<Option<openraft::LogId<u64>>, StorageError> {
+        Ok(self
+            .data
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .committed_v2)
+    }
+
+    /// Saves opaque state-machine metadata bytes under `sm_state_v2`.
+    pub fn save_sm_meta_v2(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        if bytes.len() > EXTENSION_CAP {
+            return Err(StorageError::InsufficientSpace {
+                message: "state machine metadata exceeds 4 MiB".to_owned(),
+            });
+        }
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(TABLE_RAFT_META)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                t.insert(META_KEY_SM_STATE_V2, bytes)
+                    .map_err(|e| err_engine(e.to_string()))?;
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        s.sm_meta_v2 = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    /// Reads opaque state-machine metadata bytes stored under `sm_state_v2`.
+    pub fn read_sm_meta_v2(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(self
+            .data
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .sm_meta_v2
+            .clone())
+    }
+
+    /// Atomically appends contiguous `openraft` v2 entries (starting at 0 when unpurged).
+    pub fn append_v2(
+        &self,
+        entries: &[openraft::Entry<TypeConfigNos>],
+    ) -> Result<(), StorageError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if entries.len() > 10_000 {
+            return Err(StorageError::InsufficientSpace {
+                message: "Raft v2 append exceeds 10,000 entries".to_owned(),
+            });
+        }
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        let mut expected = match s.entries_v2.last_key_value() {
+            Some((&last_idx, _)) => last_idx.saturating_add(1),
+            None => match s.purged_v2 {
+                Some(purged) => purged.index.saturating_add(1),
+                None => 0,
+            },
+        };
+        let mut encoded_batch = Vec::with_capacity(entries.len());
+        let mut added_bytes = 0u64;
+        for entry in entries {
+            if entry.log_id.index != expected {
+                return Err(corrupted("non-contiguous Raft v2 index"));
+            }
+            expected = expected.saturating_add(1);
+            let raw = encode_openraft_entry(entry)?;
+            added_bytes = added_bytes.saturating_add(raw.len() as u64 + 16);
+            encoded_batch.push((entry.log_id.index, raw));
+        }
+        let existing_bytes = s.entries_v2.values().fold(0u64, |acc, e| {
+            let approx = match &e.payload {
+                openraft::EntryPayload::Blank => 32u64,
+                openraft::EntryPayload::Normal(d) => d.len() as u64 + 48,
+                openraft::EntryPayload::Membership(_) => 256u64,
+            };
+            acc.saturating_add(approx)
+        });
+        let total = existing_bytes.saturating_add(added_bytes);
+        if self.cap.is_some_and(|cap| total > cap) {
+            return Err(StorageError::InsufficientSpace {
+                message: "Raft v2 journal limit reached".to_owned(),
+            });
+        }
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(RAFT_LOG_V2_TABLE)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                for (idx, raw) in &encoded_batch {
+                    t.insert(*idx, raw.as_slice())
+                        .map_err(|e| err_engine(e.to_string()))?;
+                }
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        for entry in entries {
+            s.entries_v2.insert(entry.log_id.index, entry.clone());
+        }
+        Ok(())
+    }
+
+    /// Reads the half-open range `[start, end)` of `openraft` v2 entries in ascending order.
+    pub fn read_v2(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<openraft::Entry<TypeConfigNos>>, StorageError> {
+        if start >= end {
+            return Ok(Vec::new());
+        }
+        let s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(s.entries_v2
+            .range(start..end)
+            .map(|(_, e)| e.clone())
+            .collect())
+    }
+
+    /// Truncates `openraft` v2 entries from `log_id.index` inclusive (`>= log_id.index`).
+    pub fn truncate_since_v2(&self, log_id: openraft::LogId<u64>) -> Result<(), StorageError> {
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(purged) = s.purged_v2
+            && log_id.index <= purged.index
+        {
+            return Err(corrupted("cannot truncate at or below purged_log_id"));
+        }
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(RAFT_LOG_V2_TABLE)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                let keys = t
+                    .iter()
+                    .map_err(|e| err_engine(e.to_string()))?
+                    .map(|r| {
+                        r.map(|(k, _)| k.value())
+                            .map_err(|e| err_engine(e.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                for k in keys.into_iter().filter(|k| *k >= log_id.index) {
+                    t.remove(k).map_err(|e| err_engine(e.to_string()))?;
+                }
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        s.entries_v2.retain(|i, _| *i < log_id.index);
+        Ok(())
+    }
+
+    /// Purges `openraft` v2 entries up to `log_id` inclusive and persists `purged_log_id`.
+    pub fn purge_upto_v2(&self, log_id: openraft::LogId<u64>) -> Result<(), StorageError> {
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        let effective = match s.purged_v2 {
+            Some(prev) if prev >= log_id => prev,
+            _ => log_id,
+        };
+        let encoded = encode_log_id_v2(&effective);
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(RAFT_LOG_V2_TABLE)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                let keys = t
+                    .iter()
+                    .map_err(|e| err_engine(e.to_string()))?
+                    .map(|r| {
+                        r.map(|(k, _)| k.value())
+                            .map_err(|e| err_engine(e.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                for k in keys.into_iter().filter(|k| *k <= effective.index) {
+                    t.remove(k).map_err(|e| err_engine(e.to_string()))?;
+                }
+            }
+            {
+                let mut t = tx
+                    .open_table(TABLE_RAFT_META)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                t.insert(META_KEY_PURGED_LOG_ID, encoded.as_slice())
+                    .map_err(|e| err_engine(e.to_string()))?;
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        s.entries_v2.retain(|i, _| *i > effective.index);
+        s.purged_v2 = Some(effective);
+        Ok(())
+    }
+
+    /// Returns the current `openraft::LogState` (`last_purged_log_id` and `last_log_id`).
+    pub fn log_state_v2(&self) -> Result<openraft::LogState<TypeConfigNos>, StorageError> {
+        let s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        let last_log_id = s
+            .entries_v2
+            .last_key_value()
+            .map(|(_, e)| e.log_id)
+            .or(s.purged_v2);
+        Ok(openraft::LogState {
+            last_purged_log_id: s.purged_v2,
+            last_log_id,
+        })
+    }
+
+    /// Clears all `openraft` v2 entries and v2 metadata keys during a forced node reset.
+    pub fn clear_v2(&self) -> Result<(), StorageError> {
+        let mut s = self.data.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(db) = &self.disk {
+            let tx = db.begin_write().map_err(|e| err_engine(e.to_string()))?;
+            {
+                let mut t = tx
+                    .open_table(RAFT_LOG_V2_TABLE)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                let keys = t
+                    .iter()
+                    .map_err(|e| err_engine(e.to_string()))?
+                    .map(|r| {
+                        r.map(|(k, _)| k.value())
+                            .map_err(|e| err_engine(e.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                for k in keys {
+                    t.remove(k).map_err(|e| err_engine(e.to_string()))?;
+                }
+            }
+            {
+                let mut m = tx
+                    .open_table(TABLE_RAFT_META)
+                    .map_err(|e| err_engine(e.to_string()))?;
+                for key in [
+                    META_KEY_VOTE_V2,
+                    META_KEY_PURGED_LOG_ID,
+                    META_KEY_COMMITTED_LOG_ID,
+                    META_KEY_SM_STATE_V2,
+                ] {
+                    let _ = m.remove(key).map_err(|e| err_engine(e.to_string()))?;
+                }
+            }
+            tx.commit().map_err(|e| err_engine(e.to_string()))?;
+        }
+        s.entries_v2.clear();
+        s.purged_v2 = None;
+        s.committed_v2 = None;
+        s.vote_v2 = None;
+        s.sm_meta_v2 = None;
+        Ok(())
     }
 }
 
@@ -1155,6 +1542,348 @@ impl SnapshotBuilder {
 pub struct EntryFingerprints {
     /// Schema used by the written configuration.
     pub schema: SchemaFingerprint,
+}
+
+fn meta_corrupted(key: &str, reason: &str) -> StorageError {
+    StorageError::Corrupted {
+        table: "raft_meta".to_owned(),
+        key: key.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+/// Encodes an `openraft::Vote<u64>` into a fixed 23-byte CRC-32 framed binary record.
+pub fn encode_vote_v2(vote: &openraft::Vote<u64>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(23);
+    out.extend_from_slice(&crate::format::VERSION_FORMAT.to_le_bytes());
+    out.extend_from_slice(&vote.leader_id().term.to_le_bytes());
+    out.extend_from_slice(&vote.leader_id().node_id.to_le_bytes());
+    out.push(u8::from(vote.is_committed()));
+    let crc = crate::format::checksum_control(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+/// Decodes a CRC-32 framed `openraft::Vote<u64>` record from `raft_meta`.
+pub fn decode_vote_v2(bytes: &[u8]) -> Result<openraft::Vote<u64>, StorageError> {
+    if bytes.len() != 23 {
+        return Err(meta_corrupted(META_KEY_VOTE_V2, "invalid vote_v2 length"));
+    }
+    let version = u16::from_le_bytes([bytes[0], bytes[1]]);
+    if version != crate::format::VERSION_FORMAT {
+        return Err(StorageError::UnknownFormat {
+            found_entry: version,
+            expected_value: crate::format::VERSION_FORMAT,
+        });
+    }
+    let crc = u32::from_le_bytes([bytes[19], bytes[20], bytes[21], bytes[22]]);
+    if crc != crate::format::checksum_control(&bytes[..19]) {
+        return Err(meta_corrupted(META_KEY_VOTE_V2, "invalid vote_v2 checksum"));
+    }
+    let term = u64::from_le_bytes([
+        bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+    ]);
+    let node_id = u64::from_le_bytes([
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15], bytes[16], bytes[17],
+    ]);
+    match bytes[18] {
+        0 => Ok(openraft::Vote::new(term, node_id)),
+        1 => Ok(openraft::Vote::new_committed(term, node_id)),
+        _ => Err(meta_corrupted(
+            META_KEY_VOTE_V2,
+            "invalid vote_v2 committed flag",
+        )),
+    }
+}
+
+/// Encodes an `openraft::LogId<u64>` into a fixed 30-byte CRC-32 framed binary record.
+pub fn encode_log_id_v2(log_id: &openraft::LogId<u64>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(30);
+    out.extend_from_slice(&crate::format::VERSION_FORMAT.to_le_bytes());
+    out.extend_from_slice(&log_id.leader_id.term.to_le_bytes());
+    out.extend_from_slice(&log_id.leader_id.node_id.to_le_bytes());
+    out.extend_from_slice(&log_id.index.to_le_bytes());
+    let crc = crate::format::checksum_control(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+/// Decodes a CRC-32 framed `openraft::LogId<u64>` record from `raft_meta`.
+pub fn decode_log_id_v2(key: &str, bytes: &[u8]) -> Result<openraft::LogId<u64>, StorageError> {
+    if bytes.len() != 30 {
+        return Err(meta_corrupted(key, "invalid log_id_v2 length"));
+    }
+    let version = u16::from_le_bytes([bytes[0], bytes[1]]);
+    if version != crate::format::VERSION_FORMAT {
+        return Err(StorageError::UnknownFormat {
+            found_entry: version,
+            expected_value: crate::format::VERSION_FORMAT,
+        });
+    }
+    let crc = u32::from_le_bytes([bytes[26], bytes[27], bytes[28], bytes[29]]);
+    if crc != crate::format::checksum_control(&bytes[..26]) {
+        return Err(meta_corrupted(key, "invalid log_id_v2 checksum"));
+    }
+    let term = u64::from_le_bytes([
+        bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+    ]);
+    let node_id = u64::from_le_bytes([
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15], bytes[16], bytes[17],
+    ]);
+    let index = u64::from_le_bytes([
+        bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23], bytes[24], bytes[25],
+    ]);
+    Ok(openraft::LogId::new(
+        openraft::CommittedLeaderId::new(term, node_id),
+        index,
+    ))
+}
+
+/// Encodes an `openraft::Entry<TypeConfigNos>` with CRC-32 framing without bloating binary payloads.
+pub fn encode_openraft_entry(
+    entry: &openraft::Entry<TypeConfigNos>,
+) -> Result<Vec<u8>, StorageError> {
+    let mut body = Vec::new();
+    write_u64(&mut body, entry.log_id.leader_id.term);
+    write_u64(&mut body, entry.log_id.leader_id.node_id);
+    write_u64(&mut body, entry.log_id.index);
+    match &entry.payload {
+        openraft::EntryPayload::Blank => body.push(0),
+        openraft::EntryPayload::Normal(data) => {
+            if data.len() > MEMORY_CAP_J8 {
+                return Err(StorageError::InsufficientSpace {
+                    message: "Raft v2 entry payload exceeds J8 memory limit".to_owned(),
+                });
+            }
+            body.push(1);
+            write_bytes(&mut body, data)?;
+        }
+        openraft::EntryPayload::Membership(m) => {
+            let json = serde_json::to_vec(m).map_err(|e| err_engine(e.to_string()))?;
+            if json.len() > EXTENSION_CAP {
+                return Err(StorageError::InsufficientSpace {
+                    message: "Raft v2 membership exceeds 4 MiB".to_owned(),
+                });
+            }
+            body.push(2);
+            write_bytes(&mut body, &json)?;
+        }
+    }
+    if body.len() > MEMORY_CAP_J8 {
+        return Err(StorageError::InsufficientSpace {
+            message: "Raft v2 entry exceeds J8 memory limit".to_owned(),
+        });
+    }
+    let size = u32::try_from(body.len()).map_err(|_| StorageError::InsufficientSpace {
+        message: "Raft v2 entry payload too large".to_owned(),
+    })?;
+    let mut out = Vec::with_capacity(body.len().saturating_add(10));
+    out.extend_from_slice(&crate::format::VERSION_FORMAT.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&body);
+    let crc = crate::format::checksum_control(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    Ok(out)
+}
+
+/// Decodes a CRC-32 framed `openraft::Entry<TypeConfigNos>`.
+pub fn decode_openraft_entry(bytes: &[u8]) -> Result<openraft::Entry<TypeConfigNos>, StorageError> {
+    if bytes.len() > MEMORY_CAP_J8 {
+        return Err(StorageError::InsufficientSpace {
+            message: "Raft v2 entry exceeds J8 memory limit".to_owned(),
+        });
+    }
+    if bytes.len() < 35 {
+        return Err(corrupted("Raft v2 entry too short"));
+    }
+    let version = u16::from_le_bytes([bytes[0], bytes[1]]);
+    if version != crate::format::VERSION_FORMAT {
+        return Err(StorageError::UnknownFormat {
+            found_entry: version,
+            expected_value: crate::format::VERSION_FORMAT,
+        });
+    }
+    let length = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
+    if length != bytes.len().saturating_sub(10) {
+        return Err(corrupted("Raft v2 entry length inconsistent"));
+    }
+    let crc_pos = bytes.len() - 4;
+    let crc = u32::from_le_bytes(
+        bytes[crc_pos..]
+            .try_into()
+            .map_err(|_| corrupted("Raft v2 CRC truncated"))?,
+    );
+    if crc != crate::format::checksum_control(&bytes[..crc_pos]) {
+        return Err(corrupted("Raft v2 invalid checksum"));
+    }
+    let mut r = Reader {
+        data: &bytes[6..crc_pos],
+        pos: 0,
+    };
+    let term = r.u64()?;
+    let node_id = r.u64()?;
+    let index = r.u64()?;
+    let payload = match r.u8()? {
+        0 => openraft::EntryPayload::Blank,
+        1 => openraft::EntryPayload::Normal(r.bytes()?.to_vec()),
+        2 => {
+            let raw = r.bytes()?;
+            if raw.len() > EXTENSION_CAP {
+                return Err(corrupted("Raft v2 membership exceeds 4 MiB"));
+            }
+            let m: openraft::Membership<u64, openraft::BasicNode> =
+                serde_json::from_slice(raw).map_err(|_| corrupted("invalid membership JSON"))?;
+            openraft::EntryPayload::Membership(m)
+        }
+        _ => return Err(corrupted("unknown Raft v2 entry payload tag")),
+    };
+    if r.remaining() != 0 {
+        return Err(corrupted("extra bytes after Raft v2 entry"));
+    }
+    Ok(openraft::Entry {
+        log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(term, node_id), index),
+        payload,
+    })
+}
+
+/// Encodes a [`SnapshotFlow`] and state-machine flags (`protocol`, `read_only`) into a single CRC-32 framed buffer.
+pub fn encode_snapshot_envelope(
+    flow: &SnapshotFlow,
+    active_protocol: u16,
+    read_only: bool,
+) -> Result<Vec<u8>, StorageError> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&flow.version_format.to_le_bytes());
+    write_u64(&mut body, flow.offset);
+    write_u64(&mut body, flow.last_applied.0);
+    body.extend_from_slice(&active_protocol.to_le_bytes());
+    body.push(u8::from(read_only));
+    write_u32(&mut body, flow.chunks.len())?;
+    for chunk in &flow.chunks {
+        if chunk.len() > 8 * 1024 * 1024 {
+            return Err(StorageError::SnapshotInvalid {
+                reason: "chunk exceeds 8 MiB".to_owned(),
+            });
+        }
+        write_bytes(&mut body, chunk)?;
+    }
+    if body.len() > MEMORY_CAP_J8 {
+        return Err(StorageError::InsufficientSpace {
+            message: "snapshot envelope exceeds J8 memory limit".to_owned(),
+        });
+    }
+    let size = u32::try_from(body.len()).map_err(|_| StorageError::InsufficientSpace {
+        message: "snapshot envelope too large".to_owned(),
+    })?;
+    let mut out = Vec::with_capacity(body.len().saturating_add(10));
+    out.extend_from_slice(&crate::format::VERSION_FORMAT.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&body);
+    let crc = crate::format::checksum_control(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    Ok(out)
+}
+
+/// Decodes a CRC-32 framed snapshot buffer back into `(SnapshotFlow, active_protocol, read_only)`.
+pub fn decode_snapshot_envelope(bytes: &[u8]) -> Result<(SnapshotFlow, u16, bool), StorageError> {
+    if bytes.len() > MEMORY_CAP_J8 {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "snapshot envelope exceeds J8 memory limit".to_owned(),
+        });
+    }
+    if bytes.len() < 35 {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "snapshot envelope too short".to_owned(),
+        });
+    }
+    let version = u16::from_le_bytes([bytes[0], bytes[1]]);
+    if version != crate::format::VERSION_FORMAT {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "unknown snapshot envelope format version".to_owned(),
+        });
+    }
+    let length = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
+    if length != bytes.len().saturating_sub(10) {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "snapshot envelope length inconsistent".to_owned(),
+        });
+    }
+    let crc_pos = bytes.len() - 4;
+    let crc = u32::from_le_bytes(bytes[crc_pos..].try_into().map_err(|_| {
+        StorageError::SnapshotInvalid {
+            reason: "snapshot CRC truncated".to_owned(),
+        }
+    })?);
+    if crc != crate::format::checksum_control(&bytes[..crc_pos]) {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "snapshot envelope invalid checksum".to_owned(),
+        });
+    }
+    let mut r = Reader {
+        data: &bytes[6..crc_pos],
+        pos: 0,
+    };
+    let version_format = r.u16().map_err(|_| StorageError::SnapshotInvalid {
+        reason: "truncated version_format".to_owned(),
+    })?;
+    let offset = r.u64().map_err(|_| StorageError::SnapshotInvalid {
+        reason: "truncated offset".to_owned(),
+    })?;
+    let last_applied = r.u64().map_err(|_| StorageError::SnapshotInvalid {
+        reason: "truncated last_applied".to_owned(),
+    })?;
+    let active_protocol = r.u16().map_err(|_| StorageError::SnapshotInvalid {
+        reason: "truncated active_protocol".to_owned(),
+    })?;
+    let read_only = match r.u8().map_err(|_| StorageError::SnapshotInvalid {
+        reason: "truncated read_only".to_owned(),
+    })? {
+        0 => false,
+        1 => true,
+        _ => {
+            return Err(StorageError::SnapshotInvalid {
+                reason: "invalid read_only boolean".to_owned(),
+            });
+        }
+    };
+    let chunk_count = r.u32().map_err(|_| StorageError::SnapshotInvalid {
+        reason: "truncated chunk count".to_owned(),
+    })? as usize;
+    if chunk_count > r.remaining() / 4 {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "chunk count exceeds remaining bytes".to_owned(),
+        });
+    }
+    let mut chunks = Vec::with_capacity(chunk_count);
+    for _ in 0..chunk_count {
+        let chunk = r
+            .bytes()
+            .map_err(|_| StorageError::SnapshotInvalid {
+                reason: "truncated chunk".to_owned(),
+            })?
+            .to_vec();
+        if chunk.len() > 8 * 1024 * 1024 {
+            return Err(StorageError::SnapshotInvalid {
+                reason: "chunk exceeds 8 MiB".to_owned(),
+            });
+        }
+        chunks.push(chunk);
+    }
+    if r.remaining() != 0 {
+        return Err(StorageError::SnapshotInvalid {
+            reason: "extra bytes after snapshot envelope".to_owned(),
+        });
+    }
+    Ok((
+        SnapshotFlow {
+            version_format,
+            offset,
+            last_applied: CommitNumber(last_applied),
+            chunks,
+        },
+        active_protocol,
+        read_only,
+    ))
 }
 
 #[cfg(test)]
@@ -1771,6 +2500,186 @@ mod tests {
             Err(StorageError::Corrupted { ref table, ref key, .. })
                 if table == "raft_meta" && key == "purge"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn f5_vote_v2_and_log_id_v2_codecs_cover_all_boundaries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let v_uncommitted = openraft::Vote::new(7, 3);
+        let enc_u = encode_vote_v2(&v_uncommitted);
+        assert_eq!(enc_u.len(), 23);
+        assert_eq!(decode_vote_v2(&enc_u)?, v_uncommitted);
+
+        let v_committed = openraft::Vote::new_committed(9, 2);
+        let enc_c = encode_vote_v2(&v_committed);
+        assert_eq!(decode_vote_v2(&enc_c)?, v_committed);
+
+        assert!(decode_vote_v2(&enc_c[..22]).is_err());
+        let mut bad_ver = enc_c.clone();
+        bad_ver[0] ^= 0xFF;
+        assert!(matches!(
+            decode_vote_v2(&bad_ver),
+            Err(StorageError::UnknownFormat { .. })
+        ));
+        let mut bad_crc = enc_c.clone();
+        bad_crc[10] ^= 1;
+        assert!(decode_vote_v2(&bad_crc).is_err());
+        let mut bad_flag = enc_c;
+        bad_flag[18] = 2;
+        let crc = crate::format::checksum_control(&bad_flag[..19]);
+        bad_flag[19..23].copy_from_slice(&crc.to_le_bytes());
+        assert!(decode_vote_v2(&bad_flag).is_err());
+
+        let lid = openraft::LogId::new(openraft::CommittedLeaderId::new(4, 1), 99);
+        let enc_l = encode_log_id_v2(&lid);
+        assert_eq!(enc_l.len(), 30);
+        assert_eq!(decode_log_id_v2(META_KEY_PURGED_LOG_ID, &enc_l)?, lid);
+        assert!(decode_log_id_v2(META_KEY_PURGED_LOG_ID, &enc_l[..29]).is_err());
+        let mut bad_lid_ver = enc_l.clone();
+        bad_lid_ver[0] ^= 1;
+        assert!(matches!(
+            decode_log_id_v2(META_KEY_PURGED_LOG_ID, &bad_lid_ver),
+            Err(StorageError::UnknownFormat { .. })
+        ));
+        let mut bad_lid_crc = enc_l;
+        bad_lid_crc[18] ^= 1;
+        assert!(decode_log_id_v2(META_KEY_PURGED_LOG_ID, &bad_lid_crc).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn f5_openraft_entry_and_snapshot_envelope_codecs_validate_bounds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let lid0 = openraft::LogId::new(openraft::CommittedLeaderId::new(0, 0), 0);
+        let mut nodes = BTreeMap::new();
+        nodes.insert(1u64, openraft::BasicNode::new("127.0.0.1:4571"));
+        nodes.insert(2u64, openraft::BasicNode::new("127.0.0.1:4572"));
+        nodes.insert(3u64, openraft::BasicNode::new("127.0.0.1:4573"));
+        let mem = openraft::Membership::new(vec![nodes.keys().copied().collect()], nodes);
+        let e_mem = openraft::Entry::<TypeConfigNos> {
+            log_id: lid0,
+            payload: openraft::EntryPayload::Membership(mem),
+        };
+        let raw_mem = encode_openraft_entry(&e_mem)?;
+        assert_eq!(decode_openraft_entry(&raw_mem)?, e_mem);
+
+        let e_blank = openraft::Entry::<TypeConfigNos> {
+            log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(1, 1), 1),
+            payload: openraft::EntryPayload::Blank,
+        };
+        let raw_blank = encode_openraft_entry(&e_blank)?;
+        assert_eq!(decode_openraft_entry(&raw_blank)?, e_blank);
+
+        let e_norm = openraft::Entry::<TypeConfigNos> {
+            log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(2, 1), 2),
+            payload: openraft::EntryPayload::Normal(vec![10, 20, 30, 40]),
+        };
+        let raw_norm = encode_openraft_entry(&e_norm)?;
+        assert_eq!(decode_openraft_entry(&raw_norm)?, e_norm);
+
+        assert!(decode_openraft_entry(&raw_blank[..10]).is_err());
+        let mut bad_tag = raw_blank.clone();
+        bad_tag[30] = 9;
+        let end = bad_tag.len() - 4;
+        let crc = crate::format::checksum_control(&bad_tag[..end]);
+        bad_tag[end..].copy_from_slice(&crc.to_le_bytes());
+        assert!(decode_openraft_entry(&bad_tag).is_err());
+
+        let mut bad_len = raw_blank;
+        bad_len[2] ^= 1;
+        assert!(decode_openraft_entry(&bad_len).is_err());
+
+        let flow = SnapshotFlow {
+            version_format: crate::format::VERSION_FORMAT,
+            offset: 3,
+            last_applied: CommitNumber(7),
+            chunks: vec![vec![1, 2, 3], vec![4, 5]],
+        };
+        let env = encode_snapshot_envelope(&flow, 1, true)?;
+        let (dec_flow, proto, ro) = decode_snapshot_envelope(&env)?;
+        assert_eq!(dec_flow.version_format, flow.version_format);
+        assert_eq!(dec_flow.offset, 3);
+        assert_eq!(dec_flow.last_applied, CommitNumber(7));
+        assert_eq!(dec_flow.chunks, flow.chunks);
+        assert_eq!(proto, 1);
+        assert!(ro);
+
+        let mut bad_env = env;
+        let last = bad_env.len() - 1;
+        bad_env[last] ^= 1;
+        assert!(decode_snapshot_envelope(&bad_env).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn f5_raft_log_v2_persistence_reopen_truncate_purge_and_coexistence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "nos-f5-v2-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let mk_entry = |term: u64, index: u64| openraft::Entry::<TypeConfigNos> {
+            log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(term, 1), index),
+            payload: openraft::EntryPayload::Normal(vec![index as u8]),
+        };
+        {
+            let log = RaftLog::open(&path, LogOptions::default())?;
+            // Coexistence with v1 vote & purge keys.
+            log.record_vote(PersistentVote {
+                term: 2,
+                candidate: Some(1),
+            })?;
+            log.save_vote_v2(&openraft::Vote::new_committed(5, 2))?;
+            let entries = (0..=4).map(|idx| mk_entry(1, idx)).collect::<Vec<_>>();
+            log.append_v2(&entries)?;
+            // Non-contiguous index rejected.
+            assert!(log.append_v2(&[mk_entry(1, 7)]).is_err());
+            log.save_committed_v2(Some(entries[3].log_id))?;
+            log.save_sm_meta_v2(b"sm-ok")?;
+            log.truncate_since_v2(entries[4].log_id)?;
+            log.purge_upto_v2(entries[1].log_id)?;
+            assert!(log.truncate_since_v2(entries[1].log_id).is_err());
+        }
+        {
+            let log = RaftLog::open(&path, LogOptions::default())?;
+            assert_eq!(
+                log.read_vote()?,
+                Some(PersistentVote {
+                    term: 2,
+                    candidate: Some(1),
+                })
+            );
+            assert_eq!(
+                log.read_vote_v2()?,
+                Some(openraft::Vote::new_committed(5, 2))
+            );
+            assert_eq!(
+                log.read_committed_v2()?,
+                Some(openraft::LogId::new(
+                    openraft::CommittedLeaderId::new(1, 1),
+                    3
+                ))
+            );
+            assert_eq!(log.read_sm_meta_v2()?, Some(b"sm-ok".to_vec()));
+            let st = log.log_state_v2()?;
+            assert_eq!(st.last_purged_log_id.map(|l| l.index), Some(1));
+            assert_eq!(st.last_log_id.map(|l| l.index), Some(3));
+            let remaining = log.read_v2(0, 10)?;
+            assert_eq!(remaining.len(), 2);
+            assert_eq!(remaining[0].log_id.index, 2);
+            assert_eq!(remaining[1].log_id.index, 3);
+            assert!(log.read_v2(5, 2)?.is_empty());
+            log.save_committed_v2(None)?;
+            assert_eq!(log.read_committed_v2()?, None);
+            log.clear_v2()?;
+            assert_eq!(log.read_vote_v2()?, None);
+            assert_eq!(log.log_state_v2()?.last_log_id, None);
+        }
+        let _ = std::fs::remove_file(&path);
         Ok(())
     }
 }

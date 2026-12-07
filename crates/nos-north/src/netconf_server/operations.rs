@@ -906,7 +906,31 @@ pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> St
         };
         return error_response(attributes, &mapped);
     }
+    if let NorthError::Storage(se) = error
+        && matches!(
+            se.as_ref(),
+            nos_store::errors::StorageError::LeaderStep { .. }
+                | nos_store::errors::StorageError::QuorumLost
+        )
+    {
+        let info = match se.as_ref() {
+            nos_store::errors::StorageError::LeaderStep {
+                known_leader: Some(leader),
+            } => vec![("leader".to_owned(), leader.clone())],
+            _ => Vec::new(),
+        };
+        let mapped = NorthError::Protocol {
+            error_type: ErrorType::Application,
+            label: ErrorLabel::OperationFailed,
+            path: None,
+            message: se.to_string(),
+            app_tag: Some("step-leader".to_owned()),
+            info,
+        };
+        return error_response(attributes, &mapped);
+    }
     let readable;
+    let filtered_info: Vec<(String, String)>;
     let (kind, tag, path, message, app, info) = match error {
         NorthError::Protocol {
             error_type,
@@ -915,14 +939,25 @@ pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> St
             message,
             app_tag,
             info,
-        } => (
-            error_type.text(),
-            label.text(),
-            path.as_deref(),
-            message.as_str(),
-            app_tag.as_deref(),
-            info.as_slice(),
-        ),
+        } => {
+            let mapped_app = match app_tag.as_deref() {
+                Some("not-leader") => Some("step-leader"),
+                other => other,
+            };
+            filtered_info = info
+                .iter()
+                .filter(|(k, _)| k != "redirect-base")
+                .cloned()
+                .collect();
+            (
+                error_type.text(),
+                label.text(),
+                path.as_deref(),
+                message.as_str(),
+                mapped_app,
+                filtered_info.as_slice(),
+            )
+        }
         _ => {
             readable = readable_message(error);
             (
