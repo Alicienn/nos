@@ -1670,4 +1670,445 @@ mod tests {
         };
         assert_eq!(e.rpc_label(), Some("lock-denied"));
     }
+
+    // exigence: NSO-TXN-ATOMIQUE-02, BRIEF-SEC-5
+    #[test]
+    fn txn_error_debug_display_effect_and_copy_invariants_across_all_variants() {
+        use crate::commit_queue::IdElement;
+        use nos_data::diff::diff;
+        use nos_data::tree::DataTree;
+        use std::sync::Arc;
+
+        let Ok(r1) = DeviceId::new("r1") else {
+            panic!("valid device id");
+        };
+        let Ok(r2) = DeviceId::new("r2") else {
+            panic!("valid device id");
+        };
+        let Ok(builder) = nos_yang::context::ContextBuilder::new().add_module_text(
+            "module err-test { yang-version 1.1; namespace \"urn:err\"; prefix et; container sys { leaf secret { type string; } } }",
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("valid yang");
+        };
+        let Ok(schema) = builder.compile() else {
+            panic!("compiled yang");
+        };
+        let schema = Arc::new(schema);
+        let t_empty = DataTree::new(Arc::clone(&schema));
+        let mut t_secret = DataTree::new(Arc::clone(&schema));
+        let Ok(p_secret) = DataPath::parse("/err-test:sys/secret") else {
+            panic!("valid path");
+        };
+        assert!(
+            t_secret
+                .define_text(&p_secret, "SensitiveTokenValue")
+                .is_ok()
+        );
+        let Ok(secret_diff) = diff(&t_empty, &t_secret) else {
+            panic!("diff");
+        };
+
+        let fp_a = PlanFingerprint::from_bytes([1; 32]);
+        let fp_b = PlanFingerprint::from_bytes([2; 32]);
+        let tx1 = IdTransaction::from_value(10);
+        let tx2 = IdTransaction::from_value(11);
+        let report = ValidationReport { errors: Vec::new() };
+
+        let all_txn_errors = vec![
+            (
+                TxnError::ValidationDenied(report.clone()),
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::BlockedPlan {
+                    rules: vec!["r-acl".to_owned(), "r-mgmt".to_owned()],
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::Rules(RuleError::JustificationAbsent),
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::Audit(Box::new(AuditError::Locked)),
+                EffectOnDevice::Modified,
+                true,
+            ),
+            (
+                TxnError::Audit(Box::new(AuditError::Write {
+                    message: "io".to_owned(),
+                })),
+                EffectOnDevice::Modified,
+                false,
+            ),
+            (
+                TxnError::Audit(Box::new(AuditError::FullDisk {
+                    message: "audit quota reached".to_owned(),
+                })),
+                EffectOnDevice::Modified,
+                true,
+            ),
+            (
+                TxnError::Audit(Box::new(AuditError::FullDisk {
+                    message: "disk full".to_owned(),
+                })),
+                EffectOnDevice::Modified,
+                false,
+            ),
+            (
+                TxnError::Audit(Box::new(AuditError::Storage(StorageError::Engine {
+                    message: "engine".to_owned(),
+                }))),
+                EffectOnDevice::Modified,
+                false,
+            ),
+            (
+                TxnError::Audit(Box::new(AuditError::Storage(StorageError::UnknownCommit {
+                    number_value: CommitNumber(1),
+                }))),
+                EffectOnDevice::Modified,
+                true,
+            ),
+            (
+                TxnError::Data(DataError::Conflict {
+                    path: DataPath::root(),
+                    reason: "conflict".to_owned(),
+                }),
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::DifferentFingerprint {
+                    expected_value: fp_a,
+                    computed: fp_b,
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::ExpiredPlan {
+                    device: r1.clone(),
+                    base: CommitNumber(2),
+                    present: None,
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::DeviceFailure {
+                    device: r1.clone(),
+                    step: "send".to_owned(),
+                    source: Box::new(ConnectionError::ClosedSession),
+                    effect: EffectOnDevice::Modified,
+                },
+                EffectOnDevice::Modified,
+                true,
+            ),
+            (
+                TxnError::VerificationFailed {
+                    device: r1.clone(),
+                    difference: secret_diff.clone(),
+                },
+                EffectOnDevice::Modified,
+                true,
+            ),
+            (
+                TxnError::Storage(StorageError::UnknownCommit {
+                    number_value: CommitNumber(5),
+                }),
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::Device(Box::new(DeviceError::InvalidName {
+                    name: "bad".to_owned(),
+                    reason: "space".to_owned(),
+                })),
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::OutOfSync {
+                    device: r1.clone(),
+                    difference: secret_diff.clone(),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::UnfinishedTransaction {
+                    device: r1.clone(),
+                    transaction: tx1,
+                    commit: CommitNumber(3),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::UnknownDevice { device: r1.clone() },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::DeviceNotSynchronized { device: r1.clone() },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::DifferentDevice {
+                    plan: r1.clone(),
+                    provided: r2.clone(),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::UnverifiedApplication {
+                    device: r1.clone(),
+                    source: Box::new(DeviceError::UnknownDevice { id: r1.clone() }),
+                },
+                EffectOnDevice::Modified,
+                true,
+            ),
+            (
+                TxnError::UnrecordedCopy {
+                    device: r1.clone(),
+                    base: CommitNumber(1),
+                    source: Box::new(StorageError::InsufficientSpace {
+                        message: "full".to_owned(),
+                    }),
+                },
+                EffectOnDevice::Modified,
+                false,
+            ),
+            (
+                TxnError::InvalidFingerprint {
+                    text: "abc".to_owned(),
+                    reason: "short".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::InvalidIdentifier {
+                    text: "bad id".to_owned(),
+                    reason: "space".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::LockNotObtained {
+                    device: r1.clone(),
+                    holder: Some(tx1),
+                    ahead: None,
+                    timeout: Duration::from_millis(250),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::LockAlreadyHeld {
+                    device: r1.clone(),
+                    owner: tx1,
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::TransactionConflict {
+                    device: r1.clone(),
+                    base: CommitNumber(1),
+                    present: Some(CommitNumber(2)),
+                    branches: vec![p_secret.clone()],
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::IncompleteAbandon {
+                    transaction: tx1,
+                    devices: vec![r1.clone(), r2.clone()],
+                    cause: Box::new(TxnError::EmptyTransaction),
+                },
+                EffectOnDevice::Uncertain,
+                true,
+            ),
+            (
+                TxnError::UnsupportedConfirmation {
+                    devices: vec![r1.clone()],
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::UnknownConfirmation { transaction: None },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::AmbiguousConfirmation {
+                    waiting: vec![tx1, tx2],
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::ConfirmationExpired {
+                    transaction: tx1,
+                    until: Timestamp(5000),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::InvalidToken {
+                    transaction: Some(tx1),
+                    reason: "secret-never-copied".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::DeviceAlreadyModified { device: r1.clone() },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (TxnError::EmptyTransaction, EffectOnDevice::Unchanged, true),
+            (
+                TxnError::InvalidSettings {
+                    field: "timeout".to_owned(),
+                    reason: "zero".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::DeviceValidationDenied {
+                    device: r1.clone(),
+                    report,
+                },
+                EffectOnDevice::Unchanged,
+                true,
+            ),
+            (
+                TxnError::ManualChangeDetected {
+                    device: r1.clone(),
+                    difference: secret_diff,
+                },
+                EffectOnDevice::Uncertain,
+                true,
+            ),
+        ];
+
+        for (err, expected_effect, expected_copy_unchanged) in &all_txn_errors {
+            let dbg = format!("{err:?}");
+            let disp = err.to_string();
+            assert!(!dbg.is_empty());
+            assert!(!disp.is_empty());
+            assert!(!dbg.contains("SensitiveTokenValue"));
+            assert!(!disp.contains("SensitiveTokenValue"));
+            assert_eq!(err.effect_on_device(), *expected_effect);
+            assert_eq!(err.copy_certainly_unchanged(), *expected_copy_unchanged);
+            assert_eq!(err.rpc_label(), None);
+        }
+        assert_eq!(EffectOnDevice::Unchanged.label(), "inchange");
+        assert_eq!(EffectOnDevice::Uncertain.label(), "incertain");
+        assert_eq!(EffectOnDevice::Modified.label(), "modifie");
+
+        let queue_errors = [
+            CommitQueueError::UnknownItem { id: IdElement(1) },
+            CommitQueueError::LockedItem {
+                id: IdElement(2),
+                reason: "SensitiveQueueSecret".to_owned(),
+            },
+            CommitQueueError::InProgressItem { id: IdElement(3) },
+            CommitQueueError::SendFailed {
+                device: r1.clone(),
+                reason: "SensitiveQueueSecret".to_owned(),
+            },
+            CommitQueueError::QueueRollbackFailed {
+                id: IdElement(4),
+                devices: vec![r1.clone()],
+            },
+            CommitQueueError::TimeoutExceeded { id: IdElement(5) },
+            CommitQueueError::CorruptQueue {
+                reason: "SensitiveQueueSecret".to_owned(),
+            },
+            CommitQueueError::Transaction(Box::new(TxnError::EmptyTransaction)),
+            CommitQueueError::FullQueue {
+                elements: 10,
+                limit_items: 10,
+                bytes: 100,
+                limit_bytes: 100,
+            },
+            CommitQueueError::BypassConflict { id: IdElement(6) },
+            CommitQueueError::TransientSendFailed {
+                device: r1.clone(),
+                reason: "SensitiveQueueSecret".to_owned(),
+            },
+            CommitQueueError::InvalidSettings,
+        ];
+        for qe in &queue_errors {
+            let dbg = format!("{qe:?}");
+            let disp = qe.to_string();
+            assert!(!dbg.is_empty() && !disp.is_empty());
+            assert!(!dbg.contains("SensitiveQueueSecret"));
+            assert!(!disp.contains("SensitiveQueueSecret"));
+        }
+
+        let ext_errors = [
+            (
+                ExternalTxnError::ExternalPrepareFailed {
+                    device: r1.clone(),
+                    reason: "prep".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+            ),
+            (
+                ExternalTxnError::ExternalCommitFailed {
+                    device: r1.clone(),
+                    reason: "commit".to_owned(),
+                    effect: EffectOnDevice::Uncertain,
+                },
+                EffectOnDevice::Uncertain,
+            ),
+            (
+                ExternalTxnError::ExternalRevertFailed {
+                    device: r1.clone(),
+                    reason: "revert".to_owned(),
+                    effect: EffectOnDevice::Modified,
+                },
+                EffectOnDevice::Modified,
+            ),
+            (
+                ExternalTxnError::BestEffortRefused {
+                    device: r1.clone(),
+                    guarantee: "best-effort".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+            ),
+            (
+                ExternalTxnError::ExternalOutOfSync {
+                    device: r1.clone(),
+                    reason: "drift".to_owned(),
+                },
+                EffectOnDevice::Unchanged,
+            ),
+            (
+                ExternalTxnError::RevertUnsupported { device: r1 },
+                EffectOnDevice::Unchanged,
+            ),
+        ];
+        for (ext, expected) in ext_errors {
+            assert_eq!(ext.effect_on_device(), expected);
+            assert!(!ext.to_string().is_empty());
+            let mapped = ext.into_txn_error();
+            assert_eq!(mapped.effect_on_device(), expected);
+        }
+    }
 }

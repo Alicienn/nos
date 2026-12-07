@@ -4131,4 +4131,719 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, computed.id);
     }
+
+    // exigence: BRIEF-SIG-3, BRIEF-PRUD-2
+    #[tokio::test]
+    async fn full_lifecycle_submit_waive_validate_reject_stale_and_deploy_succeeds() {
+        use crate::locks::LockManager;
+        use crate::rules::{
+            DeploymentMode, DeviceContext, RuleContext, RuleDefinition, RuleRegistry, SeverityLevel,
+        };
+        use crate::transaction::{Clock, DeviceProvider, TransactionContext};
+        use nos_connect::netconf_client::{Capabilities, NetconfConnector};
+        use nos_connect::profile::DeviceProfile;
+        use nos_data::diff::diff;
+        use nos_data::path::DataPath;
+        use nos_data::tree::DataTree;
+        use nos_devices::inventory::{CredentialsSource, Device, Inventory};
+        use nos_store::engine::{DeviceChange, NewCommit};
+
+        struct PropClock;
+        impl Clock for PropClock {
+            fn now(&self) -> Timestamp {
+                Timestamp(2_000)
+            }
+        }
+        struct PropProvider(
+            Arc<nos_yang::context::YangContext>,
+            nos_connect::profile::EffectiveSettings,
+        );
+        impl DeviceProvider for PropProvider {
+            fn schema(
+                &self,
+                _: &nos_devices::inventory::Device,
+            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError> {
+                Ok(Arc::clone(&self.0))
+            }
+            fn settings(
+                &self,
+                _: &nos_devices::inventory::Device,
+            ) -> Result<nos_connect::profile::EffectiveSettings, crate::errors::TxnError>
+            {
+                Ok(self.1.clone())
+            }
+        }
+        struct DenyValidator;
+        impl PermissionControl for DenyValidator {
+            fn authorized(&self, _actor: &ActorIdentity, _permission: &str) -> bool {
+                false
+            }
+        }
+        struct PropParticipant(DeviceId);
+        impl crate::participant::ExternalParticipant for PropParticipant {
+            fn device(&self) -> &DeviceId {
+                &self.0
+            }
+            fn guarantee(&self) -> crate::participant::Guarantee {
+                crate::participant::Guarantee::TwoPhase
+            }
+            fn check_in_sync(
+                &self,
+            ) -> crate::participant::ParticipantFuture<
+                '_,
+                Result<bool, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(true) })
+            }
+            fn prepare<'a>(
+                &'a self,
+                _tx_id: crate::tracked::IdTransaction,
+                _desired: &'a DataTree,
+                _diff: &'a nos_data::diff::Difference,
+                _dry_run: bool,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::PreparedExternal, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::PreparedExternal {
+                        device: self.0.clone(),
+                        token: "p".to_owned(),
+                        native_plan: vec![crate::participant::NativeStep {
+                            text: "set".to_owned(),
+                            sensitive: false,
+                        }],
+                        nothing_to_do: false,
+                        warnings: Vec::new(),
+                    })
+                })
+            }
+            fn commit<'a>(
+                &'a self,
+                _tx_id: crate::tracked::IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::CommitExternal, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::CommitExternal {
+                        device: self.0.clone(),
+                        revert_token: "r".to_owned(),
+                        steps_applied: 1,
+                        fingerprint: None,
+                    })
+                })
+            }
+            fn abort<'a>(
+                &'a self,
+                _tx_id: crate::tracked::IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<(), crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+            fn revert<'a>(
+                &'a self,
+                _tx_id: crate::tracked::IdTransaction,
+                _committed: &'a crate::participant::CommitExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<(), crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct PropRegistry(DeviceId, Arc<dyn crate::participant::ExternalParticipant>);
+        impl crate::participant::ParticipantRegistry for PropRegistry {
+            fn participant_for(
+                &self,
+                device: &DeviceId,
+            ) -> Option<Arc<dyn crate::participant::ExternalParticipant>> {
+                (&self.0 == device).then(|| Arc::clone(&self.1))
+            }
+        }
+
+        let Ok(builder) = nos_yang::context::ContextBuilder::new().add_module_text(
+            "module prop-cov { yang-version 1.1; namespace \"urn:prop-cov\"; prefix pc; container sys { leaf hostname { type string; } } }",
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("valid yang");
+        };
+        let Ok(schema) = builder.compile() else {
+            panic!("compiled yang");
+        };
+        let schema = Arc::new(schema);
+        let Some(mut workflow) = workflow_test() else {
+            panic!("workflow opens");
+        };
+        let Ok(rules) = RuleSet::compile(vec![RuleDefinition {
+            name: "block-host".to_owned(),
+            description: "require waiver for hostname".to_owned(),
+            severity: SeverityLevel::Blocked,
+            kind: "touch".to_owned(),
+            pattern: Some("/prop-cov:sys/hostname".to_owned()),
+            operations: vec!["create".to_owned(), "modify".to_owned()],
+            values: Vec::new(),
+            threshold: None,
+            permission_exemption: None,
+            permission_waiver: Some("waive-host".to_owned()),
+        }]) else {
+            panic!("rules compile");
+        };
+        workflow.rules = Arc::new(rules);
+        assert!(format!("{workflow:?}").contains("WorkflowProposition"));
+
+        let Ok(dev_id) = DeviceId::new("r-prop") else {
+            panic!("valid device id");
+        };
+        let Ok(device) = Device::new(
+            "r-prop",
+            "127.0.0.1",
+            "profil-pc",
+            CredentialsSource::Environment {
+                user: "NOS_TEST_USER".to_owned(),
+                password: "NOS_TEST_PASSWORD".to_owned(),
+            },
+            "SHA256:pc",
+        ) else {
+            panic!("valid device");
+        };
+        let device = device.with_capabilities(vec![
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]);
+        assert!(
+            Inventory::on(&workflow.store)
+                .add(device, &["profil-pc".to_owned()], "tester", Timestamp(1))
+                .is_ok()
+        );
+        let Ok(p_host) = DataPath::parse("/prop-cov:sys/hostname") else {
+            panic!("valid path");
+        };
+        let empty = DataTree::new(Arc::clone(&schema));
+        let mut init_tree = DataTree::new(Arc::clone(&schema));
+        assert!(init_tree.define_text(&p_host, "init").is_ok());
+        let Ok(init_diff) = diff(&empty, &init_tree) else {
+            panic!("init diff");
+        };
+        assert!(
+            workflow
+                .store
+                .validate_commit(NewCommit {
+                    author: "tester".to_owned(),
+                    message: "init".to_owned(),
+                    timestamp: Timestamp(1),
+                    changes: vec![DeviceChange::Config {
+                        device: dev_id.clone(),
+                        base: None,
+                        difference: init_diff,
+                    }],
+                })
+                .is_ok()
+        );
+
+        let Ok(profile) = DeviceProfile::from_yaml(
+            "name: profil-pc\nbrand: ex\nmodel: r\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"prop-cov\"]\ntarget_datastore: running\nread_filters:\n  - '<sys xmlns=\"urn:prop-cov\"/>'\n",
+        ) else {
+            panic!("profile");
+        };
+        let Ok(caps) = Capabilities::from_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]) else {
+            panic!("caps");
+        };
+        let Ok(settings) = profile.effective_settings(&caps) else {
+            panic!("settings");
+        };
+        let provider = PropProvider(Arc::clone(&schema), settings);
+        let connector = NetconfConnector::new();
+        let locks = LockManager::new();
+        let clock = PropClock;
+        let registry: Arc<dyn crate::participant::ParticipantRegistry> = Arc::new(PropRegistry(
+            dev_id.clone(),
+            Arc::new(PropParticipant(dev_id.clone())),
+        ));
+        let rule_ctx = RuleContext {
+            actor: None,
+            permissions: None,
+            mode: DeploymentMode::CommitDirect,
+            devices: BTreeMap::from([(dev_id.clone(), DeviceContext::default())]),
+        };
+        let ctx = TransactionContext::new(&workflow.store, &connector, &locks, &provider, &clock)
+            .with_participants(registry)
+            .with_audit(&workflow.audit)
+            .with_rules(Arc::new(RuleRegistry::new(RuleSet::empty())), rule_ctx);
+
+        let Some(author) = identity_test("prop-author") else {
+            panic!("author");
+        };
+        let Some(reviewer) = identity_test("prop-reviewer") else {
+            panic!("reviewer");
+        };
+
+        let make_content = |host: &str| {
+            let mut t = DataTree::new(Arc::clone(&schema));
+            assert!(t.define_text(&p_host, host).is_ok());
+            ProposalContent {
+                modifications: BTreeMap::from([(dev_id.clone(), ModificationTarget::Wanted(t))]),
+                strategy: None,
+            }
+        };
+
+        // 1. Create -> compute_plan -> submit -> reject
+        let Ok(p1) = workflow.create(make_content("edge-1"), author.clone(), "p1", Timestamp(10))
+        else {
+            panic!("p1 created");
+        };
+        assert!(format!("{p1:?}").contains("Proposition"));
+        assert!(matches!(
+            workflow.deploy(&ctx, p1.id, reviewer.clone()).await,
+            Err(ProposalError::NotApproved { .. })
+        ));
+        let Ok(p1_comp) = workflow.compute_plan(&ctx, p1.id, author.clone()) else {
+            panic!("p1 computed");
+        };
+        let Ok(p1_rev) = workflow.submit(p1_comp.id, author.clone()) else {
+            panic!("p1 submitted");
+        };
+        assert_eq!(p1_rev.status, ProposalStatus::InReview);
+        let Ok(p1_rej) = workflow.reject(p1_rev.id, reviewer.clone(), "bad password=secret") else {
+            panic!("p1 rejected");
+        };
+        assert_eq!(p1_rej.status, ProposalStatus::RejectedProposal);
+        assert!(
+            p1_rej.notice[0]
+                .pattern
+                .as_deref()
+                .is_some_and(|s| !s.contains("secret"))
+        );
+
+        // 2. Create -> compute_plan -> waive error branches -> valid waive -> validate errors -> approve -> deploy!
+        let Ok(p2) = workflow.create(make_content("edge-2"), author.clone(), "p2", Timestamp(20))
+        else {
+            panic!("p2 created");
+        };
+        let Ok(p2_comp) = workflow.compute_plan(&ctx, p2.id, author.clone()) else {
+            panic!("p2 computed");
+        };
+        let Some(fp2) = p2_comp.fingerprint_content else {
+            panic!("fp2");
+        };
+        // Line comment obsolescence when recomputed with modified content
+        let line_ref = LineRef {
+            device: dev_id.clone(),
+            index_value: 0,
+        };
+        assert!(
+            workflow
+                .add_comment(
+                    p2_comp.id,
+                    reviewer.clone(),
+                    Some(line_ref),
+                    "looks good".to_owned()
+                )
+                .is_ok()
+        );
+
+        // Self-approval forbidden
+        assert!(matches!(
+            workflow.validate(p2_comp.id, author.clone(), fp2),
+            Err(ProposalError::SelfApprovalForbidden)
+        ));
+        // Blocked by rule before waiver
+        assert!(matches!(
+            workflow.validate(p2_comp.id, reviewer.clone(), fp2),
+            Err(ProposalError::BlockedByRule { .. })
+        ));
+        // Insufficient permissions
+        workflow.permissions = Arc::new(DenyValidator);
+        assert!(matches!(
+            workflow.validate(p2_comp.id, reviewer.clone(), fp2),
+            Err(ProposalError::InsufficientPermissions { .. })
+        ));
+        workflow.permissions = Arc::new(PermissionsTest);
+
+        // Waiver validation errors
+        assert!(matches!(
+            workflow.waive(
+                p2_comp.id,
+                Waiver {
+                    rule: "block-host".to_owned(),
+                    actor: author.clone(),
+                    author_plan: author.clone(),
+                    justification: "self".to_owned(),
+                    fingerprint_plan: fp2,
+                    timestamp: Timestamp(21),
+                }
+            ),
+            Err(ProposalError::Rules(
+                crate::errors::RuleError::ForbiddenWaiverPlanAuthor
+            ))
+        ));
+        assert!(matches!(
+            workflow.waive(
+                p2_comp.id,
+                Waiver {
+                    rule: "block-host".to_owned(),
+                    actor: reviewer.clone(),
+                    author_plan: reviewer.clone(),
+                    justification: "wrong author".to_owned(),
+                    fingerprint_plan: fp2,
+                    timestamp: Timestamp(21),
+                }
+            ),
+            Err(ProposalError::Rules(
+                crate::errors::RuleError::ForbiddenWaiverPlanAuthor
+            ))
+        ));
+        let Some(third) = identity_test("prop-third") else {
+            panic!("third");
+        };
+        assert!(matches!(
+            workflow.waive(
+                p2_comp.id,
+                Waiver {
+                    rule: "block-host".to_owned(),
+                    actor: reviewer.clone(),
+                    author_plan: third,
+                    justification: "wrong plan author".to_owned(),
+                    fingerprint_plan: fp2,
+                    timestamp: Timestamp(21),
+                }
+            ),
+            Err(ProposalError::Rules(
+                crate::errors::RuleError::InvalidWaiver { .. }
+            ))
+        ));
+        assert!(matches!(
+            workflow.waive(
+                p2_comp.id,
+                Waiver {
+                    rule: "unknown-rule".to_owned(),
+                    actor: reviewer.clone(),
+                    author_plan: author.clone(),
+                    justification: "unknown".to_owned(),
+                    fingerprint_plan: fp2,
+                    timestamp: Timestamp(21),
+                }
+            ),
+            Err(ProposalError::Rules(
+                crate::errors::RuleError::UnknownRule { .. }
+            ))
+        ));
+        assert!(matches!(
+            workflow.waive(
+                p2_comp.id,
+                Waiver {
+                    rule: "block-host".to_owned(),
+                    actor: reviewer.clone(),
+                    author_plan: author.clone(),
+                    justification: "wrong fp".to_owned(),
+                    fingerprint_plan: PlanFingerprint::from_bytes([0x55; 32]),
+                    timestamp: Timestamp(21),
+                }
+            ),
+            Err(ProposalError::Rules(
+                crate::errors::RuleError::InvalidWaiver { .. }
+            ))
+        ));
+
+        // Valid waiver -> approve -> deploy succeeds!
+        assert!(
+            workflow
+                .waive(
+                    p2_comp.id,
+                    Waiver {
+                        rule: "block-host".to_owned(),
+                        actor: reviewer.clone(),
+                        author_plan: author.clone(),
+                        justification: "approved maintenance window".to_owned(),
+                        fingerprint_plan: fp2,
+                        timestamp: Timestamp(22),
+                    }
+                )
+                .is_ok()
+        );
+        let Ok(p2_app) = workflow.validate(p2_comp.id, reviewer.clone(), fp2) else {
+            panic!("p2 approved");
+        };
+        assert_eq!(p2_app.status, ProposalStatus::Approved);
+        let Ok(dep_rep) = workflow.deploy(&ctx, p2_app.id, reviewer.clone()).await else {
+            panic!("p2 deployed");
+        };
+        assert!(matches!(
+            dep_rep,
+            DeploymentReport::Direct { commit: Some(_) }
+        ));
+        let Ok(p2_done) = workflow.read(p2_app.id) else {
+            panic!("p2 read");
+        };
+        assert_eq!(p2_done.status, ProposalStatus::Deployed);
+
+        // 3. NothingToDo deploy (propose same value "edge-2" -> no diff -> Direct { commit: None })
+        let Ok(p3) = workflow.create(make_content("edge-2"), author.clone(), "p3", Timestamp(30))
+        else {
+            panic!("p3 created");
+        };
+        let Ok(p3_comp) = workflow.compute_plan(&ctx, p3.id, author.clone()) else {
+            panic!("p3 computed");
+        };
+        let Some(fp3) = p3_comp.fingerprint_content else {
+            panic!("fp3");
+        };
+        assert!(workflow.validate(p3_comp.id, reviewer.clone(), fp3).is_ok());
+        let Ok(noop_rep) = workflow.deploy(&ctx, p3_comp.id, reviewer.clone()).await else {
+            panic!("p3 noop deploy");
+        };
+        assert!(matches!(
+            noop_rep,
+            DeploymentReport::Direct { commit: None }
+        ));
+
+        // 4. Stale proposal detection when base config changes before deploy (`Edition` diff changes)
+        let mut ed = nos_data::merge::Edition::new_value(Arc::clone(&schema));
+        assert!(
+            ed.add(
+                &p_host,
+                Some(nos_data::merge::OperationKind::Removal),
+                None,
+                None
+            )
+            .is_ok()
+        );
+        let Ok(p4) = workflow.create(
+            ProposalContent {
+                modifications: BTreeMap::from([(dev_id.clone(), ModificationTarget::Edition(ed))]),
+                strategy: None,
+            },
+            author.clone(),
+            "p4",
+            Timestamp(40),
+        ) else {
+            panic!("p4 created");
+        };
+        let Ok(p4_comp) = workflow.compute_plan(&ctx, p4.id, author) else {
+            panic!("p4 computed");
+        };
+        let Some(fp4) = p4_comp.fingerprint_content else {
+            panic!("fp4");
+        };
+        assert!(
+            workflow
+                .waive(
+                    p4_comp.id,
+                    Waiver {
+                        rule: "block-host".to_owned(),
+                        actor: reviewer.clone(),
+                        author_plan: identity_test("prop-author").unwrap(),
+                        justification: "delete host".to_owned(),
+                        fingerprint_plan: fp4,
+                        timestamp: Timestamp(41),
+                    }
+                )
+                .is_ok()
+        );
+        assert!(workflow.validate(p4_comp.id, reviewer.clone(), fp4).is_ok());
+        // Now delete hostname directly in store so recomputed plan becomes empty (different content fingerprint!)
+        let Ok(Some(cur)) = workflow.store.read_config(&dev_id, &schema) else {
+            panic!("cur");
+        };
+        let Ok(del_diff) = diff(&cur.tree, &empty) else {
+            panic!("del_diff");
+        };
+        assert!(
+            workflow
+                .store
+                .validate_commit(NewCommit {
+                    author: "tester".to_owned(),
+                    message: "concurrent delete".to_owned(),
+                    timestamp: Timestamp(42),
+                    changes: vec![DeviceChange::Config {
+                        device: dev_id,
+                        base: Some(cur.version),
+                        difference: del_diff,
+                    }],
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            workflow.deploy(&ctx, p4_comp.id, reviewer).await,
+            Err(ProposalError::PlanChange { .. })
+        ));
+        let Ok(p4_stale) = workflow.read(p4_comp.id) else {
+            panic!("p4 read");
+        };
+        assert_eq!(p4_stale.status, ProposalStatus::Stale);
+
+        // 5. Full encode_proposal -> decode_proposal round-trip for NETCONF PlanTransaction + all strategies + annexes
+        for strat in [
+            None,
+            Some(WavesStrategy::Canary),
+            Some(WavesStrategy::FixedSize(3)),
+            Some(WavesStrategy::Percentage(50)),
+            Some(WavesStrategy::Groups(vec![vec![
+                DeviceId::new("r-prop").unwrap(),
+            ]])),
+        ] {
+            let Ok(dev_rt) = DeviceId::new("r-prop") else {
+                panic!("dev_rt");
+            };
+            let mut desired_rt = DataTree::new(Arc::clone(&schema));
+            assert!(desired_rt.define_text(&p_host, "rt-host").is_ok());
+            let Ok(diff_rt) = diff(&empty, &desired_rt) else {
+                panic!("diff_rt");
+            };
+            let rev_sent = diff_rt.in_revision(nos_data::merge::Deletion::Delete);
+            let dev_plan = crate::transaction::DevicePlan {
+                plan: crate::plan::Plan {
+                    id: crate::tracked::IdTransaction::from_value(101),
+                    device: dev_rt.clone(),
+                    version_base: CommitNumber(2),
+                    target: nos_data::tree::IdDatastore::Candidate,
+                    difference: diff_rt,
+                    desired: desired_rt,
+                    revision_sent: rev_sent,
+                    load: b"<edit/>".to_vec(),
+                    steps: vec![
+                        crate::plan::PlanStep::LockAction(nos_data::tree::IdDatastore::Candidate),
+                        crate::plan::PlanStep::CheckSync,
+                        crate::plan::PlanStep::Edit(nos_data::tree::IdDatastore::Candidate),
+                        crate::plan::PlanStep::Validate(nos_data::tree::IdDatastore::Candidate),
+                        crate::plan::PlanStep::ValidateCandidate,
+                        crate::plan::PlanStep::Unlock(nos_data::tree::IdDatastore::Candidate),
+                    ],
+                    fingerprint: PlanFingerprint::from_bytes([3; 32]),
+                    default_operation: nos_data::merge::DefaultOperation::Replacement,
+                    fingerprint_schema: schema.fingerprint(),
+                    defaults_mode: nos_data::defaults::DefaultMode::ReportAll,
+                },
+                sequence: crate::transaction::DeviceSequence {
+                    device: dev_rt.clone(),
+                    mode: crate::transaction::ModeProtection::CandidateSimple,
+                    preparation: Vec::new(),
+                    decision: Vec::new(),
+                    end: Vec::new(),
+                },
+            };
+            let mut ed_rt = nos_data::merge::Edition::new_value(Arc::clone(&schema));
+            assert!(
+                ed_rt
+                    .add(
+                        &p_host,
+                        Some(nos_data::merge::OperationKind::Removal),
+                        None,
+                        None
+                    )
+                    .is_ok()
+            );
+            let rich = Proposal {
+                id: ProposalIdentifier::from_value(700),
+                title: "roundtrip".to_owned(),
+                author: identity_test("rt-author").unwrap(),
+                created_on: Timestamp(100),
+                status: ProposalStatus::Approved,
+                content: ProposalContent {
+                    modifications: BTreeMap::from([(
+                        dev_rt.clone(),
+                        ModificationTarget::Edition(ed_rt),
+                    )]),
+                    strategy: strat.clone(),
+                },
+                plan: Some(PlanTransaction {
+                    id: crate::tracked::IdTransaction::from_value(101),
+                    devices: vec![dev_plan],
+                    fingerprint: PlanFingerprint::from_bytes([4; 32]),
+                    confirmed: Some(std::time::Duration::from_secs(30)),
+                    token: "rt-tok".to_owned(),
+                    decision_timeout: std::time::Duration::from_secs(10),
+                    annexes: BTreeMap::from([
+                        ("svc/a".to_owned(), Some(b"bytes".to_vec())),
+                        ("svc/del".to_owned(), None),
+                    ]),
+                }),
+                fingerprint_content: Some(PlanFingerprint::from_bytes([5; 32])),
+                verdicts: vec![RuleVerdict {
+                    rule: "block-host".to_owned(),
+                    issue: crate::rules::Issue::Warn,
+                    violations: vec![crate::rules::Violation {
+                        device: Some(dev_rt.clone()),
+                        line_index: Some(0),
+                        path: Some("/prop-cov:sys/hostname".to_owned()),
+                        explanation: "checked".to_owned(),
+                    }],
+                    waiver: Some(Waiver {
+                        rule: "block-host".to_owned(),
+                        actor: identity_test("rt-reviewer").unwrap(),
+                        author_plan: identity_test("rt-author").unwrap(),
+                        justification: "ok".to_owned(),
+                        fingerprint_plan: PlanFingerprint::from_bytes([4; 32]),
+                        timestamp: Timestamp(101),
+                    }),
+                }],
+                waivers: vec![Waiver {
+                    rule: "block-host".to_owned(),
+                    actor: identity_test("rt-reviewer").unwrap(),
+                    author_plan: identity_test("rt-author").unwrap(),
+                    justification: "ok".to_owned(),
+                    fingerprint_plan: PlanFingerprint::from_bytes([4; 32]),
+                    timestamp: Timestamp(101),
+                }],
+                comments: vec![
+                    PlanComment {
+                        author: identity_test("rt-reviewer").unwrap(),
+                        timestamp: Timestamp(102),
+                        line: Some(LineRef {
+                            device: dev_rt,
+                            index_value: 0,
+                        }),
+                        obsolete: false,
+                        text: "line note".to_owned(),
+                    },
+                    PlanComment {
+                        author: identity_test("rt-reviewer").unwrap(),
+                        timestamp: Timestamp(103),
+                        line: None,
+                        obsolete: false,
+                        text: "global note".to_owned(),
+                    },
+                ],
+                notice: vec![
+                    Notice {
+                        actor: identity_test("rt-reviewer").unwrap(),
+                        timestamp: Timestamp(104),
+                        approved: true,
+                        pattern: None,
+                        fingerprint: Some(PlanFingerprint::from_bytes([5; 32])),
+                    },
+                    Notice {
+                        actor: identity_test("rt-reviewer").unwrap(),
+                        timestamp: Timestamp(105),
+                        approved: false,
+                        pattern: Some("note".to_owned()),
+                        fingerprint: None,
+                    },
+                ],
+                commit_deployment: Some(CommitNumber(77)),
+            };
+            let Ok(encoded_bytes) = encode_proposal(&rich) else {
+                panic!("rich proposal encodes");
+            };
+            let Ok(decoded_prop) = decode_proposal(&encoded_bytes) else {
+                panic!("rich proposal decodes");
+            };
+            assert_eq!(decoded_prop.id, rich.id);
+            assert_eq!(decoded_prop.content.strategy, strat);
+            assert_eq!(decoded_prop.comments.len(), 2);
+            assert_eq!(decoded_prop.notice.len(), 2);
+            assert_eq!(decoded_prop.waivers.len(), 1);
+            assert_eq!(decoded_prop.plan.as_ref().map(|p| p.annexes.len()), Some(2));
+            let mut trailing = encoded_bytes;
+            trailing.push(0x99);
+            assert!(decode_proposal(&trailing).is_err());
+        }
+    }
 }

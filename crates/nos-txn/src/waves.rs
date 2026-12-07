@@ -2954,4 +2954,724 @@ mod tests {
         );
         assert!(restored_xml.contains("deployed-v1"));
     }
+
+    // exigence: BRIEF-PRUD-1, BRIEF-SEC-5
+    #[test]
+    fn persisted_wave_codec_and_bounded_masking_reject_corrupted_inputs() {
+        let long_utf8 = format!("password=mysecret {}", "é".repeat(700));
+        let masked = sanitize_bounded_text(&long_utf8);
+        assert!(masked.len() <= FAILURE_REASON_MAX_BYTES);
+        assert!(!masked.contains("mysecret"));
+
+        for (phase, tag) in [
+            (PersistentFallbackPhase::ApplicationInProgress, 0),
+            (PersistentFallbackPhase::FailureOrCancel, 1),
+            (PersistentFallbackPhase::Success, 2),
+            (PersistentFallbackPhase::RollbackConfirmed, 3),
+        ] {
+            assert_eq!(encode_phase_tag(phase), tag);
+            assert_eq!(decode_phase_tag(tag), Some(phase));
+        }
+        assert_eq!(decode_phase_tag(99), None);
+
+        let devs = ids(2);
+        let dep = PersistedDeployment {
+            id: IdTransaction::from_value(77),
+            author: String::new(),
+            state_tag: 3,
+            partial_devices: vec![devs[0].clone()],
+            waves: vec![
+                PersistedWaveEntry {
+                    wave: 1,
+                    has_confirmed_commit: true,
+                    fallback_phase: PersistentFallbackPhase::Success,
+                    inverse_xml: BTreeMap::from([(devs[0].clone(), "<sys/>".to_owned())]),
+                },
+                PersistedWaveEntry {
+                    wave: 2,
+                    has_confirmed_commit: false,
+                    fallback_phase: PersistentFallbackPhase::RollbackConfirmed,
+                    inverse_xml: BTreeMap::from([(devs[1].clone(), "<sys/>".to_owned())]),
+                },
+            ],
+        };
+        let Ok(encoded) = encode_persisted_deployment(&dep) else {
+            panic!("valid persisted deployment encodes");
+        };
+        let Ok(decoded) = decode_persisted_deployment(&encoded) else {
+            panic!("valid persisted deployment decodes");
+        };
+        assert_eq!(decoded.id, dep.id);
+        assert_eq!(decoded.partial_devices, dep.partial_devices);
+        assert_eq!(decoded.waves.len(), 2);
+        assert!(decoded.waves[0].has_confirmed_commit);
+        assert!(!decoded.waves[1].has_confirmed_commit);
+
+        assert!(decode_persisted_deployment(b"bad-magic").is_err());
+        for cut in [
+            WAVE_RECORD_MAGIC.len(),
+            WAVE_RECORD_MAGIC.len() + 8,
+            encoded.len() - 1,
+        ] {
+            assert!(decode_persisted_deployment(&encoded[..cut]).is_err());
+        }
+        let mut with_trailing = encoded.clone();
+        with_trailing.push(0);
+        assert!(decode_persisted_deployment(&with_trailing).is_err());
+
+        // Corrupt hc_byte and phase_byte in single-wave encoding
+        let single = PersistedDeployment {
+            id: IdTransaction::from_value(1),
+            author: "op".to_owned(),
+            state_tag: 0,
+            partial_devices: Vec::new(),
+            waves: vec![PersistedWaveEntry {
+                wave: 1,
+                has_confirmed_commit: false,
+                fallback_phase: PersistentFallbackPhase::ApplicationInProgress,
+                inverse_xml: BTreeMap::new(),
+            }],
+        };
+        let Ok(single_bytes) = encode_persisted_deployment(&single) else {
+            panic!("single encodes");
+        };
+        // Layout at end: wave(8) + hc(1) + phase(1) + d_count(4)
+        let hc_offset = single_bytes.len() - 6;
+        let phase_offset = single_bytes.len() - 5;
+        let mut bad_hc = single_bytes.clone();
+        bad_hc[hc_offset] = 2;
+        assert!(decode_persisted_deployment(&bad_hc).is_err());
+        let mut bad_phase = single_bytes;
+        bad_phase[phase_offset] = 9;
+        assert!(decode_persisted_deployment(&bad_phase).is_err());
+    }
+
+    // exigence: BRIEF-PRUD-1, NSO-TXN-ROLLBACK-06
+    #[tokio::test]
+    async fn execute_covers_validation_pause_cancel_tolerance_rules_and_partial_resume() {
+        let Ok(store) = Store::in_memory() else {
+            panic!("in-memory store");
+        };
+        let store = Arc::new(store);
+        let Ok(audit) =
+            AuditLog::open(Arc::clone(&store), nos_store::audit::ConfigAudit::default())
+        else {
+            panic!("audit log");
+        };
+        let audit = Arc::new(audit);
+        let Ok(builder) = nos_yang::context::ContextBuilder::new().add_module_text(
+            r#"
+            module wave-cov {
+              yang-version 1.1;
+              namespace "urn:nos:test:wave-cov";
+              prefix wc;
+              container system {
+                leaf hostname { type string; }
+              }
+            }
+            "#,
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("valid yang");
+        };
+        let Ok(compiled) = builder.compile() else {
+            panic!("compiled yang");
+        };
+        let schema = Arc::new(compiled);
+
+        struct CovClock;
+        impl crate::transaction::Clock for CovClock {
+            fn now(&self) -> Timestamp {
+                Timestamp(1_950_000_000_000)
+            }
+        }
+        struct CovProvider(
+            Arc<nos_yang::context::YangContext>,
+            nos_connect::profile::EffectiveSettings,
+        );
+        impl crate::transaction::DeviceProvider for CovProvider {
+            fn schema(
+                &self,
+                _device: &nos_devices::inventory::Device,
+            ) -> Result<Arc<nos_yang::context::YangContext>, crate::errors::TxnError> {
+                Ok(Arc::clone(&self.0))
+            }
+            fn settings(
+                &self,
+                _device: &nos_devices::inventory::Device,
+            ) -> Result<nos_connect::profile::EffectiveSettings, crate::errors::TxnError>
+            {
+                Ok(self.1.clone())
+            }
+        }
+        struct FallibleParticipant {
+            dev: DeviceId,
+            fail_commit: Arc<AtomicBool>,
+        }
+        impl crate::participant::ExternalParticipant for FallibleParticipant {
+            fn device(&self) -> &DeviceId {
+                &self.dev
+            }
+            fn guarantee(&self) -> crate::participant::Guarantee {
+                crate::participant::Guarantee::TwoPhase
+            }
+            fn check_in_sync(
+                &self,
+            ) -> crate::participant::ParticipantFuture<
+                '_,
+                Result<bool, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(true) })
+            }
+            fn prepare<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _desired: &'a nos_data::tree::DataTree,
+                _diff: &'a nos_data::diff::Difference,
+                _dry_run: bool,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::PreparedExternal, crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async move {
+                    Ok(crate::participant::PreparedExternal {
+                        device: self.dev.clone(),
+                        token: "t".to_owned(),
+                        native_plan: vec![crate::participant::NativeStep {
+                            text: "step".to_owned(),
+                            sensitive: false,
+                        }],
+                        nothing_to_do: false,
+                        warnings: Vec::new(),
+                    })
+                })
+            }
+            fn commit<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<crate::participant::CommitExternal, crate::errors::ExternalTxnError>,
+            > {
+                let fail = self.fail_commit.load(Ordering::Acquire);
+                Box::pin(async move {
+                    if fail {
+                        return Err(crate::errors::ExternalTxnError::ExternalCommitFailed {
+                            device: self.dev.clone(),
+                            reason: "simulated commit error".to_owned(),
+                            effect: crate::errors::EffectOnDevice::Unchanged,
+                        });
+                    }
+                    Ok(crate::participant::CommitExternal {
+                        device: self.dev.clone(),
+                        revert_token: "rev".to_owned(),
+                        steps_applied: 1,
+                        fingerprint: None,
+                    })
+                })
+            }
+            fn abort<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _prepared: &'a crate::participant::PreparedExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<(), crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+            fn revert<'a>(
+                &'a self,
+                _tx_id: IdTransaction,
+                _committed: &'a crate::participant::CommitExternal,
+            ) -> crate::participant::ParticipantFuture<
+                'a,
+                Result<(), crate::errors::ExternalTxnError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct CovRegistry(BTreeMap<DeviceId, Arc<dyn crate::participant::ExternalParticipant>>);
+        impl crate::participant::ParticipantRegistry for CovRegistry {
+            fn participant_for(
+                &self,
+                device: &DeviceId,
+            ) -> Option<Arc<dyn crate::participant::ExternalParticipant>> {
+                self.0.get(device).cloned()
+            }
+        }
+        enum ProbeBehavior {
+            Healthy,
+            TransportErr(DeviceId),
+            SlowTimeout,
+        }
+        impl HealthControl for ProbeBehavior {
+            fn check<'a>(&'a self, device: &'a DeviceId) -> FutureHealth<'a> {
+                match self {
+                    Self::Healthy => Box::pin(async {
+                        Ok(HealthResult {
+                            healthy: true,
+                            probe: "ok".to_owned(),
+                            detail: "healthy".to_owned(),
+                        })
+                    }),
+                    Self::TransportErr(bad) => {
+                        let is_bad = bad == device;
+                        Box::pin(async move {
+                            if is_bad {
+                                Err(HealthError::Transport)
+                            } else {
+                                Ok(HealthResult {
+                                    healthy: true,
+                                    probe: "ok".to_owned(),
+                                    detail: "healthy".to_owned(),
+                                })
+                            }
+                        })
+                    }
+                    Self::SlowTimeout => Box::pin(async {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Ok(HealthResult {
+                            healthy: true,
+                            probe: "slow".to_owned(),
+                            detail: "late".to_owned(),
+                        })
+                    }),
+                }
+            }
+        }
+
+        let Ok(profile) = nos_connect::profile::DeviceProfile::from_yaml(
+            "name: wc-prof\nbrand: ex\nmodel: m\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"wave-cov\"]\ntarget_datastore: running\nread_filters:\n  - '<system xmlns=\"urn:nos:test:wave-cov\"/>'\n",
+        ) else {
+            panic!("profile");
+        };
+        let Ok(caps) = nos_connect::netconf_client::Capabilities::from_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]) else {
+            panic!("caps");
+        };
+        let Ok(settings) = profile.effective_settings(&caps) else {
+            panic!("settings");
+        };
+        let devs = ids(2);
+        let Ok(path) = nos_data::path::DataPath::parse("/wave-cov:system/hostname") else {
+            panic!("path");
+        };
+        let fail_second = Arc::new(AtomicBool::new(false));
+        let mut part_map: BTreeMap<DeviceId, Arc<dyn crate::participant::ExternalParticipant>> =
+            BTreeMap::new();
+        for (idx, dev) in devs.iter().enumerate() {
+            let Ok(device) = nos_devices::inventory::Device::new(
+                dev.as_str(),
+                "127.0.0.1",
+                "wc-prof",
+                nos_devices::inventory::CredentialsSource::Environment {
+                    user: "NOS_TEST_USER".to_owned(),
+                    password: "NOS_TEST_PASSWORD".to_owned(),
+                },
+                "SHA256:wc",
+            ) else {
+                panic!("device");
+            };
+            let device = device.with_capabilities(vec![
+                "urn:ietf:params:netconf:base:1.0".to_owned(),
+                "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+            ]);
+            assert!(
+                nos_devices::inventory::Inventory::on(&store)
+                    .add(device, &["wc-prof".to_owned()], "op", Timestamp(1))
+                    .is_ok()
+            );
+            let mut base_tree = nos_data::tree::DataTree::new(Arc::clone(&schema));
+            assert!(base_tree.define_text(&path, "base").is_ok());
+            let empty = nos_data::tree::DataTree::new(Arc::clone(&schema));
+            let Ok(d) = nos_data::diff::diff(&empty, &base_tree) else {
+                panic!("diff");
+            };
+            assert!(
+                store
+                    .validate_commit(nos_store::engine::NewCommit {
+                        author: "op".to_owned(),
+                        message: "init".to_owned(),
+                        timestamp: Timestamp(2),
+                        changes: vec![nos_store::engine::DeviceChange::Config {
+                            device: dev.clone(),
+                            base: None,
+                            difference: d,
+                        }],
+                    })
+                    .is_ok()
+            );
+            part_map.insert(
+                dev.clone(),
+                Arc::new(FallibleParticipant {
+                    dev: dev.clone(),
+                    fail_commit: if idx == 1 {
+                        Arc::clone(&fail_second)
+                    } else {
+                        Arc::new(AtomicBool::new(false))
+                    },
+                }),
+            );
+        }
+        let provider = CovProvider(Arc::clone(&schema), settings);
+        let connector = nos_connect::netconf_client::NetconfConnector::new();
+        let locks = crate::locks::LockManager::new();
+        let clock = CovClock;
+        let ctx = TransactionContext::new(&store, &connector, &locks, &provider, &clock)
+            .with_participants(Arc::new(CovRegistry(part_map)))
+            .with_audit(&audit);
+        let Ok(actor) = ActorIdentity::new_value("cov-op", EntryListener::Internal) else {
+            panic!("actor");
+        };
+        let fast_opts = WaveOptions {
+            confirmation_timeout: Duration::from_secs(30),
+            observation_timeout: Duration::ZERO,
+            health_timeout: Duration::from_millis(15),
+            max_application_timeout: Duration::from_secs(2),
+            max_resumption_timeout: Duration::from_secs(2),
+            max_rpc_confirmation_timeout: Duration::from_secs(1),
+            ..WaveOptions::default()
+        };
+
+        // 1. Empty plan & malformed plans validation
+        let empty_dep = WaveDeployment {
+            modifications: BTreeMap::new(),
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: None,
+            actor: actor.clone(),
+            driver: WaveDriver::default(),
+        };
+        let empty_plan = WavePlan {
+            id: IdTransaction::new(),
+            strategy: WavesStrategy::Canary,
+            waves: Vec::new(),
+        };
+        let Ok(empty_rep) = empty_dep
+            .execute(&ctx, &empty_plan, &ProbeBehavior::Healthy)
+            .await
+        else {
+            panic!("empty deployment succeeds");
+        };
+        assert_eq!(empty_rep.state, DeploymentState::Finished);
+
+        let make_mods = |val: &str| {
+            let mut m = BTreeMap::new();
+            for dev in &devs {
+                let mut t = nos_data::tree::DataTree::new(Arc::clone(&schema));
+                assert!(t.define_text(&path, val).is_ok());
+                m.insert(dev.clone(), ModificationTarget::Wanted(t));
+            }
+            m
+        };
+        let dep_check = WaveDeployment {
+            modifications: make_mods("v-check"),
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: WaveDriver::new(),
+        };
+        assert!(
+            dep_check
+                .execute(&ctx, &empty_plan, &ProbeBehavior::Healthy)
+                .await
+                .is_err()
+        );
+        for bad_waves in [
+            vec![Wave {
+                number_value: 2,
+                devices: devs.clone(),
+            }],
+            vec![Wave {
+                number_value: 1,
+                devices: Vec::new(),
+            }],
+            vec![Wave {
+                number_value: 1,
+                devices: vec![devs[0].clone(), devs[0].clone()],
+            }],
+            vec![Wave {
+                number_value: 1,
+                devices: vec![devs[0].clone()],
+            }],
+        ] {
+            let bad_plan = WavePlan {
+                id: IdTransaction::new(),
+                strategy: WavesStrategy::FixedSize(1),
+                waves: bad_waves,
+            };
+            assert!(
+                dep_check
+                    .execute(&ctx, &bad_plan, &ProbeBehavior::Healthy)
+                    .await
+                    .is_err()
+            );
+        }
+
+        // 2. NothingToDo wave (desired matches current "base")
+        let Ok(plan_seq) = WaveDeployment::build(WavesStrategy::FixedSize(1), devs.clone()) else {
+            panic!("plan_seq");
+        };
+        let noop_dep = WaveDeployment {
+            modifications: make_mods("base"),
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: WaveDriver::new(),
+        };
+        let Ok(noop_rep) = noop_dep
+            .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+            .await
+        else {
+            panic!("noop deployment succeeds");
+        };
+        assert_eq!(noop_rep.confirmed_waves, vec![1, 2]);
+
+        // 3. Pre-cancelled driver
+        let cancel_driver = WaveDriver::new();
+        cancel_driver.cancel();
+        let pre_cancel_dep = WaveDeployment {
+            modifications: make_mods("v-precancel"),
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: cancel_driver,
+        };
+        assert!(matches!(
+            pre_cancel_dep
+                .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+                .await,
+            Err(WavesError::Cancelled { wave: 1 })
+        ));
+
+        // 4. Pause & resume between waves, then pause & cancel
+        let pause_driver = WaveDriver::new();
+        let pause_clone = pause_driver.clone();
+        tokio::spawn(async move {
+            for _ in 0..40 {
+                if matches!(pause_clone.state(), DeploymentState::Paused { wave: 1 }) {
+                    pause_clone.resume();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let pause_dep = WaveDeployment {
+            modifications: make_mods("v-paused"),
+            options: WaveOptions {
+                pause_between_waves: true,
+                ..fast_opts.clone()
+            },
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: pause_driver,
+        };
+        let Ok(pause_rep) = pause_dep
+            .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+            .await
+        else {
+            panic!("pause & resume succeeds");
+        };
+        assert_eq!(pause_rep.state, DeploymentState::Finished);
+
+        let pause_cancel_driver = WaveDriver::new();
+        let pc_clone = pause_cancel_driver.clone();
+        tokio::spawn(async move {
+            for _ in 0..40 {
+                if matches!(pc_clone.state(), DeploymentState::Paused { wave: 1 }) {
+                    pc_clone.cancel();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let pc_dep = WaveDeployment {
+            modifications: make_mods("v-pause-cancel"),
+            options: WaveOptions {
+                pause_between_waves: true,
+                ..fast_opts.clone()
+            },
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: pause_cancel_driver,
+        };
+        assert!(matches!(
+            pc_dep
+                .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+                .await,
+            Err(WavesError::Cancelled { wave: 1 })
+        ));
+
+        // 5. Cancellation during observation window
+        let obs_driver = WaveDriver::new();
+        let obs_clone = obs_driver.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            obs_clone.cancel();
+        });
+        let obs_dep = WaveDeployment {
+            modifications: make_mods("v-obs-cancel"),
+            options: WaveOptions {
+                observation_timeout: Duration::from_millis(400),
+                ..fast_opts.clone()
+            },
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: obs_driver,
+        };
+        assert!(matches!(
+            obs_dep
+                .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+                .await,
+            Err(WavesError::Cancelled { wave: 1 })
+        ));
+
+        // 6. Within tolerance (1 of 2 devices fails health check with Transport error -> Isolate + Confirmed)
+        let Ok(single_wave_plan) = WaveDeployment::build(WavesStrategy::FixedSize(2), devs.clone())
+        else {
+            panic!("single wave plan");
+        };
+        let tol_dep = WaveDeployment {
+            modifications: make_mods("v-tolerated"),
+            options: WaveOptions {
+                threshold_tolerance: 50,
+                ..fast_opts.clone()
+            },
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: WaveDriver::new(),
+        };
+        let Ok(tol_rep) = tol_dep
+            .execute(
+                &ctx,
+                &single_wave_plan,
+                &ProbeBehavior::TransportErr(devs[1].clone()),
+            )
+            .await
+        else {
+            panic!("tolerance isolates sick device and finishes");
+        };
+        assert_eq!(tol_rep.devices.get(&devs[0]), Some(&IssueDevice::Confirmed));
+        assert_eq!(tol_rep.devices.get(&devs[1]), Some(&IssueDevice::Isolate));
+
+        // 7. Probe timeout triggers rollback and HealthFailure
+        let timeout_dep = WaveDeployment {
+            modifications: make_mods("v-probe-timeout"),
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: WaveDriver::new(),
+        };
+        assert!(matches!(
+            timeout_dep
+                .execute(&ctx, &plan_seq, &ProbeBehavior::SlowTimeout)
+                .await,
+            Err(WavesError::HealthFailure { wave: 1, .. })
+        ));
+
+        // 8. Wave 2 commit failure rolls back confirmed wave 1
+        fail_second.store(true, Ordering::Release);
+        let app_fail_dep = WaveDeployment {
+            modifications: make_mods("v-wave2-fail"),
+            options: fast_opts.clone(),
+            rules: Arc::new(RuleSet::empty()),
+            audit: Some(Arc::clone(&audit)),
+            actor: actor.clone(),
+            driver: WaveDriver::new(),
+        };
+        assert!(matches!(
+            app_fail_dep
+                .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+                .await,
+            Err(WavesError::Application { wave: 2, .. })
+        ));
+        fail_second.store(false, Ordering::Release);
+
+        // 9. Security rule: without device context -> WavesError::Rules; with device context -> WavesError::Rule
+        let Ok(blocking_rules) = RuleSet::compile(vec![crate::rules::RuleDefinition {
+            name: "block-hostname".to_owned(),
+            description: "block hostname change".to_owned(),
+            severity: crate::rules::SeverityLevel::Blocked,
+            kind: "touch".to_owned(),
+            pattern: Some("/wave-cov:system/hostname".to_owned()),
+            operations: vec!["create".to_owned(), "modify".to_owned()],
+            values: Vec::new(),
+            threshold: None,
+            permission_exemption: None,
+            permission_waiver: None,
+        }]) else {
+            panic!("rule compiles");
+        };
+        let rule_dep = WaveDeployment {
+            modifications: make_mods("v-blocked"),
+            options: fast_opts,
+            rules: Arc::new(blocking_rules),
+            audit: Some(Arc::clone(&audit)),
+            actor,
+            driver: WaveDriver::new(),
+        };
+        assert!(matches!(
+            rule_dep
+                .execute(&ctx, &plan_seq, &ProbeBehavior::Healthy)
+                .await,
+            Err(WavesError::Rules(_))
+        ));
+        let dev_ctxs: BTreeMap<DeviceId, crate::rules::DeviceContext> = devs
+            .iter()
+            .map(|d| (d.clone(), crate::rules::DeviceContext::default()))
+            .collect();
+        let mut ctx_with_rules = context_for_wave(&ctx, Some(&audit));
+        ctx_with_rules = ctx_with_rules.with_rules(
+            Arc::new(crate::rules::RuleRegistry::new(RuleSet::empty())),
+            crate::rules::RuleContext {
+                actor: None,
+                permissions: None,
+                mode: crate::rules::DeploymentMode::Waves,
+                devices: dev_ctxs,
+            },
+        );
+        assert!(matches!(
+            rule_dep
+                .execute(&ctx_with_rules, &plan_seq, &ProbeBehavior::Healthy)
+                .await,
+            Err(WavesError::Rule { wave: 1, .. })
+        ));
+
+        // 10. Partial resume_after_stop when persisted XML refers to an unknown device
+        let Ok(ghost) = DeviceId::new("ghost-dev") else {
+            panic!("ghost id");
+        };
+        let partial_id = IdTransaction::new();
+        let partial_dep = PersistedDeployment {
+            id: partial_id,
+            author: String::new(),
+            state_tag: 0,
+            partial_devices: Vec::new(),
+            waves: vec![PersistedWaveEntry {
+                wave: 1,
+                has_confirmed_commit: false,
+                fallback_phase: PersistentFallbackPhase::FailureOrCancel,
+                inverse_xml: BTreeMap::from([(ghost, "<not-in-inventory/>".to_owned())]),
+            }],
+        };
+        assert!(persist_deployment_state(&store, Timestamp(9), &partial_dep).is_ok());
+        let Ok(partial_res) =
+            WaveDeployment::resume_after_stop(&store, &ctx, &audit, Timestamp(10)).await
+        else {
+            panic!("resume_after_stop handles partial devices");
+        };
+        assert_eq!(partial_res.partials, vec![partial_id]);
+    }
 }

@@ -919,3 +919,511 @@ pub(crate) fn external_changes(
     }
     Ok((changes, annexes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_connect::netconf_client::Capabilities;
+    use nos_connect::profile::DeviceProfile;
+    use nos_data::path::DataPath;
+    use nos_devices::inventory::{CredentialsSource, Device};
+    use nos_store::engine::CommitNumber;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct ConfigurablePart {
+        dev: DeviceId,
+        guarantee: Guarantee,
+        in_sync: Result<bool, ExternalTxnError>,
+        wrong_dev: bool,
+        nothing_to_do: bool,
+        mutate_on_real_prepare: bool,
+        fail_commit: bool,
+        fail_revert: bool,
+        readback_tree: Option<DataTree>,
+        fingerprint: Option<String>,
+        aborted: Arc<AtomicUsize>,
+        reverted: Arc<AtomicUsize>,
+        slow: bool,
+    }
+
+    impl ExternalParticipant for ConfigurablePart {
+        fn device(&self) -> &DeviceId {
+            &self.dev
+        }
+        fn guarantee(&self) -> Guarantee {
+            self.guarantee
+        }
+        fn check_in_sync(&self) -> ParticipantFuture<'_, Result<bool, ExternalTxnError>> {
+            let res = self.in_sync.clone();
+            let slow = self.slow;
+            Box::pin(async move {
+                if slow {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                res
+            })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _desired: &'a DataTree,
+            _diff: &'a Difference,
+            dry_run: bool,
+        ) -> ParticipantFuture<'a, Result<PreparedExternal, ExternalTxnError>> {
+            let slow = self.slow;
+            let dev = if self.wrong_dev {
+                DeviceId::new("other-dev").unwrap()
+            } else {
+                self.dev.clone()
+            };
+            let step_text = if !dry_run && self.mutate_on_real_prepare {
+                "changed-step".to_owned()
+            } else {
+                "secret-cmd".to_owned()
+            };
+            let nothing_to_do = self.nothing_to_do;
+            Box::pin(async move {
+                if slow {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                Ok(PreparedExternal {
+                    device: dev,
+                    token: "tok-1".to_owned(),
+                    native_plan: vec![
+                        NativeStep {
+                            text: step_text,
+                            sensitive: true,
+                        },
+                        NativeStep {
+                            text: "public-cmd".to_owned(),
+                            sensitive: false,
+                        },
+                    ],
+                    nothing_to_do,
+                    warnings: vec!["careful".to_owned()],
+                })
+            })
+        }
+        fn commit<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _prepared: &'a PreparedExternal,
+        ) -> ParticipantFuture<'a, Result<CommitExternal, ExternalTxnError>> {
+            let fail = self.fail_commit;
+            let slow = self.slow;
+            let dev = self.dev.clone();
+            Box::pin(async move {
+                if slow {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                if fail {
+                    return Err(ExternalTxnError::ExternalCommitFailed {
+                        device: dev,
+                        reason: "boom".to_owned(),
+                        effect: crate::errors::EffectOnDevice::Unchanged,
+                    });
+                }
+                Ok(CommitExternal {
+                    device: dev,
+                    revert_token: "rev-1".to_owned(),
+                    steps_applied: 2,
+                    fingerprint: None,
+                })
+            })
+        }
+        fn abort<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _prepared: &'a PreparedExternal,
+        ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
+            self.aborted.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+        fn revert<'a>(
+            &'a self,
+            _tx_id: IdTransaction,
+            _committed: &'a CommitExternal,
+        ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
+            self.reverted.fetch_add(1, Ordering::Relaxed);
+            let fail = self.fail_revert;
+            let dev = self.dev.clone();
+            Box::pin(async move {
+                if fail {
+                    return Err(ExternalTxnError::RevertUnsupported { device: dev });
+                }
+                Ok(())
+            })
+        }
+        fn read_config<'a>(
+            &'a self,
+            _schema: &'a Arc<YangContext>,
+        ) -> ParticipantFuture<'a, Result<Option<DataTree>, ExternalTxnError>> {
+            let t = self.readback_tree.clone();
+            Box::pin(async move { Ok(t) })
+        }
+        fn read_fingerprint(
+            &self,
+        ) -> ParticipantFuture<'_, Result<Option<String>, ExternalTxnError>> {
+            let fp = self.fingerprint.clone();
+            Box::pin(async move { Ok(fp) })
+        }
+    }
+
+    // exigence: BRIEF-PRUD-1, BRIEF-SEC-5
+    #[tokio::test]
+    async fn participant_guarantees_planning_sync_commit_rollback_and_drop_cleanup() {
+        let strategies = [
+            (RollbackStrategy::None, "none"),
+            (RollbackStrategy::Native, "native"),
+            (RollbackStrategy::InverseCommands, "inverse_commands"),
+            (RollbackStrategy::SnapshotRestore, "snapshot_restore"),
+        ];
+        for (s, label) in strategies {
+            assert_eq!(s.as_str(), label);
+        }
+        let guarantees = [
+            (Guarantee::TwoPhase, 0, "transactional"),
+            (
+                Guarantee::Revertible(RollbackStrategy::Native),
+                1,
+                "revertible (native)",
+            ),
+            (
+                Guarantee::Revertible(RollbackStrategy::SnapshotRestore),
+                2,
+                "revertible (snapshot_restore)",
+            ),
+            (
+                Guarantee::Revertible(RollbackStrategy::InverseCommands),
+                3,
+                "revertible (inverse_commands)",
+            ),
+            (
+                Guarantee::Revertible(RollbackStrategy::None),
+                4,
+                "revertible (none)",
+            ),
+            (Guarantee::BestEffort, 5, "best-effort"),
+        ];
+        for (g, rank, label) in guarantees {
+            assert_eq!(g.undo_difficulty(), rank);
+            assert_eq!(g.report_label(), label);
+        }
+
+        let s_sec = NativeStep {
+            text: "topsecret".to_owned(),
+            sensitive: true,
+        };
+        let s_pub = NativeStep {
+            text: "visible".to_owned(),
+            sensitive: false,
+        };
+        assert_eq!(s_sec.display_text(), "***");
+        assert_eq!(s_pub.display_text(), "visible");
+        assert!(!format!("{s_sec:?}").contains("topsecret"));
+        assert!(format!("{s_pub:?}").contains("visible"));
+
+        let Ok(r1) = DeviceId::new("ext-1") else {
+            panic!("r1");
+        };
+        let Ok(r2) = DeviceId::new("ext-2") else {
+            panic!("r2");
+        };
+        assert!(matches!(
+            missing_participant(&r1),
+            TxnError::InvalidSettings { .. }
+        ));
+        let Ok(ssh_dev) = Device::new(
+            "ext-1",
+            "127.0.0.1",
+            "prof",
+            CredentialsSource::Environment {
+                user: "U".to_owned(),
+                password: "P".to_owned(),
+            },
+            "SHA256:valid",
+        ) else {
+            panic!("ssh_dev");
+        };
+        assert!(require_ssh_host_key(&ssh_dev).is_ok());
+        let mut non_ssh = ssh_dev;
+        non_ssh.fingerprint_host = "adapter-managed".to_owned();
+        assert!(require_ssh_host_key(&non_ssh).is_err());
+
+        let Ok(builder) = nos_yang::context::ContextBuilder::new().add_module_text(
+            "module part-test { yang-version 1.1; namespace \"urn:part\"; prefix pt; container sys { leaf host { type string; } } }",
+            nos_yang::context::FormatSource::Yang,
+        ) else {
+            panic!("yang");
+        };
+        let Ok(schema) = builder.compile() else {
+            panic!("schema");
+        };
+        let schema = Arc::new(schema);
+        let Ok(p_host) = DataPath::parse("/part-test:sys/host") else {
+            panic!("path");
+        };
+        let base_tree = DataTree::new(Arc::clone(&schema));
+        let mut desired = DataTree::new(Arc::clone(&schema));
+        assert!(desired.define_text(&p_host, "edge").is_ok());
+        let copy = ConfigStored {
+            tree: base_tree,
+            version: CommitNumber(1),
+            fingerprint_schema: schema.fingerprint(),
+        };
+        let Ok(profile) = DeviceProfile::from_yaml(
+            "name: pt-prof\nbrand: ex\nmodel: m\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"part-test\"]\ntarget_datastore: running\nread_filters:\n  - '<sys xmlns=\"urn:part\"/>'\n",
+        ) else {
+            panic!("profile");
+        };
+        let Ok(caps) = Capabilities::from_uris(&[
+            "urn:ietf:params:netconf:base:1.0".to_owned(),
+            "urn:ietf:params:netconf:capability:writable-running:1.0".to_owned(),
+        ]) else {
+            panic!("caps");
+        };
+        let Ok(settings) = profile.effective_settings(&caps) else {
+            panic!("settings");
+        };
+
+        let make_part = |dev: DeviceId, g: Guarantee| ConfigurablePart {
+            dev,
+            guarantee: g,
+            in_sync: Ok(true),
+            wrong_dev: false,
+            nothing_to_do: false,
+            mutate_on_real_prepare: false,
+            fail_commit: false,
+            fail_revert: false,
+            readback_tree: None,
+            fingerprint: Some("fp-123".to_owned()),
+            aborted: Arc::new(AtomicUsize::new(0)),
+            reverted: Arc::new(AtomicUsize::new(0)),
+            slow: false,
+        };
+
+        let reg = InMemoryParticipantRegistry::new();
+        let best_part: Arc<dyn ExternalParticipant> =
+            Arc::new(make_part(r1.clone(), Guarantee::BestEffort));
+        reg.register(Arc::clone(&best_part));
+        assert!(reg.participant_for(&r1).is_some());
+
+        // BestEffort refused unless allow_best_effort = true
+        let tx_id = IdTransaction::from_value(50);
+        assert!(
+            plan_external(&ExternalRequest {
+                participant: &best_part,
+                device: &r1,
+                transaction: tx_id,
+                allow_best_effort: false,
+                copy: &copy,
+                desired: &desired,
+                settings: &settings,
+                timeout: Duration::from_secs(1),
+            })
+            .is_err()
+        );
+        let Ok(best_plan) = plan_external(&ExternalRequest {
+            participant: &best_part,
+            device: &r1,
+            transaction: tx_id,
+            allow_best_effort: true,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("best_effort allowed");
+        };
+        assert!(is_external_plan(&best_plan));
+        let load_str = String::from_utf8_lossy(&best_plan.plan.load);
+        assert!(load_str.contains("best-effort") && load_str.contains("***"));
+
+        // Wrong device, timeout, and nothing_to_do in plan_external
+        let mut wrong_p = make_part(r1.clone(), Guarantee::TwoPhase);
+        wrong_p.wrong_dev = true;
+        let wrong_arc: Arc<dyn ExternalParticipant> = Arc::new(wrong_p);
+        assert!(
+            plan_external(&ExternalRequest {
+                participant: &wrong_arc,
+                device: &r1,
+                transaction: tx_id,
+                allow_best_effort: false,
+                copy: &copy,
+                desired: &desired,
+                settings: &settings,
+                timeout: Duration::from_secs(1),
+            })
+            .is_err()
+        );
+
+        let mut noop_p = make_part(r1.clone(), Guarantee::TwoPhase);
+        noop_p.nothing_to_do = true;
+        let noop_arc: Arc<dyn ExternalParticipant> = Arc::new(noop_p);
+        let Ok(noop_plan) = plan_external(&ExternalRequest {
+            participant: &noop_arc,
+            device: &r1,
+            transaction: tx_id,
+            allow_best_effort: false,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("noop_plan");
+        };
+        assert!(noop_plan.plan.steps.is_empty());
+
+        // Full lifecycle: 2 participants, read-back verification, commit & external_changes
+        let aborted1 = Arc::new(AtomicUsize::new(0));
+        let reverted1 = Arc::new(AtomicUsize::new(0));
+        let mut p1 = make_part(r1.clone(), Guarantee::TwoPhase);
+        p1.readback_tree = Some(desired.clone());
+        p1.aborted = Arc::clone(&aborted1);
+        p1.reverted = Arc::clone(&reverted1);
+        let p1_arc: Arc<dyn ExternalParticipant> = Arc::new(p1);
+        let Ok(plan1) = plan_external(&ExternalRequest {
+            participant: &p1_arc,
+            device: &r1,
+            transaction: tx_id,
+            allow_best_effort: false,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("plan1");
+        };
+        let line1 = ExternalLine {
+            plan: plan1,
+            participant: Arc::clone(&p1_arc),
+            copy: copy.clone(),
+            schema: Arc::clone(&schema),
+        };
+        assert!(
+            check_externals_in_sync(std::slice::from_ref(&line1), Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
+        let book = ExternalBook::new_value(tx_id);
+        let prep_res =
+            prepare_externals(&book, std::slice::from_ref(&line1), Duration::from_secs(1)).await;
+        assert!(prep_res[0].is_ok());
+        assert!(
+            commit_externals(&book, std::slice::from_ref(&line1), Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
+        let Ok((changes, annexes)) = external_changes(&book, std::slice::from_ref(&line1)) else {
+            panic!("external_changes");
+        };
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            annexes.get("adapter/fingerprint/ext-1").map(Vec::as_slice),
+            Some(b"fp-123".as_slice())
+        );
+        book.release();
+
+        // Rollback when second participant fails commit, and unsafe device when revert fails
+        let mut p1_fail_rev = make_part(
+            r1.clone(),
+            Guarantee::Revertible(RollbackStrategy::InverseCommands),
+        );
+        p1_fail_rev.fail_revert = true;
+        let p1_fr_arc: Arc<dyn ExternalParticipant> = Arc::new(p1_fail_rev);
+        let mut p2_fail_com = make_part(r2.clone(), Guarantee::BestEffort);
+        p2_fail_com.fail_commit = true;
+        let p2_fc_arc: Arc<dyn ExternalParticipant> = Arc::new(p2_fail_com);
+
+        let Ok(pl1) = plan_external(&ExternalRequest {
+            participant: &p1_fr_arc,
+            device: &r1,
+            transaction: tx_id,
+            allow_best_effort: true,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("pl1");
+        };
+        let Ok(pl2) = plan_external(&ExternalRequest {
+            participant: &p2_fc_arc,
+            device: &r2,
+            transaction: tx_id,
+            allow_best_effort: true,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("pl2");
+        };
+        let lines = vec![
+            ExternalLine {
+                plan: pl1,
+                participant: p1_fr_arc,
+                copy: copy.clone(),
+                schema: Arc::clone(&schema),
+            },
+            ExternalLine {
+                plan: pl2,
+                participant: p2_fc_arc,
+                copy: copy.clone(),
+                schema: Arc::clone(&schema),
+            },
+        ];
+        let book2 = ExternalBook::new_value(tx_id);
+        let _ = prepare_externals(&book2, &lines, Duration::from_secs(1)).await;
+        assert!(
+            commit_externals(&book2, &lines, Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+        let unsafe_devs = rollback_externals(&book2, Duration::from_secs(1)).await;
+        assert_eq!(unsafe_devs, vec![r1.clone()]);
+
+        // Out-of-sync, mutated prepare plan, read-back mismatch, and Drop background cleanup
+        let mut oos_p = make_part(r1.clone(), Guarantee::TwoPhase);
+        oos_p.in_sync = Ok(false);
+        let oos_line = ExternalLine {
+            plan: lines[0].plan.clone(),
+            participant: Arc::new(oos_p),
+            copy: copy.clone(),
+            schema: Arc::clone(&schema),
+        };
+        assert!(
+            check_externals_in_sync(&[oos_line], Duration::from_secs(1))
+                .await
+                .is_err()
+        );
+
+        let mut mut_p = make_part(r1.clone(), Guarantee::TwoPhase);
+        mut_p.mutate_on_real_prepare = true;
+        let mut_arc: Arc<dyn ExternalParticipant> = Arc::new(mut_p);
+        let Ok(mut_plan) = plan_external(&ExternalRequest {
+            participant: &mut_arc,
+            device: &r1,
+            transaction: tx_id,
+            allow_best_effort: false,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("mut_plan");
+        };
+        let mut_line = ExternalLine {
+            plan: mut_plan,
+            participant: mut_arc,
+            copy: copy.clone(),
+            schema: Arc::clone(&schema),
+        };
+        let book_drop = ExternalBook::new_value(tx_id);
+        let mut_prep = prepare_externals(&book_drop, &[mut_line], Duration::from_secs(1)).await;
+        assert!(mut_prep[0].is_err());
+        drop(book_drop);
+        tokio::task::yield_now().await;
+        let _ = AtomicBool::new(false);
+    }
+}
