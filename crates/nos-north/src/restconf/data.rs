@@ -1517,9 +1517,33 @@ pub async fn create(context: &ListenersContext, request: &RestconfRequest) -> Re
     };
     let (mut running, version_base) = match read_write_target(context, request, &target).await {
         Ok(Some(v)) => v,
-        Ok(None) => return absent(request),
+        Ok(None) => {
+            if let Err(e) = authorize_desired_subtree(
+                context,
+                &request.identity,
+                &target,
+                &schema,
+                &decoded,
+                parent.steps().len() + 1,
+                crate::nacm::AccessType::Create,
+            ) {
+                return error_response(&e, SituationHttp::General, format);
+            }
+            return absent(request);
+        }
         Err(e) => return error_response(&e, SituationHttp::General, format),
     };
+    if let Err(e) = authorize_desired_subtree(
+        context,
+        &request.identity,
+        &target,
+        &schema,
+        &decoded,
+        parent.steps().len() + 1,
+        crate::nacm::AccessType::Create,
+    ) {
+        return error_response(&e, SituationHttp::General, format);
+    }
     // An empty presence-less container does not exist in the tree but exists for RFC 8040: only
     // the closest instance (list entry) must exist.
     if let Some(anchor) = ancestor_instance(&path)
@@ -1677,36 +1701,35 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
         }
         Err(e) => return error_response(&e, SituationHttp::General, format_accept(request)),
     };
+    let before_delete = running.clone();
+    let deleted = matches!(running.delete(&path), Ok(true));
+    if deleted {
+        if let Err(e) = authorize_tree_mutation(
+            context,
+            &request.identity,
+            &target,
+            &schema,
+            (&before_delete, &running),
+            None,
+            crate::nacm::AccessType::Delete,
+        ) {
+            return error_response(&e, SituationHttp::General, format_accept(request));
+        }
+    } else if let Err(e) = context.core.authorize_crud(
+        &request.identity,
+        crate::nacm::AccessType::Delete,
+        &target,
+        Some(&schema),
+    ) {
+        return error_response(&e, SituationHttp::General, format_accept(request));
+    }
     if a_preconditions(request)
         && let Some(rep) = verify_preconditions(context, request, &target, &path).await
     {
         return rep;
     }
-    let before_delete = running.clone();
-    match running.delete(&path) {
-        Ok(true) => {}
-        _ => {
-            if let Err(e) = context.core.authorize_crud(
-                &request.identity,
-                crate::nacm::AccessType::Delete,
-                &target,
-                Some(&schema),
-            ) {
-                return error_response(&e, SituationHttp::General, format_accept(request));
-            }
-            return absent(request);
-        }
-    }
-    if let Err(e) = authorize_tree_mutation(
-        context,
-        &request.identity,
-        &target,
-        &schema,
-        (&before_delete, &running),
-        None,
-        crate::nacm::AccessType::Delete,
-    ) {
-        return error_response(&e, SituationHttp::General, format_accept(request));
+    if !deleted {
+        return absent(request);
     }
     execute_write(
         context,
@@ -1718,6 +1741,102 @@ pub async fn delete(context: &ListenersContext, request: &RestconfRequest) -> Re
         format_accept(request),
     )
     .await
+}
+
+type MappedRestconfError = (
+    ErrorLabel,
+    ErrorType,
+    String,
+    Option<String>,
+    Option<String>,
+    Vec<(String, String)>,
+);
+
+fn map_txn_error(e: &nos_txn::errors::TxnError) -> MappedRestconfError {
+    match e {
+        nos_txn::errors::TxnError::DeviceNotSynchronized { .. } => (
+            ErrorLabel::OperationFailed,
+            ErrorType::Application,
+            "device never synchronized".to_owned(),
+            None,
+            None,
+            Vec::new(),
+        ),
+        nos_txn::errors::TxnError::BlockedPlan { rules } => (
+            ErrorLabel::ResourceDenied,
+            ErrorType::Application,
+            e.to_string(),
+            None,
+            Some("blocked-by-rules".to_owned()),
+            vec![("rules".to_owned(), rules.join(","))],
+        ),
+        nos_txn::errors::TxnError::Rules(_) => (
+            ErrorLabel::ResourceDenied,
+            ErrorType::Application,
+            e.to_string(),
+            None,
+            None,
+            Vec::new(),
+        ),
+        nos_txn::errors::TxnError::LockNotObtained { .. } => (
+            ErrorLabel::LockDenied,
+            ErrorType::Application,
+            "configuration lock unavailable".to_owned(),
+            None,
+            None,
+            Vec::new(),
+        ),
+        nos_txn::errors::TxnError::TransactionConflict { .. }
+        | nos_txn::errors::TxnError::ConfirmationExpired { .. } => (
+            ErrorLabel::InUse,
+            ErrorType::Application,
+            "transaction in conflict".to_owned(),
+            None,
+            None,
+            Vec::new(),
+        ),
+        nos_txn::errors::TxnError::UnknownDevice { .. } => (
+            ErrorLabel::InvalidValue,
+            ErrorType::Application,
+            "unknown device".to_owned(),
+            None,
+            None,
+            Vec::new(),
+        ),
+        nos_txn::errors::TxnError::ValidationDenied(report) => (
+            ErrorLabel::InvalidValue,
+            ErrorType::Application,
+            e.to_string(),
+            report.first_one().map(|v| v.path.to_string()),
+            None,
+            Vec::new(),
+        ),
+        nos_txn::errors::TxnError::DeviceValidationDenied { device, report } => (
+            ErrorLabel::OperationFailed,
+            ErrorType::Application,
+            e.to_string(),
+            report.first_one().map(|v| {
+                format!(
+                    "/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}",
+                    device.as_str(),
+                    v.path
+                )
+            }),
+            None,
+            Vec::new(),
+        ),
+        _ => {
+            tracing::warn!(error = %e, "RESTCONF transaction error");
+            (
+                ErrorLabel::OperationFailed,
+                ErrorType::Application,
+                "internal server error".to_owned(),
+                None,
+                None,
+                Vec::new(),
+            )
+        }
+    }
 }
 
 /// Builds the RESTCONF error response (`ietf-restconf:errors`, RFC 8040 §7.1,
@@ -1793,73 +1912,77 @@ pub fn error_response(
             None,
             Vec::new(),
         ),
-        NorthError::Transaction(e) => match e.as_ref() {
-            nos_txn::errors::TxnError::DeviceNotSynchronized { .. } => (
-                ErrorLabel::OperationFailed,
+        NorthError::Transaction(e) => map_txn_error(e),
+        NorthError::Service(se) => match se.as_ref() {
+            nos_services::errors::ServiceError::Transaction(e) => map_txn_error(e),
+            nos_services::errors::ServiceError::Data(e) => (
+                ErrorLabel::from_text(e.netconf_label()).unwrap_or(ErrorLabel::InvalidValue),
                 ErrorType::Application,
-                "device never synchronized".to_owned(),
+                e.to_string(),
+                None,
+                e.application_label().map(str::to_owned),
+                Vec::new(),
+            ),
+            nos_services::errors::ServiceError::InstanceUnknown { .. } => (
+                ErrorLabel::DataMissing,
+                ErrorType::Application,
+                se.to_string(),
                 None,
                 None,
                 Vec::new(),
             ),
-            nos_txn::errors::TxnError::LockNotObtained { .. } => (
-                ErrorLabel::LockDenied,
+            nos_services::errors::ServiceError::InstanceAlreadyExisting { .. }
+            | nos_services::errors::ServiceError::ServicePointAlreadyRecorded { .. } => (
+                ErrorLabel::DataExists,
                 ErrorType::Application,
-                "configuration lock unavailable".to_owned(),
+                se.to_string(),
                 None,
                 None,
                 Vec::new(),
             ),
-            nos_txn::errors::TxnError::TransactionConflict { .. }
-            | nos_txn::errors::TxnError::ConfirmationExpired { .. } => (
+            nos_services::errors::ServiceError::ServiceConflict { .. } => (
                 ErrorLabel::InUse,
                 ErrorType::Application,
-                "transaction in conflict".to_owned(),
+                se.to_string(),
                 None,
                 None,
                 Vec::new(),
             ),
-            nos_txn::errors::TxnError::UnknownDevice { .. } => (
+            nos_services::errors::ServiceError::LimitExceeded { .. } => (
+                ErrorLabel::TooBig,
+                ErrorType::Application,
+                se.to_string(),
+                None,
+                None,
+                Vec::new(),
+            ),
+            nos_services::errors::ServiceError::Template(_)
+            | nos_services::errors::ServiceError::UnknownTemplate { .. }
+            | nos_services::errors::ServiceError::UnknownServicePoint { .. }
+            | nos_services::errors::ServiceError::OperationsConflict { .. }
+            | nos_services::errors::ServiceError::AbsentDeviceSchema { .. }
+            | nos_services::errors::ServiceError::CallbackFailed { .. }
+            | nos_services::errors::ServiceError::UnavailableFormat { .. }
+            | nos_services::errors::ServiceError::InvalidDevice { .. } => (
                 ErrorLabel::InvalidValue,
                 ErrorType::Application,
-                "unknown device".to_owned(),
+                se.to_string(),
                 None,
                 None,
                 Vec::new(),
             ),
-            nos_txn::errors::TxnError::ValidationDenied(report) => (
-                ErrorLabel::InvalidValue,
-                ErrorType::Application,
-                e.to_string(),
-                report.first_one().map(|v| v.path.to_string()),
-                None,
-                Vec::new(),
-            ),
-            nos_txn::errors::TxnError::DeviceValidationDenied { device, report } => (
-                ErrorLabel::OperationFailed,
-                ErrorType::Application,
-                e.to_string(),
-                report.first_one().map(|v| {
-                    format!(
-                        "/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}",
-                        device.as_str(),
-                        v.path
-                    )
-                }),
-                None,
-                Vec::new(),
-            ),
-            _ => (
-                {
-                    tracing::warn!(error = %e, "RESTCONF transaction error");
-                    ErrorLabel::OperationFailed
-                },
-                ErrorType::Application,
-                "internal server error".to_owned(),
-                None,
-                None,
-                Vec::new(),
-            ),
+            nos_services::errors::ServiceError::CorruptedMemory { .. }
+            | nos_services::errors::ServiceError::MemoryStorage { .. } => {
+                tracing::warn!(error = %se, "RESTCONF service storage error");
+                (
+                    ErrorLabel::OperationFailed,
+                    ErrorType::Application,
+                    "internal server error".to_owned(),
+                    None,
+                    None,
+                    Vec::new(),
+                )
+            }
         },
         _ => (
             ErrorLabel::OperationFailed,
@@ -1870,8 +1993,20 @@ pub fn error_response(
             Vec::new(),
         ),
     };
-    let status = if matches!(&error, NorthError::Transaction(e) if matches!(e.as_ref(), nos_txn::errors::TxnError::DeviceNotSynchronized { .. }))
-    {
+    let is_device_not_synced = matches!(
+        error,
+        NorthError::Transaction(e)
+            if matches!(e.as_ref(), nos_txn::errors::TxnError::DeviceNotSynchronized { .. })
+    ) || matches!(
+        error,
+        NorthError::Service(se)
+            if matches!(
+                se.as_ref(),
+                nos_services::errors::ServiceError::Transaction(e)
+                    if matches!(e.as_ref(), nos_txn::errors::TxnError::DeviceNotSynchronized { .. })
+            )
+    );
+    let status = if is_device_not_synced {
         409
     } else {
         status_http(tag, situation)
@@ -2366,14 +2501,22 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     } else {
         None
     };
+    let fallback_initial = if merge {
+        crate::nacm::AccessType::Update
+    } else {
+        crate::nacm::AccessType::Create
+    };
     let (mut tree, version_base) = match read_write_target(ctx, req, &target).await {
         Ok(Some(v)) => v,
         Ok(None) => {
-            if let Err(e) = ctx.core.authorize_crud(
+            if let Err(e) = authorize_desired_subtree(
+                ctx,
                 &req.identity,
-                crate::nacm::AccessType::Update,
                 &target,
-                Some(&schema),
+                &schema,
+                &desired,
+                resource.steps().len(),
+                fallback_initial,
             ) {
                 return error_response(&e, SituationHttp::General, format);
             }
@@ -2381,11 +2524,6 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
         }
         Err(e) => return error_response(&e, SituationHttp::General, format),
     };
-    if a_preconditions(req)
-        && let Some(response) = verify_preconditions(ctx, req, &target, &resource).await
-    {
-        return response;
-    }
     let existed = if resource.is_root() {
         true
     } else {
@@ -2397,14 +2535,24 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
         && resource
             .parent()
             .is_some_and(|parent| tree.obtain(&parent).is_some());
-    if merge && !existed && !patch_missing_ned_id_on_existing_device {
-        if let Err(e) = ctx.core.authorize_crud(
+    let patch_empty_np_container =
+        merge && !existed && non_presence_container_exists_conceptually(&tree, &resource, &schema);
+    if merge && !existed && !patch_missing_ned_id_on_existing_device && !patch_empty_np_container {
+        if let Err(e) = authorize_desired_subtree(
+            ctx,
             &req.identity,
-            crate::nacm::AccessType::Update,
             &target,
-            Some(&schema),
+            &schema,
+            &desired,
+            resource.steps().len(),
+            crate::nacm::AccessType::Update,
         ) {
             return error_response(&e, SituationHttp::General, format);
+        }
+        if a_preconditions(req)
+            && let Some(response) = verify_preconditions(ctx, req, &target, &resource).await
+        {
+            return response;
         }
         return absent(req);
     }
@@ -2413,21 +2561,7 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
     if let Err(e) = apply_body_write(&mut tree, &desired, &resource, merge) {
         return error_response(&data_error(e, false), SituationHttp::General, format);
     }
-    if let (Some(position), Some(prior)) = (parameters.insertion.as_ref(), before_write.as_ref())
-        && !resource.is_root()
-        && let Some(parent) = resource.parent()
-        && let Err(e) = position_insertion(
-            prior,
-            &mut tree,
-            &parent,
-            position,
-            &schema,
-            Some(&resource),
-        )
-    {
-        return error_response(&e, SituationHttp::General, format);
-    }
-    let fallback_access = if existed {
+    let fallback_access = if existed || patch_empty_np_container {
         crate::nacm::AccessType::Update
     } else {
         crate::nacm::AccessType::Create
@@ -2441,6 +2575,25 @@ async fn write(ctx: &ListenersContext, req: &RestconfRequest, merge: bool) -> Re
         Some(&desired),
         fallback_access,
     ) {
+        return error_response(&e, SituationHttp::General, format);
+    }
+    if a_preconditions(req)
+        && let Some(response) = verify_preconditions(ctx, req, &target, &resource).await
+    {
+        return response;
+    }
+    if let (Some(position), Some(prior)) = (parameters.insertion.as_ref(), before_write.as_ref())
+        && !resource.is_root()
+        && let Some(parent) = resource.parent()
+        && let Err(e) = position_insertion(
+            prior,
+            &mut tree,
+            &parent,
+            position,
+            &schema,
+            Some(&resource),
+        )
+    {
         return error_response(&e, SituationHttp::General, format);
     }
     let status = if merge || existed { 204 } else { 201 };
@@ -3286,6 +3439,52 @@ fn instance_post_path(
     })
 }
 
+/// `true` when `resource` is a non-presence container whose ancestor list instances and ancestor
+/// presence containers all exist in `tree` (RFC 7950 §7.5.1 / RFC 8040 §4.6.1).
+fn non_presence_container_exists_conceptually(
+    tree: &nos_data::tree::DataTree,
+    resource: &DataPath,
+    schema: &YangContext,
+) -> bool {
+    if resource.is_root() {
+        return true;
+    }
+    let is_np_container = schema
+        .node(&schema_path_without_predicates(resource))
+        .is_ok_and(|node| {
+            matches!(
+                node.kind(),
+                nos_yang::schema::NodeKind::Container { presence: false }
+            )
+        });
+    if !is_np_container {
+        return false;
+    }
+    let mut current = resource.parent();
+    while let Some(anc) = current {
+        if anc.is_root() {
+            break;
+        }
+        let requires_materialized = anc
+            .steps()
+            .last()
+            .is_some_and(|e| !matches!(e.predicate, Predicate::NoneValue))
+            || schema
+                .node(&schema_path_without_predicates(&anc))
+                .is_ok_and(|node| {
+                    matches!(
+                        node.kind(),
+                        nos_yang::schema::NodeKind::Container { presence: true }
+                    )
+                });
+        if requires_materialized {
+            return tree.obtain(&anc).is_some();
+        }
+        current = anc.parent();
+    }
+    true
+}
+
 /// The closest list entry (not with a predicate), walking up from `path` itself;
 /// `None` if the path only traverses containers.
 fn ancestor_instance(path: &DataPath) -> Option<DataPath> {
@@ -3680,12 +3879,31 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Response of a `?dry-run` write, in the NSO shape: `dry-run-result` with the plan text. Secret
-/// values are masked by the core (and again here for the native payload of a single device).
+fn wrap_dry_run_xml(native: &str, plan: &nos_txn::plan::Plan) -> String {
+    let trimmed = native.trim_start();
+    if trimmed.starts_with("<config") {
+        return native.to_owned();
+    }
+    if trimmed.starts_with('<') {
+        return format!(
+            "<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{native}</config>"
+        );
+    }
+    let inner = encoder_xml(
+        &crate::sensitive::mask_tree(plan.desired.clone()),
+        &EncodingOptions::default(),
+    );
+    format!("<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{inner}</config>")
+}
+
+/// Response of a `?dry-run` write, in the NSO shape: `dry-run-result` with the plan text or
+/// per-device masked payloads. Secret values are masked by the core (and again here for the
+/// fallback single-device payload).
 fn dry_run_response(
     mode: request::DryRun,
     plan: &crate::tls::NorthPlan,
     plan_text: Option<String>,
+    preview: Option<Vec<crate::tls::DeviceDryRun>>,
 ) -> RestconfResponse {
     let text = plan_text.unwrap_or_default();
     let body = match mode {
@@ -3693,27 +3911,43 @@ fn dry_run_response(
             "dry-run-result": {"cli": {"local-node": {"data": text}}}
         }),
         request::DryRun::Native | request::DryRun::Xml => {
-            let (key, data) = if plan.devices.len() == 1 && !plan.empty {
-                (
-                    plan.devices[0].to_string(),
-                    crate::sensitive::native_text(&plan.plan),
-                )
-            } else {
-                (
-                    plan.devices
-                        .first()
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
-                    text,
-                )
-            };
             let name = if mode == request::DryRun::Xml {
                 "xml"
             } else {
                 "native"
             };
+            let devices = if let Some(devices) = preview {
+                devices
+                    .into_iter()
+                    .map(|d| serde_json::json!({"name": d.name, "data": d.data}))
+                    .collect::<Vec<_>>()
+            } else {
+                let (key, data) = if plan.devices.len() == 1 && !plan.empty {
+                    let native = crate::sensitive::native_text(&plan.plan);
+                    let payload = if mode == request::DryRun::Xml {
+                        wrap_dry_run_xml(&native, &plan.plan)
+                    } else {
+                        native
+                    };
+                    (plan.devices[0].to_string(), payload)
+                } else {
+                    let payload = if mode == request::DryRun::Xml {
+                        wrap_dry_run_xml(&text, &plan.plan)
+                    } else {
+                        text
+                    };
+                    (
+                        plan.devices
+                            .first()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        payload,
+                    )
+                };
+                vec![serde_json::json!({"name": key, "data": data})]
+            };
             serde_json::json!({
-                "dry-run-result": {name: {"device": [{"name": key, "data": data}]}}
+                "dry-run-result": {name: {"device": devices}}
             })
         }
     };
@@ -3723,6 +3957,45 @@ fn dry_run_response(
         .push(("Content-Type".into(), BodyFormat::Json.type_media().into()));
     response.body = serde_json::to_vec(&body).unwrap_or_default();
     response
+}
+
+fn authorize_desired_subtree(
+    ctx: &ListenersContext,
+    identity: &Identity,
+    base_target: &NorthboundTarget,
+    schema: &YangContext,
+    desired: &nos_data::tree::DataTree,
+    min_steps: usize,
+    access: crate::nacm::AccessType,
+) -> Result<(), NorthError> {
+    let mut checks: Vec<(DataPath, crate::nacm::AccessType)> = Vec::new();
+    for (path, view) in desired.browse() {
+        if path.steps().len() < min_steps {
+            continue;
+        }
+        let is_enclosing_np_container = matches!(
+            view.schema().kind(),
+            nos_yang::schema::NodeKind::Container { presence: false }
+        ) && !view.children().is_empty();
+        if !is_enclosing_np_container && !view.schema().is_key() {
+            checks.push((path, access));
+        }
+    }
+    if checks.is_empty() {
+        checks.push((base_target.path().clone(), access));
+    }
+    for (path, access) in checks {
+        let check_target = match base_target {
+            NorthboundTarget::Server(_) => NorthboundTarget::Server(path),
+            NorthboundTarget::Device { id, .. } => NorthboundTarget::Device {
+                id: id.clone(),
+                path,
+            },
+        };
+        ctx.core
+            .authorize_crud(identity, access, &check_target, Some(schema))?;
+    }
+    Ok(())
 }
 
 fn collect_subtree_crud_checks(
@@ -3780,7 +4053,11 @@ fn authorize_tree_mutation(
     if checks.is_empty()
         && let Some(desired) = desired
     {
+        let min_steps = base_target.path().steps().len();
         for (path, view) in desired.browse() {
+            if path.steps().len() < min_steps {
+                continue;
+            }
             let is_enclosing_np_container = matches!(
                 view.schema().kind(),
                 nos_yang::schema::NodeKind::Container { presence: false }
@@ -3875,10 +4152,39 @@ async fn execute_write(
     opts.commit_queue = parameters.commit_queue;
     let dry_run = parameters.dry_run;
     if let Some(mode) = dry_run {
-        // `?dry-run`: the plan is computed and validated, nothing is sent and nothing is kept.
+        // `?dry-run`: preview per-device payloads BEFORE `apply_plan(..., without_effect: true)`
+        // consumes the pending service commit, then run `apply_plan` to validate security rules
+        // and clean up pending state.
+        let preview = match mode {
+            request::DryRun::Native => {
+                match ctx
+                    .core
+                    .preview_plan(
+                        &req.identity,
+                        &plan,
+                        crate::tls::DryRunPreviewFormat::Native,
+                    )
+                    .await
+                {
+                    Ok(preview) => preview,
+                    Err(e) => return error_response(&e, SituationHttp::General, format),
+                }
+            }
+            request::DryRun::Xml => {
+                match ctx
+                    .core
+                    .preview_plan(&req.identity, &plan, crate::tls::DryRunPreviewFormat::Xml)
+                    .await
+                {
+                    Ok(preview) => preview,
+                    Err(e) => return error_response(&e, SituationHttp::General, format),
+                }
+            }
+            request::DryRun::Cli => None,
+        };
         opts.without_effect = true;
         return match ctx.core.apply_plan(&req.identity, &plan, &opts).await {
-            Ok(outcome) => dry_run_response(mode, &plan, outcome.plan_text),
+            Ok(outcome) => dry_run_response(mode, &plan, outcome.plan_text, preview),
             Err(e) => error_response(&e, SituationHttp::General, format),
         };
     }
@@ -5557,5 +5863,639 @@ mod tests {
             String::from_utf8_lossy(&apostrophe.body)
         );
         assert_eq!(calls_plan.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    struct Lot3TestCore {
+        schema: std::sync::Arc<nos_yang::context::YangContext>,
+        running: std::sync::Mutex<nos_data::tree::DataTree>,
+        denied_paths: Vec<String>,
+        preview_devices: Option<Vec<crate::tls::DeviceDryRun>>,
+        apply_error: std::sync::Mutex<Option<crate::errors::NorthError>>,
+        call_order: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::tls::Core for Lot3TestCore {
+        fn schema_server(&self) -> std::sync::Arc<nos_yang::context::YangContext> {
+            self.schema.clone()
+        }
+        fn schema_device(
+            &self,
+            _id: &nos_store::engine::DeviceId,
+        ) -> crate::tls::FutureCore<'_, std::sync::Arc<nos_yang::context::YangContext>> {
+            Box::pin(std::future::ready(Ok(self.schema.clone())))
+        }
+        fn list_devices(&self) -> crate::tls::FutureCore<'_, Vec<nos_store::engine::DeviceId>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+        fn read_config(
+            &self,
+            _identity: &crate::tls::Identity,
+            _datastore: crate::tls::Datastore,
+            target: &crate::tls::NorthboundTarget,
+            _version: crate::tls::ReadVersion,
+        ) -> crate::tls::FutureCore<'_, Option<nos_data::tree::DataTree>> {
+            let tree = self.running.lock().expect("running lock").clone();
+            let out = match target {
+                crate::tls::NorthboundTarget::Server(p) if p.is_root() => Some(tree),
+                crate::tls::NorthboundTarget::Server(p) => tree
+                    .obtain(p)
+                    .map(|_| tree.extract(std::slice::from_ref(p))),
+                crate::tls::NorthboundTarget::Device { .. } => None,
+            };
+            Box::pin(std::future::ready(Ok(out)))
+        }
+        fn read_state(
+            &self,
+            _identity: &crate::tls::Identity,
+            _target: &crate::tls::NorthboundTarget,
+        ) -> crate::tls::FutureCore<'_, Option<nos_data::tree::DataTree>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+        fn prepare_plan(
+            &self,
+            _identity: &crate::tls::Identity,
+            modifications: Vec<crate::tls::NorthboundModification>,
+        ) -> crate::tls::FutureCore<'_, crate::tls::NorthPlan> {
+            self.call_order
+                .lock()
+                .expect("call order lock")
+                .push("prepare_plan".to_owned());
+            let base = self.running.lock().expect("running lock").clone();
+            let mut desired = base.clone();
+            for m in modifications {
+                if let nos_txn::plan::ModificationTarget::Wanted(tree) = m.target {
+                    desired = tree;
+                }
+            }
+            let difference = nos_data::diff::diff(&base, &desired).expect("diff");
+            let empty = base == desired;
+            let device = nos_store::engine::DeviceId::new("r1").expect("device id");
+            let fingerprint = nos_txn::plan::PlanFingerprint::from_bytes([9u8; 32]);
+            let plan = nos_txn::plan::Plan {
+                id: nos_txn::tracked::IdTransaction::new(),
+                device: device.clone(),
+                version_base: nos_store::engine::CommitNumber(0),
+                target: nos_data::tree::IdDatastore::Running,
+                difference,
+                desired,
+                revision_sent: nos_data::merge::Edition {
+                    schema: self.schema.clone(),
+                    roots: Vec::new(),
+                },
+                load: b"<top xmlns=\"urn:ex:rest\"><keep>from-load</keep></top>".to_vec(),
+                steps: Vec::new(),
+                fingerprint,
+                default_operation: nos_data::merge::DefaultOperation::Merge,
+                fingerprint_schema: self.schema.fingerprint(),
+                defaults_mode: nos_data::defaults::DefaultMode::Explicit,
+            };
+            Box::pin(std::future::ready(Ok(crate::tls::NorthPlan {
+                plan,
+                fingerprint,
+                devices: vec![device],
+                empty,
+            })))
+        }
+        fn prepare_candidate_plan(
+            &self,
+            _identity: &crate::tls::Identity,
+        ) -> crate::tls::FutureCore<'_, crate::tls::NorthPlan> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn preview_plan(
+            &self,
+            _identity: &crate::tls::Identity,
+            _plan: &crate::tls::NorthPlan,
+            format: crate::tls::DryRunPreviewFormat,
+        ) -> crate::tls::FutureCore<'_, Option<Vec<crate::tls::DeviceDryRun>>> {
+            self.call_order
+                .lock()
+                .expect("call order lock")
+                .push(format!("preview_plan:{format:?}"));
+            let out = self.preview_devices.clone();
+            Box::pin(std::future::ready(Ok(out)))
+        }
+        fn apply_plan(
+            &self,
+            _identity: &crate::tls::Identity,
+            plan: &crate::tls::NorthPlan,
+            options: &crate::tls::NorthCommitOptions,
+        ) -> crate::tls::FutureCore<'_, crate::tls::NorthboundCommitResult> {
+            self.call_order
+                .lock()
+                .expect("call order lock")
+                .push(format!("apply_plan:dry={}", options.without_effect));
+            if let Some(err) = self.apply_error.lock().expect("apply error lock").take() {
+                return Box::pin(std::future::ready(Err(err)));
+            }
+            if !options.without_effect {
+                *self.running.lock().expect("running lock") = plan.plan.desired.clone();
+            }
+            let id = plan.plan.id;
+            Box::pin(std::future::ready(Ok(crate::tls::NorthboundCommitResult {
+                transaction: id,
+                queue_id: None,
+                version: (!options.without_effect).then_some(nos_store::engine::CommitNumber(1)),
+                plan_text: options
+                    .without_effect
+                    .then(|| "cli-plan-summary".to_owned()),
+            })))
+        }
+        fn modify_candidate(
+            &self,
+            _identity: &crate::tls::Identity,
+            _modifications: Vec<crate::tls::NorthboundModification>,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn validate(
+            &self,
+            _identity: &crate::tls::Identity,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn cancel_candidate(
+            &self,
+            _identity: &crate::tls::Identity,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn set_lock(
+            &self,
+            _identity: &crate::tls::Identity,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn release_lock(
+            &self,
+            _identity: &crate::tls::Identity,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn session_terminated(&self, _session: u32) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn holding_lock(
+            &self,
+            _datastore: crate::tls::Datastore,
+        ) -> crate::tls::FutureCore<'_, Option<crate::tls::NorthboundLock>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+        fn confirmation_state(
+            &self,
+        ) -> crate::tls::FutureCore<'_, Option<crate::tls::NorthConfirmationState>> {
+            Box::pin(std::future::ready(Ok(None)))
+        }
+        fn confirm(
+            &self,
+            _identity: &crate::tls::Identity,
+            _persist_id: Option<&str>,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn cancel_confirmation(
+            &self,
+            _identity: &crate::tls::Identity,
+            _persist_id: Option<&str>,
+        ) -> crate::tls::FutureCore<'_, ()> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn execute_operation(
+            &self,
+            _identity: &crate::tls::Identity,
+            _device: Option<&nos_store::engine::DeviceId>,
+            _entry: nos_data::codec_json::OperationTree,
+        ) -> crate::tls::FutureCore<'_, Option<nos_data::codec_json::OperationTree>> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn source_module(
+            &self,
+            _name: &str,
+            _revision: Option<&str>,
+        ) -> crate::tls::FutureCore<'_, String> {
+            Box::pin(std::future::ready(Err(core_test_error())))
+        }
+        fn history_log(
+            &self,
+            _identity: &crate::tls::Identity,
+            _limit: usize,
+        ) -> crate::tls::FutureCore<'_, Vec<nos_store::history_log::CommitSummary>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+        fn authorize(
+            &self,
+            _identity: &crate::tls::Identity,
+            _action: crate::tls::AccessAction,
+            target: &crate::tls::NorthboundTarget,
+        ) -> Result<(), crate::errors::NorthError> {
+            let p = target.path().to_string();
+            if self
+                .denied_paths
+                .iter()
+                .any(|d| p == *d || p.starts_with(&format!("{d}/")))
+            {
+                Err(crate::errors::NorthError::Protocol {
+                    error_type: crate::errors::ErrorType::Application,
+                    label: ErrorLabel::AccessDenied,
+                    path: None,
+                    message: "access denied".into(),
+                    app_tag: None,
+                    info: Vec::new(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn patch_on_empty_non_presence_container_merges_and_keeps_get_delete_404() {
+        let schema = std::sync::Arc::new(
+            nos_yang::context::ContextBuilder::new()
+                .add_module_text(
+                    r#"module ex-np {
+                         yang-version 1.1;
+                         namespace "urn:ex:np";
+                         prefix ex;
+                         container services {
+                           list vpn {
+                             key "name";
+                             leaf name { type string; }
+                             container endpoints {
+                               leaf pe { type string; }
+                             }
+                           }
+                         }
+                         container opt {
+                           presence "optional feature";
+                           container sub {
+                             leaf val { type string; }
+                           }
+                         }
+                       }"#,
+                    nos_yang::context::FormatSource::Yang,
+                )
+                .expect("valid module")
+                .compile()
+                .expect("valid schema"),
+        );
+        let core = std::sync::Arc::new(Lot3TestCore {
+            schema: schema.clone(),
+            running: std::sync::Mutex::new(nos_data::tree::DataTree::new(schema)),
+            denied_paths: Vec::new(),
+            preview_devices: None,
+            apply_error: std::sync::Mutex::new(None),
+            call_order: std::sync::Mutex::new(Vec::new()),
+        });
+        let context = crate::tls::ListenersContext::new(
+            core.clone(),
+            std::sync::Arc::new(TestAuthenticator),
+            crate::tls::ListenerLimits::default(),
+        );
+
+        // Guardrail 06.c: GET and DELETE on an empty non-presence container still return 404.
+        let get_empty = process(
+            &context,
+            &test_request(HttpMethod::Get, "/restconf/data/ex-np:services", None, &[]),
+        )
+        .await;
+        assert_eq!(get_empty.status, 404);
+        let del_empty = process(
+            &context,
+            &test_request(
+                HttpMethod::Delete,
+                "/restconf/data/ex-np:services",
+                None,
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(del_empty.status, 404);
+
+        // PATCH on a non-presence container inside an absent list entry or absent presence container -> 404.
+        let patch_absent_list_parent = process(
+            &context,
+            &test_request(
+                HttpMethod::Patch,
+                "/restconf/data/ex-np:services/vpn=v1/endpoints",
+                Some("application/yang-data+json"),
+                br#"{"ex-np:endpoints":{"pe":"pe1"}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(patch_absent_list_parent.status, 404);
+        let patch_absent_presence_parent = process(
+            &context,
+            &test_request(
+                HttpMethod::Patch,
+                "/restconf/data/ex-np:opt/sub",
+                Some("application/yang-data+json"),
+                br#"{"ex-np:sub":{"val":"x"}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(patch_absent_presence_parent.status, 404);
+
+        // Bug 06.b fix: PATCH on top-level empty non-presence container `/ex-np:services` -> 204!
+        let patch_services = process(
+            &context,
+            &test_request(
+                HttpMethod::Patch,
+                "/restconf/data/ex-np:services",
+                Some("application/yang-data+json"),
+                br#"{"ex-np:services":{"vpn":[{"name":"v1"}]}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(
+            patch_services.status,
+            204,
+            "{}",
+            String::from_utf8_lossy(&patch_services.body)
+        );
+
+        // Now `vpn=v1` exists, while `endpoints` under it is still empty: PATCH on `endpoints` -> 204!
+        let patch_endpoints = process(
+            &context,
+            &test_request(
+                HttpMethod::Patch,
+                "/restconf/data/ex-np:services/vpn=v1/endpoints",
+                Some("application/yang-data+json"),
+                br#"{"ex-np:endpoints":{"pe":"pe1"}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(
+            patch_endpoints.status,
+            204,
+            "{}",
+            String::from_utf8_lossy(&patch_endpoints.body)
+        );
+    }
+
+    #[tokio::test]
+    async fn nacm_write_and_delete_denials_precede_preconditions_and_404() {
+        let schema = schema_test();
+        let mut initial = nos_data::tree::DataTree::new(schema.clone());
+        initial
+            .define_text(
+                &DataPath::parse("/ex-rest:top/keep").expect("keep path"),
+                "present",
+            )
+            .expect("define keep");
+        let core = std::sync::Arc::new(Lot3TestCore {
+            schema: schema.clone(),
+            running: std::sync::Mutex::new(initial),
+            denied_paths: vec![
+                "/ex-rest:top/secret".to_owned(),
+                "/ex-rest:top/keep".to_owned(),
+            ],
+            preview_devices: None,
+            apply_error: std::sync::Mutex::new(None),
+            call_order: std::sync::Mutex::new(Vec::new()),
+        });
+        let context = crate::tls::ListenersContext::new(
+            core,
+            std::sync::Arc::new(TestAuthenticator),
+            crate::tls::ListenerLimits::default(),
+        );
+
+        // Absent target `/ex-rest:top/secret` with bogus `If-Match`: must return 403 (not 412 and not 404).
+        let mut del_absent = test_request(
+            HttpMethod::Delete,
+            "/restconf/data/ex-rest:top/secret",
+            None,
+            &[],
+        );
+        del_absent
+            .in_headers
+            .push(("If-Match".into(), "\"bogus\"".into()));
+        let r_del_absent = process(&context, &del_absent).await;
+        assert_eq!(r_del_absent.status, 403);
+
+        let mut patch_absent = test_request(
+            HttpMethod::Patch,
+            "/restconf/data/ex-rest:top/secret",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:secret":"v"}"#,
+        );
+        patch_absent
+            .in_headers
+            .push(("If-Match".into(), "\"bogus\"".into()));
+        let r_patch_absent = process(&context, &patch_absent).await;
+        assert_eq!(r_patch_absent.status, 403);
+
+        // Existing target `/ex-rest:top/keep` with `If-None-Match: *` or bogus `If-Match`: must return 403 (not 412).
+        let mut put_existing = test_request(
+            HttpMethod::Put,
+            "/restconf/data/ex-rest:top/keep",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:keep":"v2"}"#,
+        );
+        put_existing
+            .in_headers
+            .push(("If-None-Match".into(), "*".into()));
+        let r_put_existing = process(&context, &put_existing).await;
+        assert_eq!(r_put_existing.status, 403);
+
+        let mut del_existing = test_request(
+            HttpMethod::Delete,
+            "/restconf/data/ex-rest:top/keep",
+            None,
+            &[],
+        );
+        del_existing
+            .in_headers
+            .push(("If-Match".into(), "\"bogus\"".into()));
+        let r_del_existing = process(&context, &del_existing).await;
+        assert_eq!(r_del_existing.status, 403);
+    }
+
+    #[test]
+    fn error_response_maps_blocked_plan_direct_and_via_service_to_409() {
+        let direct = crate::errors::NorthError::Transaction(Box::new(
+            nos_txn::errors::TxnError::BlockedPlan {
+                rules: vec!["no-shut".to_owned(), "protect-bgp".to_owned()],
+            },
+        ));
+        let via_service = crate::errors::NorthError::Service(Box::new(
+            nos_services::errors::ServiceError::Transaction(Box::new(
+                nos_txn::errors::TxnError::BlockedPlan {
+                    rules: vec!["no-shut".to_owned(), "protect-bgp".to_owned()],
+                },
+            )),
+        ));
+        for err in [&direct, &via_service] {
+            let resp = error_response(err, SituationHttp::General, BodyFormat::Json);
+            assert_eq!(resp.status, 409);
+            let json: serde_json::Value =
+                serde_json::from_slice(&resp.body).expect("RESTCONF error JSON");
+            let entry = &json["ietf-restconf:errors"]["error"][0];
+            assert_eq!(entry["error-type"], "application");
+            assert_eq!(entry["error-tag"], "resource-denied");
+            assert_eq!(entry["error-app-tag"], "blocked-by-rules");
+            let msg = entry["error-message"].as_str().expect("error-message");
+            assert!(
+                msg.contains("no-shut") && msg.contains("protect-bgp"),
+                "{msg}"
+            );
+            assert_eq!(entry["error-info"]["rules"], "no-shut,protect-bgp");
+        }
+
+        let callback_err = crate::errors::NorthError::Service(Box::new(
+            nos_services::errors::ServiceError::CallbackFailed {
+                point: "l3vpn".to_owned(),
+                reason: "missing endpoint".to_owned(),
+            },
+        ));
+        let cb_resp = error_response(&callback_err, SituationHttp::General, BodyFormat::Json);
+        assert_eq!(cb_resp.status, 400);
+        let cb_json: serde_json::Value =
+            serde_json::from_slice(&cb_resp.body).expect("callback error JSON");
+        assert_eq!(
+            cb_json["ietf-restconf:errors"]["error"][0]["error-tag"],
+            "invalid-value"
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_native_and_xml_preview_before_apply_and_preserve_cli() {
+        let schema = schema_test();
+        let core = std::sync::Arc::new(Lot3TestCore {
+            schema: schema.clone(),
+            running: std::sync::Mutex::new(nos_data::tree::DataTree::new(schema.clone())),
+            denied_paths: Vec::new(),
+            preview_devices: Some(vec![
+                crate::tls::DeviceDryRun {
+                    name: "r1".to_owned(),
+                    data: "payload-r1".to_owned(),
+                },
+                crate::tls::DeviceDryRun {
+                    name: "r2".to_owned(),
+                    data: "payload-r2".to_owned(),
+                },
+            ]),
+            apply_error: std::sync::Mutex::new(None),
+            call_order: std::sync::Mutex::new(Vec::new()),
+        });
+        let context = crate::tls::ListenersContext::new(
+            core.clone(),
+            std::sync::Arc::new(TestAuthenticator),
+            crate::tls::ListenerLimits::default(),
+        );
+
+        // 1. `?dry-run=native` calls `preview_plan(Native)` BEFORE `apply_plan(without_effect: true)`
+        //    and returns multi-device entries.
+        let r_native = process(
+            &context,
+            &test_request(
+                HttpMethod::Put,
+                "/restconf/data/ex-rest:top/keep?dry-run=native",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:keep":"v1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r_native.status, 200);
+        let j_native: serde_json::Value =
+            serde_json::from_slice(&r_native.body).expect("native dry-run JSON");
+        assert_eq!(
+            j_native["dry-run-result"]["native"]["device"],
+            serde_json::json!([
+                {"name": "r1", "data": "payload-r1"},
+                {"name": "r2", "data": "payload-r2"}
+            ])
+        );
+        assert_eq!(
+            *core.call_order.lock().expect("order"),
+            vec![
+                "prepare_plan".to_owned(),
+                "preview_plan:Native".to_owned(),
+                "apply_plan:dry=true".to_owned(),
+            ]
+        );
+
+        // 2. `?dry-run=cli` keeps `local-node.data` untouched and does not call `preview_plan`.
+        core.call_order.lock().expect("order").clear();
+        let r_cli = process(
+            &context,
+            &test_request(
+                HttpMethod::Put,
+                "/restconf/data/ex-rest:top/keep?dry-run=cli",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:keep":"v1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r_cli.status, 200);
+        let j_cli: serde_json::Value =
+            serde_json::from_slice(&r_cli.body).expect("cli dry-run JSON");
+        assert_eq!(
+            j_cli["dry-run-result"]["cli"]["local-node"]["data"],
+            "cli-plan-summary"
+        );
+        assert_eq!(
+            *core.call_order.lock().expect("order"),
+            vec!["prepare_plan".to_owned(), "apply_plan:dry=true".to_owned()]
+        );
+
+        // 3. Fallback (`preview_plan` -> `None`) on `?dry-run=xml` wraps payload in NETCONF `<config>`.
+        let fallback_core = std::sync::Arc::new(Lot3TestCore {
+            schema: schema.clone(),
+            running: std::sync::Mutex::new(nos_data::tree::DataTree::new(schema)),
+            denied_paths: Vec::new(),
+            preview_devices: None,
+            apply_error: std::sync::Mutex::new(None),
+            call_order: std::sync::Mutex::new(Vec::new()),
+        });
+        let fallback_ctx = crate::tls::ListenersContext::new(
+            fallback_core.clone(),
+            std::sync::Arc::new(TestAuthenticator),
+            crate::tls::ListenerLimits::default(),
+        );
+        let r_xml = process(
+            &fallback_ctx,
+            &test_request(
+                HttpMethod::Put,
+                "/restconf/data/ex-rest:top/keep?dry-run=xml",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:keep":"v1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r_xml.status, 200);
+        let j_xml: serde_json::Value =
+            serde_json::from_slice(&r_xml.body).expect("xml dry-run JSON");
+        let xml_data = j_xml["dry-run-result"]["xml"]["device"][0]["data"]
+            .as_str()
+            .expect("xml data");
+        assert!(
+            xml_data.starts_with("<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">")
+                && xml_data.ends_with("</config>"),
+            "{xml_data}"
+        );
+
+        // 4. Security rules blocking `apply_plan` during `?dry-run=native` still return 409 Conflict.
+        *core.apply_error.lock().expect("apply error") = Some(crate::errors::NorthError::Service(
+            Box::new(nos_services::errors::ServiceError::Transaction(Box::new(
+                nos_txn::errors::TxnError::BlockedPlan {
+                    rules: vec!["block-rule".to_owned()],
+                },
+            ))),
+        ));
+        let r_blocked = process(
+            &context,
+            &test_request(
+                HttpMethod::Put,
+                "/restconf/data/ex-rest:top/keep?dry-run=native",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:keep":"v1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r_blocked.status, 409);
     }
 }

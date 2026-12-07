@@ -843,23 +843,57 @@ pub fn parse_rpc(bytes: &[u8]) -> Result<RpcRequest, NorthError> {
 /// assert!(xml.contains("rpc-error"));
 /// ```
 pub fn error_response(attributes: &[(String, String)], error: &NorthError) -> String {
-    if let NorthError::Transaction(txn) = error
-        && let nos_txn::errors::TxnError::DeviceValidationDenied { device, report } = txn.as_ref()
-        && let Some(first) = report.errors.first()
-    {
-        let mapped = NorthError::Protocol {
-            error_type: ErrorType::Application,
-            label: ErrorLabel::OperationFailed,
-            path: Some(format!(
-                "/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}",
-                device.as_str(),
-                first.path
-            )),
-            message: error.to_string(),
-            app_tag: None,
-            info: Vec::new(),
-        };
-        return error_response(attributes, &mapped);
+    let txn = match error {
+        NorthError::Transaction(txn) => Some(txn.as_ref()),
+        NorthError::Service(se) => match se.as_ref() {
+            nos_services::errors::ServiceError::Transaction(txn) => Some(txn.as_ref()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(txn) = txn {
+        match txn {
+            nos_txn::errors::TxnError::DeviceValidationDenied { device, report } => {
+                if let Some(first) = report.errors.first() {
+                    let mapped = NorthError::Protocol {
+                        error_type: ErrorType::Application,
+                        label: ErrorLabel::OperationFailed,
+                        path: Some(format!(
+                            "/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}",
+                            device.as_str(),
+                            first.path
+                        )),
+                        message: txn.to_string(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    };
+                    return error_response(attributes, &mapped);
+                }
+            }
+            nos_txn::errors::TxnError::BlockedPlan { rules } => {
+                let mapped = NorthError::Protocol {
+                    error_type: ErrorType::Application,
+                    label: ErrorLabel::ResourceDenied,
+                    path: None,
+                    message: txn.to_string(),
+                    app_tag: Some("blocked-by-rules".to_owned()),
+                    info: vec![("rules".to_owned(), rules.join(","))],
+                };
+                return error_response(attributes, &mapped);
+            }
+            nos_txn::errors::TxnError::Rules(_) => {
+                let mapped = NorthError::Protocol {
+                    error_type: ErrorType::Application,
+                    label: ErrorLabel::ResourceDenied,
+                    path: None,
+                    message: txn.to_string(),
+                    app_tag: None,
+                    info: Vec::new(),
+                };
+                return error_response(attributes, &mapped);
+            }
+            _ => {}
+        }
     }
     if let NorthError::Data(e) = error {
         let mapped = NorthError::Protocol {
@@ -4949,5 +4983,42 @@ mod tests {
             options.error_option,
             Some(nos_txn::commit_queue::ErrorOption::Rollback)
         );
+    }
+
+    #[test]
+    fn error_response_surfaces_blocked_plan_direct_and_via_service() {
+        let attrs = vec![("message-id".to_owned(), "42".to_owned())];
+        let direct = NorthError::Transaction(Box::new(nos_txn::errors::TxnError::BlockedPlan {
+            rules: vec!["no-shut".to_owned(), "protect-bgp".to_owned()],
+        }));
+        let via_service =
+            NorthError::Service(Box::new(nos_services::errors::ServiceError::Transaction(
+                Box::new(nos_txn::errors::TxnError::BlockedPlan {
+                    rules: vec!["no-shut".to_owned(), "protect-bgp".to_owned()],
+                }),
+            )));
+        for err in [&direct, &via_service] {
+            let xml = error_response(&attrs, err);
+            assert!(
+                xml.contains("<error-type>application</error-type>"),
+                "{xml}"
+            );
+            assert!(
+                xml.contains("<error-tag>resource-denied</error-tag>"),
+                "{xml}"
+            );
+            assert!(
+                xml.contains("<error-app-tag>blocked-by-rules</error-app-tag>"),
+                "{xml}"
+            );
+            assert!(
+                xml.contains("no-shut") && xml.contains("protect-bgp"),
+                "{xml}"
+            );
+            assert!(
+                xml.contains("<error-info><rules>no-shut,protect-bgp</rules></error-info>"),
+                "{xml}"
+            );
+        }
     }
 }

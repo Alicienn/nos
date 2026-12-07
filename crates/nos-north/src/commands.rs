@@ -3460,7 +3460,7 @@ pub fn error_text(error: &NorthError, to_resolve: &[UnfinishedTransaction]) -> S
             if message.starts_with("commit ") && message.ends_with(" inconnu") {
                 message.clone()
             } else {
-                format!("{message}\nvoir : nos-server aide")
+                format!("{message}\nsee: nos-server help")
             }
         }
         _ => error.to_string(),
@@ -7759,7 +7759,7 @@ mod tests {
         };
         let txt = error_text(&e, &[]);
         assert!(txt.contains("bidule"));
-        assert!(txt.ends_with("voir : nos-server aide"));
+        assert!(txt.ends_with("see: nos-server help"));
     }
 
     // exigence: NSO-CLI-CONFIG-03
@@ -8749,7 +8749,7 @@ mod tests {
         };
         let txt = error_text(&e, &[]);
         assert_eq!(txt, "commit 99999 inconnu");
-        assert!(!txt.contains("voir : nos-server aide"));
+        assert!(!txt.contains("see: nos-server help"));
     }
 
     // exigence: NSO-CLI-COMMANDE-14

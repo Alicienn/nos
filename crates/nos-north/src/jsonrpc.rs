@@ -2448,6 +2448,15 @@ async fn execute(
                     ) {
                         return (Err(app("rpc.method.access_denied", "access denied")), None);
                     }
+                    if matches!(
+                        extract_txn_error(&e),
+                        Some(
+                            nos_txn::errors::TxnError::BlockedPlan { .. }
+                                | nos_txn::errors::TxnError::Rules(_)
+                        )
+                    ) {
+                        return (Err(core_error(e)), None);
+                    }
                     tracing::warn!("failed to recompute the JSON-RPC plan");
                     return (Err(app("trans.validation_failed", "plan refused")), None);
                 }
@@ -3379,6 +3388,17 @@ fn timestamp() -> nos_store::engine::Timestamp {
             .as_secs(),
     )
 }
+fn extract_txn_error(e: &crate::errors::NorthError) -> Option<&nos_txn::errors::TxnError> {
+    match e {
+        crate::errors::NorthError::Transaction(txn) => Some(txn.as_ref()),
+        crate::errors::NorthError::Service(se) => match se.as_ref() {
+            nos_services::errors::ServiceError::Transaction(txn) => Some(txn.as_ref()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
     if matches!(
         &e,
@@ -3404,48 +3424,123 @@ fn core_error(e: crate::errors::NorthError) -> JsonRpcError {
         rpc.data = json!({"sessions":if sessions.is_empty(){vec![1u32]}else{sessions}});
         return rpc;
     }
+    if let Some(txn) = extract_txn_error(&e) {
+        match txn {
+            nos_txn::errors::TxnError::BlockedPlan { rules } => {
+                let mut rpc = app("rpc.method.failed", &txn.to_string());
+                rpc.data = json!({
+                    "error_tag": "resource-denied",
+                    "error_app_tag": "blocked-by-rules",
+                    "rules": rules,
+                });
+                return rpc;
+            }
+            nos_txn::errors::TxnError::Rules(_) => {
+                let mut rpc = app("rpc.method.failed", &txn.to_string());
+                rpc.data = json!({
+                    "error_tag": "resource-denied",
+                });
+                return rpc;
+            }
+            nos_txn::errors::TxnError::LockNotObtained { .. } => {
+                let mut rpc = app("db.locked", "lock held by another session");
+                rpc.data = json!({"sessions": [1u32]});
+                return rpc;
+            }
+            nos_txn::errors::TxnError::ValidationDenied(_)
+            | nos_txn::errors::TxnError::DeviceValidationDenied { .. } => {
+                return validation_error(e);
+            }
+            _ => {}
+        }
+    }
+    if let crate::errors::NorthError::Service(se) = &e
+        && !matches!(
+            se.as_ref(),
+            nos_services::errors::ServiceError::CorruptedMemory { .. }
+                | nos_services::errors::ServiceError::MemoryStorage { .. }
+                | nos_services::errors::ServiceError::Transaction(_)
+        )
+    {
+        return app("rpc.method.failed", &se.to_string());
+    }
     tracing::warn!("core operation refused");
     app("rpc.method.failed", "operation refused")
 }
 
 fn validation_error(e: crate::errors::NorthError) -> JsonRpcError {
-    if let crate::errors::NorthError::Transaction(txn) = &e
-        && let nos_txn::errors::TxnError::ValidationDenied(report) = txn.as_ref()
-    {
-        let errors=report.errors.iter().take(20).map(|x|json!({"paths":[x.path.to_string()],"message":x.message,"tag":x.netconf_label()})).collect::<Vec<_>>();
-        let mut rpc = app(
-            "trans.validation_failed",
-            "the configuration does not respect the schema",
-        );
-        rpc.data = json!({"errors":errors,"omitted":report.errors.len().saturating_sub(20)});
-        return rpc;
-    }
-    if let crate::errors::NorthError::Transaction(txn) = &e
-        && let nos_txn::errors::TxnError::DeviceValidationDenied { device, report } = txn.as_ref()
-    {
-        let errors = report
-            .errors
-            .iter()
-            .take(20)
-            .map(|error| {
-                json!({
-                    "paths": [format!("/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}", device.as_str(), error.path)],
-                    "message": error.message,
-                    "tag": error.netconf_label(),
-                    "device": device.as_str(),
+    if let Some(txn) = extract_txn_error(&e) {
+        if let nos_txn::errors::TxnError::ValidationDenied(report) = txn {
+            let errors = report
+                .errors
+                .iter()
+                .take(20)
+                .map(|x| {
+                    json!({
+                        "paths": [x.path.to_string()],
+                        "message": x.message,
+                        "tag": x.netconf_label()
+                    })
                 })
-            })
-            .collect::<Vec<_>>();
-        let omitted = report.errors.len().saturating_sub(errors.len());
-        let mut rpc = app(
-            "trans.validation_failed",
-            &format!(
-                "device {device}: {} validation error(s)",
-                report.errors.len()
-            ),
-        );
-        rpc.data = json!({"errors":errors,"omitted":omitted});
-        return rpc;
+                .collect::<Vec<_>>();
+            let mut rpc = app(
+                "trans.validation_failed",
+                "the configuration does not respect the schema",
+            );
+            rpc.data = json!({"errors":errors,"omitted":report.errors.len().saturating_sub(20)});
+            return rpc;
+        }
+        if let nos_txn::errors::TxnError::DeviceValidationDenied { device, report } = txn {
+            let errors = report
+                .errors
+                .iter()
+                .take(20)
+                .map(|error| {
+                    json!({
+                        "paths": [format!("/ncs:devices/ncs:device[ncs:name='{}']/ncs:config{}", device.as_str(), error.path)],
+                        "message": error.message,
+                        "tag": error.netconf_label(),
+                        "device": device.as_str(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let omitted = report.errors.len().saturating_sub(errors.len());
+            let mut rpc = app(
+                "trans.validation_failed",
+                &format!(
+                    "device {device}: {} validation error(s)",
+                    report.errors.len()
+                ),
+            );
+            rpc.data = json!({"errors":errors,"omitted":omitted});
+            return rpc;
+        }
+        if let nos_txn::errors::TxnError::BlockedPlan { rules } = txn {
+            let mut rpc = app("trans.validation_failed", &txn.to_string());
+            rpc.data = json!({
+                "error_tag": "resource-denied",
+                "error_app_tag": "blocked-by-rules",
+                "rules": rules,
+            });
+            return rpc;
+        }
+        if let nos_txn::errors::TxnError::Rules(_) = txn {
+            let mut rpc = app("trans.validation_failed", &txn.to_string());
+            rpc.data = json!({
+                "error_tag": "resource-denied",
+            });
+            return rpc;
+        }
+    }
+    if let crate::errors::NorthError::Service(se) = &e
+        && !matches!(
+            se.as_ref(),
+            nos_services::errors::ServiceError::CorruptedMemory { .. }
+                | nos_services::errors::ServiceError::MemoryStorage { .. }
+                | nos_services::errors::ServiceError::Transaction(_)
+        )
+    {
+        return app("trans.validation_failed", &se.to_string());
     }
     if let crate::errors::NorthError::Protocol { label, message, .. } = &e {
         if *label == crate::errors::ErrorLabel::AccessDenied {
@@ -5233,5 +5328,39 @@ module ex {
         assert!(budget.add(&json!("0123456789")));
         assert!(budget.add(&json!("0123456789")));
         assert!(!budget.add(&json!("0123456789")));
+    }
+
+    #[test]
+    fn core_and_validation_errors_surface_blocked_plan_direct_and_via_service() {
+        let make_direct = || {
+            crate::errors::NorthError::Transaction(Box::new(
+                nos_txn::errors::TxnError::BlockedPlan {
+                    rules: vec!["no-shut".to_owned(), "protect-bgp".to_owned()],
+                },
+            ))
+        };
+        let make_service = || {
+            crate::errors::NorthError::Service(Box::new(
+                nos_services::errors::ServiceError::Transaction(Box::new(
+                    nos_txn::errors::TxnError::BlockedPlan {
+                        rules: vec!["no-shut".to_owned(), "protect-bgp".to_owned()],
+                    },
+                )),
+            ))
+        };
+        for err in [
+            super::core_error(make_direct()),
+            super::core_error(make_service()),
+            super::validation_error(make_direct()),
+            super::validation_error(make_service()),
+        ] {
+            assert!(
+                err.message.contains("no-shut") && err.message.contains("protect-bgp"),
+                "{err:?}"
+            );
+            assert_eq!(err.data["error_tag"], json!("resource-denied"));
+            assert_eq!(err.data["error_app_tag"], json!("blocked-by-rules"));
+            assert_eq!(err.data["rules"], json!(["no-shut", "protect-bgp"]));
+        }
     }
 }
