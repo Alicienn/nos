@@ -34,12 +34,12 @@
 ---
 
 <a id="key-advantages"></a>
-## ✨ Why NOS — Key Advantages
+## <img src="documentation/assets/icons/sparkles.svg" width="20" height="20" align="absmiddle" alt=""> Why NOS — Key Advantages
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ Sub-Millisecond Safe Rust Core</h3>
+      <h3><img src="documentation/assets/icons/bolt.svg" width="18" height="18" align="absmiddle" alt=""> Sub-Millisecond Safe Rust Core</h3>
       <ul>
         <li>Single static-style Rust binary (<code>nos-server</code>) with <b>zero <code>unsafe</code> blocks</b> and no GC pauses.</li>
         <li>Merkle-fingerprinted YANG trees detect drift across a <b>50,000-node</b> device tree in <b>1.58 ms</b>.</li>
@@ -47,7 +47,7 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🎯 Deterministic Plan-Then-Apply</h3>
+      <h3><img src="documentation/assets/icons/target.svg" width="18" height="18" align="absmiddle" alt=""> Deterministic Plan-Then-Apply</h3>
       <ul>
         <li>Pure-function planner: <b>the plan previewed is byte-for-byte what is sent</b> to the network.</li>
         <li>Network-wide <b>all-or-nothing ACID transactions</b> across dozens of routers with automatic rollback.</li>
@@ -57,7 +57,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🛡️ Multi-Node OpenRaft HA &amp; Fencing</h3>
+      <h3><img src="documentation/assets/icons/shield.svg" width="18" height="18" align="absmiddle" alt=""> Multi-Node OpenRaft HA &amp; Fencing</h3>
       <ul>
         <li>Built-in <b>3-to-5 voter OpenRaft consensus</b> over mutual TLS gRPC (<code>9333/tcp</code>).</li>
         <li>Automatic leader failover in <b>&lt; 5 s</b>, linearizable reads, and follower <code>503</code> + <code>X-Nos-Leader</code> routing.</li>
@@ -65,7 +65,7 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🖥️ Multi-Vendor CLI &amp; 4 Entry Points</h3>
+      <h3><img src="documentation/assets/icons/terminal.svg" width="18" height="18" align="absmiddle" alt=""> Multi-Vendor CLI &amp; 4 Entry Points</h3>
       <ul>
         <li>Interactive SSH CLI supporting <b>Cisco IOS-XR</b>, <b>Juniper Junos</b>, and <b>Nokia SR OS</b> command styles.</li>
         <li>Tab completion, contextual <code>?</code>, pipe filters (<code>| display xml|json|xpath|set|curly-braces</code>), <code>commit dry-run</code>, <code>commit confirmed</code>, and <code>rollback &lt;n&gt;</code>.</li>
@@ -75,7 +75,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🧩 Zero-Touch Onboarding, IPAM &amp; Services</h3>
+      <h3><img src="documentation/assets/icons/layers.svg" width="18" height="18" align="absmiddle" alt=""> Zero-Touch Onboarding, IPAM &amp; Services</h3>
       <ul>
         <li>One-command device onboarding: SSH host-key pinning, NETCONF <code>&lt;hello&gt;</code> capability discovery, and YANG download.</li>
         <li>Built-in transactional <b>Resource Manager</b> for <code>id-pool</code> (VLAN/VNI/RT/RD) and <code>ip-pool</code> (IPv4/IPv6 CIDR).</li>
@@ -83,7 +83,7 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🔐 Enterprise AAA, NACM &amp; Time-Travel</h3>
+      <h3><img src="documentation/assets/icons/lock.svg" width="18" height="18" align="absmiddle" alt=""> Enterprise AAA, NACM &amp; Time-Travel</h3>
       <ul>
         <li><b>RADIUS</b> (RFC 2865), <b>TACACS+</b> (RFC 8907), <b>OIDC / OAuth2 JWT</b> (RS256/ES256 + JWKS), and Argon2id local vault.</li>
         <li>Automatic <b>RFC 8341 NACM</b> group mapping, immutable audit trail, and AES-GCM encrypted device credentials.</li>
@@ -96,7 +96,7 @@
 ---
 
 <a id="benchmarks"></a>
-## 📊 Speed & Measured Performance
+## <img src="documentation/assets/icons/chart.svg" width="20" height="20" align="absmiddle" alt=""> Speed & Measured Performance
 
 All engine operations are continuously benchmarked with Criterion and [`nos-bench`](bench/README.md). Merge gates reject any median performance regression exceeding **5%**.
 
@@ -138,7 +138,7 @@ xychart-beta
 ---
 
 <a id="quick-start"></a>
-## 🚀 Quick Start (Docker Server)
+## <img src="documentation/assets/icons/container.svg" width="20" height="20" align="absmiddle" alt=""> Quick Start (Docker Server)
 
 NOS publishes two container images via GitHub Container Registry (`.github/workflows/deployer-image.yml`), and both can also be built locally from the repository root:
 
@@ -197,7 +197,7 @@ ssh -p 2024 admin@127.0.0.1
 ```
 
 <details>
-<summary><b>📄 Example minimal <code>config.yaml</code> for <code>nos-server</code> (click to expand)</b></summary>
+<summary><b><img src="documentation/assets/icons/file-code.svg" width="16" height="16" align="absmiddle" alt=""> Example minimal <code>config.yaml</code> for <code>nos-server</code> (click to expand)</b></summary>
 
 ```yaml
 server:
@@ -226,7 +226,7 @@ Full schema reference: [`documentation/configuration.md`](documentation/configur
 </details>
 
 <details>
-<summary><b>🛡️ Deploy a 3-Node OpenRaft mTLS High-Availability Cluster with Docker Compose</b></summary>
+<summary><b><img src="documentation/assets/icons/shield.svg" width="16" height="16" align="absmiddle" alt=""> Deploy a 3-Node OpenRaft mTLS High-Availability Cluster with Docker Compose</b></summary>
 
 [`deploiement/docker/docker-compose.cluster-ha.yml`](deploiement/docker/docker-compose.cluster-ha.yml) boots three clustered nodes (`nos-1`, `nos-2`, `nos-3`) over mutual TLS gRPC (`9333/tcp`):
 
@@ -278,7 +278,7 @@ cli-style junos
 ### 3. Build from Source & Day-1 Device Workflow (Linux / WSL2)
 
 <details>
-<summary><b>🦀 Compile <code>nos-server</code> natively with Cargo (click to expand)</b></summary>
+<summary><b><img src="documentation/assets/icons/cpu.svg" width="16" height="16" align="absmiddle" alt=""> Compile <code>nos-server</code> natively with Cargo (click to expand)</b></summary>
 
 ```sh
 # System dependencies (Debian / Ubuntu)
@@ -310,7 +310,7 @@ nos-server history --device r1
 ---
 
 <a id="architecture"></a>
-## 🏗️ Architecture & Transaction Flow
+## <img src="documentation/assets/icons/network.svg" width="20" height="20" align="absmiddle" alt=""> Architecture & Transaction Flow
 
 NOS is organized as a modular Cargo workspace compiled into a **single binary (`nos-server`)**. Every crate communicates strictly through human-owned trait contracts in [`contrats/`](contrats/), keeping external libraries (`libyang3`, `redb`, `openraft`, `russh`) isolated behind clean boundaries.
 
@@ -388,7 +388,7 @@ sequenceDiagram
 ---
 
 <a id="capabilities"></a>
-## 🧰 Operator Capabilities
+## <img src="documentation/assets/icons/sliders.svg" width="20" height="20" align="absmiddle" alt=""> Operator Capabilities
 
 | Domain | Built-In Capabilities | Documentation |
 |---|---|---|
@@ -399,7 +399,7 @@ sequenceDiagram
 | **Security & Observability** | RADIUS, TACACS+, OIDC/OAuth2 JWT, Argon2id local accounts, RFC 8341 NACM, AES-GCM encrypted device credentials, safety rules, wave deployments, alarms, Git export, OpenTelemetry traces, and Prometheus `/metrics`. | [Operations](documentation/operations.md) |
 
 <details>
-<summary><b>🔌 Existing Service Package Interoperability (click to expand)</b></summary>
+<summary><b><img src="documentation/assets/icons/plug.svg" width="16" height="16" align="absmiddle" alt=""> Existing Service Package Interoperability (click to expand)</b></summary>
 
 NOS includes an interoperability layer (`nos-compat`) designed so existing NSO 6.x service packages (YANG models, XML templates, and Python service logic) can run without modification:
 
@@ -409,7 +409,7 @@ NOS includes an interoperability layer (`nos-compat`) designed so existing NSO 6
 
 ---
 
-## 🧪 Verification & Quality Gates
+## <img src="documentation/assets/icons/check-circle.svg" width="20" height="20" align="absmiddle" alt=""> Verification & Quality Gates
 
 > [!NOTE]
 > **Project rule:** A feature is considered done **only** if automated tests prove it works **and** differential mutation testing proves those tests actually catch bugs.
@@ -434,7 +434,7 @@ Details on the 7 test layers (unit, locked acceptance tests, `proptest` properti
 ---
 
 <a id="documentation"></a>
-## 📚 Documentation
+## <img src="documentation/assets/icons/book.svg" width="20" height="20" align="absmiddle" alt=""> Documentation
 
 | Guide | What You Will Find |
 |---|---|
@@ -452,7 +452,7 @@ Details on the 7 test layers (unit, locked acceptance tests, `proptest` properti
 | **[Contributing](documentation/contributing.md)** | Repository workflow, contract rules, agent collaboration, publication hygiene |
 
 <details>
-<summary><b>🗂️ Repository Layout (click to expand)</b></summary>
+<summary><b><img src="documentation/assets/icons/folder.svg" width="16" height="16" align="absmiddle" alt=""> Repository Layout (click to expand)</b></summary>
 
 | Folder | Role |
 |---|---|
@@ -473,7 +473,7 @@ Details on the 7 test layers (unit, locked acceptance tests, `proptest` properti
 
 ---
 
-## 📜 Licence & Trademarks
+## <img src="documentation/assets/icons/scale.svg" width="20" height="20" align="absmiddle" alt=""> Licence & Trademarks
 
 Distributed under the **[Apache License 2.0](LICENSE)**.
 
