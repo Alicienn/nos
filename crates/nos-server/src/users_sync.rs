@@ -147,7 +147,6 @@ where
     let message_owned = message.to_owned();
     let store_for_tx = Arc::clone(&store);
     let path_for_tx = users_path.clone();
-    let direct_disk_sync = shared_auth.is_none() && shared_base.is_none();
 
     let new_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, NorthError> {
         let current = read_authoritative_users(&store_for_tx, &path_for_tx)?;
@@ -167,9 +166,6 @@ where
                 }],
             })
             .map_err(map_store_error)?;
-        if direct_disk_sync {
-            sync_users_at_boot(&store_for_tx, &path_for_tx)?;
-        }
         Ok(encoded)
     })
     .await
@@ -184,6 +180,9 @@ where
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.replace_from_bytes(&new_bytes)?;
+    } else {
+        let mut disk = UserBase::open(&users_path)?;
+        disk.replace_from_bytes(&new_bytes)?;
     }
     Ok(())
 }
@@ -226,6 +225,12 @@ mod tests {
                 .expect("read annex")
                 .is_some()
         );
+        assert_eq!(
+            UserBase::open(&leader_users_path)
+                .expect("leader disk persisted in standalone branch")
+                .list_entries(),
+            vec!["netops".to_owned()]
+        );
         let booted_follower =
             sync_users_at_boot(&store, &follower_users_path).expect("sync at boot");
         assert_eq!(booted_follower.list_entries(), vec!["netops".to_owned()]);
@@ -234,7 +239,26 @@ mod tests {
             "mot-de-passe-robuste-99"
         ));
 
-        // Verify live LocalAuthenticator and shared UserBase branches persist and reload cleanly.
+        // Verify shared_base-only branch updates attached in-memory UserBase.
+        let mem_only_base = Arc::new(RwLock::new(UserBase::empty()));
+        mutate_users_replicated(
+            Arc::clone(&store),
+            leader_users_path.clone(),
+            None,
+            Some(Arc::clone(&mem_only_base)),
+            None,
+            "admin",
+            "create auditops user",
+            |base| base.create("auditops", "mot-de-passe-auditops-77"),
+        )
+        .await
+        .expect("shared_base-attached mutation committed");
+        assert_eq!(
+            mem_only_base.read().expect("read mem_only").list_entries(),
+            vec!["auditops".to_owned(), "netops".to_owned()]
+        );
+
+        // Verify live LocalAuthenticator branch persists and reloads cleanly.
         let shared_base = Arc::new(RwLock::new(
             UserBase::open(&leader_users_path).expect("open leader users"),
         ));
@@ -264,7 +288,11 @@ mod tests {
             UserBase::open(&leader_users_path)
                 .expect("reopen leader users")
                 .list_entries(),
-            vec!["netops".to_owned(), "secops".to_owned()]
+            vec![
+                "auditops".to_owned(),
+                "netops".to_owned(),
+                "secops".to_owned()
+            ]
         );
 
         let _ = std::fs::remove_dir_all(&dir);
