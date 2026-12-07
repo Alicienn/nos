@@ -25,6 +25,8 @@ ALLOWED = {
     "regex", "tower", "rustls-pki-types", "tokio-stream", "opentelemetry_sdk",
     # Human decision of 2026-11-17 (DECISIONS.md): HTTP bodies of the RESTCONF client (WP1101).
     "bytes", "http-body-util",
+    # Human-approved F4 Enterprise AAA plan of 2026-12-07 (DECISIONS.md): promote crates already in Cargo.lock.
+    "aws-lc-rs", "md5", "zeroize",
 }
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
