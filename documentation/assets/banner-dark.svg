@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="100%" height="100%" role="img" aria-label="NOS - Carrier-Grade Network Configuration Orchestrator in Safe Rust">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.92"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#334155" stroke-width="0.6" stroke-opacity="0.35"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="18" fill="url(#grid)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#334155" stroke-width="1.5"/>
+  <rect x="48" y="0" width="260" height="4" rx="2" fill="url(#accent)"/>
+
+  <!-- Decorative network topology glyph (right background) -->
+  <g stroke="#38bdf8" stroke-opacity="0.18" stroke-width="1.5" fill="none">
+    <line x1="940" y1="58" x2="1050" y2="38"/>
+    <line x1="940" y1="58" x2="1030" y2="112"/>
+    <line x1="1050" y1="38" x2="1135" y2="86"/>
+    <line x1="1030" y1="112" x2="1135" y2="86"/>
+    <line x1="940" y1="58" x2="875" y2="105"/>
+    <line x1="875" y1="105" x2="1030" y2="112"/>
+  </g>
+  <g fill="#38bdf8" fill-opacity="0.32">
+    <circle cx="940" cy="58" r="5"/>
+    <circle cx="1050" cy="38" r="4"/>
+    <circle cx="1030" cy="112" r="5"/>
+    <circle cx="1135" cy="86" r="4.5"/>
+    <circle cx="875" cy="105" r="4"/>
+  </g>
+
+  <!-- Brand badge & title -->
+  <g transform="translate(48, 42)">
+    <rect x="0" y="0" width="58" height="58" rx="14" fill="#0f172a" stroke="url(#accent)" stroke-width="2.2"/>
+    <circle cx="18" cy="19" r="4" fill="#38bdf8"/>
+    <circle cx="40" cy="19" r="4" fill="#818cf8"/>
+    <circle cx="29" cy="40" r="4.5" fill="#34d399"/>
+    <path d="M 18 19 L 40 19 L 29 40 Z" fill="none" stroke="#94a3b8" stroke-width="1.6"/>
+
+    <text x="76" y="40" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="42" font-weight="800" fill="#f8fafc" letter-spacing="-0.8">NOS</text>
+    <rect x="178" y="13" width="128" height="26" rx="13" fill="#0ea5e9" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="242" y="30" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#7dd3fc">nos-server</text>
+
+    <rect x="316" y="13" width="166" height="26" rx="13" fill="#10b981" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="399" y="30" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#6ee7b7">Apache-2.0 · Safe Rust</text>
+  </g>
+
+  <!-- Subtitle -->
+  <text x="48" y="132" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#e2e8f0">
+    Carrier-Grade YANG &amp; Multi-Vendor Network Configuration Orchestrator
+  </text>
+  <text x="48" y="160" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" fill="#94a3b8">
+    Deterministic plan-then-apply transactions · Multi-node OpenRaft mTLS HA · NETCONF / RESTCONF / gNMI / SSH CLI · Time-travel ACID store
+  </text>
+
+  <!-- 4 Metric Cards -->
+  <g transform="translate(48, 192)">
+    <rect x="0" y="0" width="260" height="88" rx="12" fill="url(#cardBg)" stroke="#334155" stroke-width="1.2"/>
+    <text x="20" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="26" font-weight="800" fill="#38bdf8">1.58 ms</text>
+    <text x="20" y="57" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e2e8f0">50,000-Node Drift Check</text>
+    <text x="20" y="75" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">Merkle branch fingerprints</text>
+
+    <rect x="281" y="0" width="260" height="88" rx="12" fill="url(#cardBg)" stroke="#334155" stroke-width="1.2"/>
+    <text x="301" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="26" font-weight="800" fill="#818cf8">1.47 ms</text>
+    <text x="301" y="57" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e2e8f0">ACID Commit Latency (p50)</text>
+    <text x="301" y="75" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">Pure-Rust redb · full history</text>
+
+    <rect x="562" y="0" width="260" height="88" rx="12" fill="url(#cardBg)" stroke="#334155" stroke-width="1.2"/>
+    <text x="582" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="26" font-weight="800" fill="#34d399">&lt; 5 s</text>
+    <text x="582" y="57" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e2e8f0">OpenRaft mTLS HA Failover</text>
+    <text x="582" y="75" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">3-5 voters · term-fenced commits</text>
+
+    <rect x="843" y="0" width="261" height="88" rx="12" fill="url(#cardBg)" stroke="#334155" stroke-width="1.2"/>
+    <text x="863" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="26" font-weight="800" fill="#fbbf24">6,600+</text>
+    <text x="863" y="57" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e2e8f0">Automated &amp; Mutation Tests</text>
+    <text x="863" y="75" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">forbid(unsafe_code) · &gt;=80% core mut</text>
+  </g>
+</svg>
