@@ -28,6 +28,10 @@ pub struct ConfigurationJ4 {
     pub metrics_j4: Option<MetricsDay4>,
     /// Allows profiles marked as community in the registry loaded at startup.
     pub admit_community_profiles: bool,
+    /// Whether `profile_registry` was explicitly configured in the YAML document.
+    pub profile_registry_explicit: bool,
+    /// Whether `server.control_socket` was explicitly configured in the YAML document.
+    pub control_socket_explicit: bool,
     /// Support levels currently registered in the registry.
     pub profile_support_levels: std::collections::BTreeMap<String, String>,
     /// Loading of NSO packages and settings of the J6 Python bridge.
@@ -300,6 +304,8 @@ pub struct SshJ4 {
     pub port: u16,
     /// SSH host private key.
     pub host_key: PathBuf,
+    /// Optional interactive CLI prompt host name (`listeners.cli.host_name` / `nom_hote`).
+    pub host_name: Option<String>,
 }
 
 /// Configurable limits of the J4 server.
@@ -328,8 +334,14 @@ impl Default for LimitsDay4 {
 pub struct MetricsDay4 {
     /// Listen address.
     pub address: SocketAddr,
-    /// TLS is required outside the loopback.
+    /// TLS is required outside the loopback unless `allow_non_loopback` is set.
     pub tls: bool,
+    /// Explicitly permits HTTP plaintext metrics outside loopback (isolated networks).
+    pub allow_non_loopback: bool,
+    /// Optional dedicated X.509 certificate for the metrics TLS listener.
+    pub certificate: Option<PathBuf>,
+    /// Optional dedicated TLS private key for the metrics TLS listener.
+    pub key: Option<PathBuf>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -347,7 +359,7 @@ struct DocumentJ4 {
     metrics: Option<YamlMetrics>,
     #[serde(default)]
     data: Option<PathBuf>,
-    #[serde(default)]
+    #[serde(default, alias = "schema_cache")]
     cache_schemas: Option<PathBuf>,
     #[serde(default)]
     profiles: Option<PathBuf>,
@@ -569,17 +581,10 @@ impl Default for FleetYaml {
 struct YamlUpdate {
     restart_command: String,
 }
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct YamlServer {
-    control_socket: PathBuf,
-}
-impl Default for YamlServer {
-    fn default() -> Self {
-        Self {
-            control_socket: PathBuf::from("./nos-controle.sock"),
-        }
-    }
+    control_socket: Option<PathBuf>,
 }
 
 #[derive(serde::Deserialize)]
@@ -720,9 +725,8 @@ struct CliYaml {
     #[serde(default = "port_cli")]
     port: u16,
     host_key: Option<String>,
-    #[serde(default)]
-    #[serde(rename = "nom_hote")]
-    _host_name: Option<String>,
+    #[serde(default, alias = "nom_hote")]
+    host_name: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -762,6 +766,12 @@ struct YamlMetrics {
     address: String,
     #[serde(default)]
     tls: bool,
+    #[serde(default, alias = "allow_remote_plaintext")]
+    allow_non_loopback: bool,
+    #[serde(default)]
+    certificate: Option<PathBuf>,
+    #[serde(default)]
+    key: Option<PathBuf>,
 }
 fn port_https() -> u16 {
     8888
@@ -797,8 +807,7 @@ fn admit_community_defaults() -> bool {
     true
 }
 
-/// Reads a bounded J4 YAML configuration, expands `${VARIABLE}` and refuses unknown keys.
-pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
+fn read_bounded_yaml_document(path: &Path) -> Result<DocumentJ4> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("opening configuration {}", path.display()))?;
     if file
@@ -823,20 +832,96 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
     if raw.version != 1 {
         bail!("configuration {} : version must be 1", path.display());
     }
+    Ok(raw)
+}
+
+fn normalize_commit_queue_mode(raw: &str) -> String {
+    match raw {
+        "atomique" => {
+            tracing::warn!(
+                "commit_queue.default_mode value 'atomique' is deprecated; use 'atomic'"
+            );
+            "atomic".to_owned()
+        }
+        "non-atomique" => {
+            tracing::warn!(
+                "commit_queue.default_mode value 'non-atomique' is deprecated; use 'non-atomic'"
+            );
+            "non-atomic".to_owned()
+        }
+        other => other.to_owned(),
+    }
+}
+
+fn normalize_commit_queue_error_option(raw: &str) -> String {
+    match raw {
+        "continuer" => {
+            tracing::warn!(
+                "commit_queue.default_error_option value 'continuer' is deprecated; use 'continue'"
+            );
+            "continue".to_owned()
+        }
+        "arret" => {
+            tracing::warn!(
+                "commit_queue.default_error_option value 'arret' is deprecated; use 'stop'"
+            );
+            "stop".to_owned()
+        }
+        other => other.to_owned(),
+    }
+}
+
+fn normalize_client_certificate(raw: &str) -> String {
+    match raw {
+        "non" => {
+            tracing::warn!(
+                "listeners.restconf.client_certificate value 'non' is deprecated; use 'none'"
+            );
+            "none".to_owned()
+        }
+        "accepter" => {
+            tracing::warn!(
+                "listeners.restconf.client_certificate value 'accepter' is deprecated; use 'accept'"
+            );
+            "accept".to_owned()
+        }
+        "exiger" => {
+            tracing::warn!(
+                "listeners.restconf.client_certificate value 'exiger' is deprecated; use 'require'"
+            );
+            "require".to_owned()
+        }
+        other => other.to_owned(),
+    }
+}
+
+fn validate_cli_host_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+        bail!("listeners.cli.host_name must be 1..64 non-control bytes");
+    }
+    Ok(())
+}
+
+/// Reads a bounded J4 YAML configuration, expands `${VARIABLE}` and refuses unknown keys.
+pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
+    let mut raw = read_bounded_yaml_document(path)?;
+    raw.commit_queue.default_mode = normalize_commit_queue_mode(&raw.commit_queue.default_mode);
+    raw.commit_queue.default_error_option =
+        normalize_commit_queue_error_option(&raw.commit_queue.default_error_option);
     let cluster = raw
         .cluster
         .map(|g| -> Result<ClusterJ8> {
             let address = g
                 .address
                 .parse::<SocketAddr>()
-                .context("grappe.adresse must be IP:port")?;
+                .context("cluster.address must be IP:port")?;
             if g.name.is_empty()
                 || g.name.len() > 128
                 || g.node_id == 0
                 || g.pairs.len() < 2
                 || g.pairs.len() > 4
             {
-                bail!("grappe : name, identifier or number of peers out of bounds");
+                bail!("cluster : name, identifier or number of peers out of bounds");
             }
             let mut ids = std::collections::BTreeSet::new();
             let mut addresses = std::collections::BTreeSet::new();
@@ -849,9 +934,9 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                     let pair_address = p
                         .address
                         .parse::<SocketAddr>()
-                        .context("grappe.pairs.adresse must be IP:port")?;
+                        .context("cluster.pairs.address must be IP:port")?;
                     if p.id == 0 || !ids.insert(p.id) || !addresses.insert(pair_address) {
-                        bail!("grappe.pairs contains a duplicated identifier or address");
+                        bail!("cluster.pairs contains a duplicated identifier or address");
                     }
                     Ok(PairJ8 {
                         id: p.id,
@@ -864,7 +949,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                 || g.timeouts.election_max_ms < g.timeouts.election_min_ms
                 || g.timeouts.write_s == 0
             {
-                bail!("grappe.delais is invalid");
+                bail!("cluster.timeouts is invalid");
             }
             Ok(ClusterJ8 {
                 name: g.name,
@@ -891,7 +976,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         || !["continue", "rollback", "stop"]
             .contains(&raw.commit_queue.default_error_option.as_str())
     {
-        bail!("file_commits : invalid settings");
+        bail!("commit_queue : invalid settings");
     }
     if raw.fleet.max_memory_mib == 0
         || raw.fleet.max_memory_mib > 544
@@ -902,20 +987,26 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             "fleet : budget out of bounds (memory 1..544 MiB, connections and parallelism positive)"
         );
     }
-    if raw.server.control_socket.as_os_str().is_empty() {
-        bail!("serveur.socket_controle cannot be empty");
+    if raw
+        .server
+        .control_socket
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().is_empty())
+    {
+        bail!("server.control_socket cannot be empty");
     }
     let parse_address = |text: &str, listener: &str| -> Result<SocketAddr> {
         let ip = text
             .parse::<std::net::IpAddr>()
-            .with_context(|| format!("{listener}.adresse must be an IP address"))?;
+            .with_context(|| format!("{listener}.address must be an IP address"))?;
         Ok(SocketAddr::new(ip, 0))
     };
-    let restconf = raw.listeners.restconf.map(|c| -> Result<RestconfJ4> {
-        let address = parse_address(&c.address, "portes.restconf")?;
-        let cert = c.certificate.ok_or_else(|| anyhow::anyhow!("portes.restconf.certificat is required : HTTPS cannot start in clear text"))?;
-        let key = c.key.ok_or_else(|| anyhow::anyhow!("portes.restconf.cle is required : HTTPS cannot start in clear text"))?;
-        if !["require", "accept", "none"].contains(&c.client_certificate.as_str()) { bail!("portes.restconf.certificat_client must be require, accept or none"); }
+    let restconf = raw.listeners.restconf.map(|mut c| -> Result<RestconfJ4> {
+        let address = parse_address(&c.address, "listeners.restconf")?;
+        let cert = c.certificate.ok_or_else(|| anyhow::anyhow!("listeners.restconf.certificate is required : HTTPS cannot start in clear text"))?;
+        let key = c.key.ok_or_else(|| anyhow::anyhow!("listeners.restconf.key is required : HTTPS cannot start in clear text"))?;
+        c.client_certificate = normalize_client_certificate(&c.client_certificate);
+        if !["require", "accept", "none"].contains(&c.client_certificate.as_str()) { bail!("listeners.restconf.client_certificate must be require, accept or none"); }
         let certificate_rules = c
             .certificate_rules
             .into_iter()
@@ -926,7 +1017,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                         || !fingerprint_hex.bytes().all(|b| b.is_ascii_hexdigit())
                         || name.is_empty()
                     {
-                        bail!("certificate rule : invalid SHA256 fingerprint or user");
+                        bail!("certificate_rules : invalid SHA256 fingerprint or user");
                     }
                     Ok(nos_north::tls::CertificateNameRule::Fingerprint { fingerprint_hex, name })
                 }
@@ -936,18 +1027,18 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                         "rfc822Name" => nos_north::tls::PlaintextKind::Rfc822,
                         "dNSName" => nos_north::tls::PlaintextKind::Dns,
                         "iPAddress" => nos_north::tls::PlaintextKind::Ip,
-                        _ => bail!("regles_certificat.san must be rfc822Name, dNSName or iPAddress"),
+                        _ => bail!("certificate_rules.san must be rfc822Name, dNSName or iPAddress"),
                     };
                     Ok(nos_north::tls::CertificateNameRule::FirstSan(kind))
                 }
-                _ => bail!("each regle_certificat must define exactly one recognized rule"),
+                _ => bail!("each certificate_rules entry must define exactly one recognized rule"),
             })
             .collect::<Result<Vec<_>>>()?;
         if c.client_certificate != "none" && c.client_authority.is_none() {
-            bail!("portes.restconf.autorite_clients is required when client certificates are enabled");
+            bail!("listeners.restconf.client_authority is required when client certificates are enabled");
         }
         if c.client_authority.is_some() && certificate_rules.is_empty() {
-            bail!("portes.restconf.regles_certificat is required with a client authority");
+            bail!("listeners.restconf.certificate_rules is required with a client authority");
         }
         Ok(RestconfJ4 {
             address: SocketAddr::new(address.ip(), c.port),
@@ -964,14 +1055,15 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .listeners
         .netconf
         .map(|c| -> Result<SshJ4> {
-            let address = parse_address(&c.address, "portes.netconf")?;
+            let address = parse_address(&c.address, "listeners.netconf")?;
             let host_key = c
                 .host_key
-                .ok_or_else(|| anyhow::anyhow!("portes.netconf.cle_hote is required for SSH"))?;
+                .ok_or_else(|| anyhow::anyhow!("listeners.netconf.host_key is required for SSH"))?;
             Ok(SshJ4 {
                 address: SocketAddr::new(address.ip(), c.port),
                 port: c.port,
                 host_key: host_key.into(),
+                host_name: None,
             })
         })
         .transpose()?;
@@ -979,14 +1071,18 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .listeners
         .cli
         .map(|c| -> Result<SshJ4> {
-            let address = parse_address(&c.address, "portes.cli")?;
+            let address = parse_address(&c.address, "listeners.cli")?;
             let host_key = c
                 .host_key
-                .ok_or_else(|| anyhow::anyhow!("portes.cli.cle_hote is required for SSH"))?;
+                .ok_or_else(|| anyhow::anyhow!("listeners.cli.host_key is required for SSH"))?;
+            if let Some(name) = c.host_name.as_deref() {
+                validate_cli_host_name(name)?;
+            }
             Ok(SshJ4 {
                 address: SocketAddr::new(address.ip(), c.port),
                 port: c.port,
                 host_key: host_key.into(),
+                host_name: c.host_name,
             })
         })
         .transpose()?;
@@ -1006,30 +1102,41 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             let address = m
                 .address
                 .parse::<SocketAddr>()
-                .context("metriques.adresse must be IP:port address")?;
-            if !address.ip().is_loopback() && !m.tls {
-                bail!("metriques.tls must be true outside the loopback");
+                .context("metrics.address must be IP:port address")?;
+            if !address.ip().is_loopback() && !m.tls && !m.allow_non_loopback {
+                bail!(
+                    "metrics.tls or metrics.allow_non_loopback must be true when metrics.address is outside loopback"
+                );
+            }
+            if m.certificate.is_some() != m.key.is_some() {
+                bail!("metrics.certificate and metrics.key must be configured together");
             }
             Ok(MetricsDay4 {
                 address,
                 tls: m.tls,
+                allow_non_loopback: m.allow_non_loopback,
+                certificate: m.certificate,
+                key: m.key,
             })
         })
         .transpose()?;
     let mut base = Configuration::default();
-    base.data = raw
+    if let Some(data) = raw
         .data
         .or_else(|| env::var_os("NOS_DONNEES").map(PathBuf::from))
-        .unwrap_or(base.data);
+    {
+        base.data = data;
+        base.data_explicit = true;
+    }
     base.profiles = raw
         .profiles
         .or_else(|| env::var_os("NOS_PROFILS").map(PathBuf::from))
         .unwrap_or(base.profiles);
-    let profiles_registry_explicit = raw.profile_registry.is_some();
+    let profile_registry_explicit = raw.profile_registry.is_some();
     let profile_registry = raw
         .profile_registry
         .unwrap_or_else(|| base.profiles.join("registre.yaml"));
-    let profile_support_levels = if profiles_registry_explicit || profile_registry.is_file() {
+    let profile_support_levels = if profile_registry_explicit || profile_registry.is_file() {
         load_profile_registry_levels(&profile_registry)?
     } else {
         std::collections::BTreeMap::new()
@@ -1043,17 +1150,17 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .compat
         .map(|c| -> Result<CompatJ6> {
             if c.package_paths.is_empty() {
-                bail!("compat.chemins_paquets must contain at least one path");
+                bail!("compat.package_paths must contain at least one path");
             }
             for path in &c.package_paths {
                 if !path.exists() {
-                    bail!("compat.chemins_paquets : path not found {}", path.display());
+                    bail!("compat.package_paths : path not found {}", path.display());
                 }
                 let metadata = std::fs::symlink_metadata(path)
                     .with_context(|| format!("reading package path {}", path.display()))?;
                 if !(metadata.is_dir() || metadata.is_file()) {
                     bail!(
-                        "compat.chemins_paquets : forbidden file type {}",
+                        "compat.package_paths : forbidden file type {}",
                         path.display()
                     );
                 }
@@ -1063,25 +1170,25 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                     .split('.')
                     .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
             if !version_ok {
-                bail!("compat.version_ncs_emulee must be a numeric version separated by dots");
+                bail!("compat.emulated_ncs_version must be a numeric version separated by dots");
             }
             if c.state_directory.as_os_str().is_empty() {
-                bail!("compat.repertoire_etat cannot be empty");
+                bail!("compat.state_directory cannot be empty");
             }
             if c.yang_file_max_mib == 0 || c.yang_file_max_mib > 256 {
                 bail!("compat.yang_file_max_mib must be between 1 and 256");
             }
             for (ned, profile) in &c.ned_id_profiles {
                 if !ned.contains(':') || ned.len() > 256 {
-                    bail!("compat.ned_id_profils contains an invalid NED identity");
+                    bail!("compat.ned_id_profiles contains an invalid NED identity");
                 }
                 if profile.is_empty() || !base.profiles.join(profile).is_dir() {
-                    bail!("compat.ned_id_profils references an unknown profile : {profile}");
+                    bail!("compat.ned_id_profiles references an unknown profile : {profile}");
                 }
             }
             let d = &c.python.timeouts_s;
             if [d.connection, d.new_session, d.request, d.action, d.stopping].contains(&0) {
-                bail!("compat.python.delais_s : each delay must be greater than zero");
+                bail!("compat.python.timeouts_s : each delay must be greater than zero");
             }
             if c.python.memory_limit_mib < 512
                 || c.python.simultaneous_callbacks == 0
@@ -1095,7 +1202,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
                 || c.python.command.len() > 256
                 || c.python.command.contains('\0')
             {
-                bail!("compat.python.commande is empty or invalid");
+                bail!("compat.python.command is empty or invalid");
             }
             Ok(CompatJ6 {
                 package_paths: c.package_paths,
@@ -1122,6 +1229,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             })
         })
         .transpose()?;
+    base.control_socket = raw.server.control_socket.clone();
     base.cache_schemas = raw
         .cache_schemas
         .or_else(|| env::var_os("NOS_CACHE_SCHEMAS").map(PathBuf::from))
@@ -1133,6 +1241,11 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .map(|section| adapters_checked(section, &base.data))
         .transpose()?;
     let lsa = raw.lsa.as_ref().map(parse_lsa_section).transpose()?;
+    let control_socket_explicit = raw.server.control_socket.is_some();
+    let control_socket = raw
+        .server
+        .control_socket
+        .unwrap_or_else(|| base.data.join("nos-control.sock"));
     Ok(ConfigurationJ4 {
         base,
         lsa,
@@ -1147,6 +1260,8 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         cache_duration_s: raw.authentication.cache_duration_s,
         metrics_j4,
         admit_community_profiles: raw.admit_community_profiles,
+        profile_registry_explicit,
+        control_socket_explicit,
         profile_support_levels,
         compat,
         j7: ConfigurationJ7 {
@@ -1175,14 +1290,13 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             update: UpdateDay8 {
                 restart_command: raw.update.restart_command,
             },
-            server: J8Server {
-                control_socket: raw.server.control_socket,
-            },
+            server: J8Server { control_socket },
         },
     })
 }
 
-pub(crate) fn load_profile_registry_levels(
+/// Reads and normalizes the profile support levels from a `registre.yaml` file.
+pub fn load_profile_registry_levels(
     path: &Path,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     #[derive(serde::Deserialize)]
@@ -1230,19 +1344,22 @@ pub(crate) fn load_profile_registry_levels(
             path.display()
         );
     }
-    if registry.profiles.values().any(|profile| {
-        !["communautaire", "simulateur", "certifie"].contains(&profile.level.as_str())
-    }) {
-        bail!(
-            "profile registry {} : invalid support level",
-            path.display()
-        );
+    let mut normalized = std::collections::BTreeMap::new();
+    for (name, profile) in registry.profiles {
+        let level = match profile.level.as_str() {
+            "communautaire" | "community" => "communautaire",
+            "simulateur" | "simulator" => "simulateur",
+            "certifie" | "certified" => "certifie",
+            _ => {
+                bail!(
+                    "profile registry {} : invalid support level",
+                    path.display()
+                );
+            }
+        };
+        normalized.insert(name, level.to_owned());
     }
-    Ok(registry
-        .profiles
-        .into_iter()
-        .map(|(name, profile)| (name, profile.level))
-        .collect())
+    Ok(normalized)
 }
 
 fn expand_variables(text: &str) -> Result<String> {
@@ -1301,12 +1418,29 @@ pub struct Configuration {
     pub file_metrics: Option<PathBuf>,
     /// NSO package directory loaded at startup.
     pub packages: Option<PathBuf>,
+    /// Additional package directories or archives configured via `compat.package_paths`.
+    pub package_paths: Vec<PathBuf>,
     /// Maximum size of a source YANG file in MiB (default 256).
     pub yang_file_max_mib: u64,
     /// Declarative stand-in file loaded at startup.
     pub substitute: Option<PathBuf>,
     /// Section `adapters`: external southbound adapter packages. `None`: no adapter at all.
     pub adapters: Option<AdaptersConfig>,
+    /// Local control Unix socket path configured via `--config` (`server.control_socket`).
+    pub control_socket: Option<PathBuf>,
+    /// Whether `data` was explicitly configured via CLI flag, YAML, or `NOS_DONNEES`.
+    pub data_explicit: bool,
+}
+
+impl Configuration {
+    /// Ordered package directories/archives from `--packages` or `compat.package_paths`.
+    pub fn effective_package_paths(&self) -> Vec<PathBuf> {
+        if !self.package_paths.is_empty() {
+            self.package_paths.clone()
+        } else {
+            self.packages.iter().cloned().collect()
+        }
+    }
 }
 
 /// Section `adapters` of the configuration (J11): where the adapter packages are, how their
@@ -1562,9 +1696,12 @@ impl Default for Configuration {
             metrics: None,
             file_metrics: None,
             packages: None,
+            package_paths: Vec::new(),
             yang_file_max_mib: 256,
             substitute: None,
             adapters: None,
+            control_socket: None,
+            data_explicit: false,
         }
     }
 }
@@ -1597,6 +1734,7 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     let mut otlp_cli = None;
     let mut packages_cli = None;
     let mut substitute_cli = None;
+    let mut config_cli = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1648,6 +1786,9 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
                     option,
                     "--config" | "--data" | "--schema-cache" | "--profiles"
                 ) {
+                    if option == "--config" {
+                        config_cli = Some(PathBuf::from(value));
+                    }
                     base_globals.push(option.to_owned());
                     base_globals.push(value.clone());
                 } else {
@@ -1667,29 +1808,76 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
     let (globals, remains) =
         separate_globals_j2(&j2_globals).context("parsing of global J2 options")?;
     let mut configuration = from_globals(&globals, |name| env::var_os(name))?;
+    let mut yaml_packages = Vec::new();
+    if let Some(config_path) = config_cli.as_deref() {
+        let raw = read_bounded_yaml_document(config_path)?;
+        if let Some(sock) = raw.server.control_socket {
+            if sock.as_os_str().is_empty() {
+                bail!("server.control_socket cannot be empty");
+            }
+            configuration.control_socket = Some(sock);
+        }
+        if globals.base.data.is_none()
+            && let Some(data) = raw.data
+        {
+            configuration.data = data;
+            configuration.data_explicit = true;
+        }
+        if globals.base.profiles.is_none()
+            && let Some(profiles) = raw.profiles
+        {
+            configuration.profiles = profiles;
+        }
+        if globals.base.cache_schemas.is_none()
+            && let Some(cache) = raw.cache_schemas
+        {
+            verify_cache_outside_repository(&cache)?;
+            configuration.cache_schemas = cache;
+        }
+        if let Some(adapters) = raw.adapters {
+            configuration.adapters = Some(adapters_checked(adapters, &configuration.data)?);
+        }
+        if let Some(compat) = raw.compat {
+            if compat.yang_file_max_mib == 0 || compat.yang_file_max_mib > 256 {
+                bail!("compat.yang_file_max_mib must be between 1 and 256");
+            }
+            configuration.yang_file_max_mib = compat.yang_file_max_mib;
+            yaml_packages = compat.package_paths;
+        }
+    }
     if let Some(address) = cli_metrics {
         configuration.metrics = Some(verify_local_address(address)?);
     }
     if let Some(endpoint) = otlp_cli {
         configuration.otlp = Some(endpoint);
     }
-    configuration.packages = packages_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
-    configuration.substitute = substitute_cli.or_else(|| {
-        env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
-            (configuration.packages.is_some())
-                .then(find_substitute_example)
-                .flatten()
-        })
-    });
-    if let Some(folder) = configuration.packages.as_deref() {
-        let metadata = std::fs::metadata(folder)
+    let explicit_packages = packages_cli.or_else(|| env::var_os("NOS_PAQUETS").map(PathBuf::from));
+    if let Some(folder) = explicit_packages {
+        let metadata = std::fs::metadata(&folder)
             .with_context(|| format!("reading the --packages folder {}", folder.display()))?;
         if !metadata.is_dir() {
             anyhow::bail!("--packages must designate a folder : {}", folder.display());
         }
-        std::fs::read_dir(folder)
+        std::fs::read_dir(&folder)
             .with_context(|| format!("--packages folder unreadable : {}", folder.display()))?;
+        configuration.package_paths = vec![folder.clone()];
+        configuration.packages = Some(folder);
+    } else if !yaml_packages.is_empty() {
+        for path in &yaml_packages {
+            if !path.exists() {
+                bail!("compat.package_paths : path not found {}", path.display());
+            }
+        }
+        configuration.packages = yaml_packages.iter().find(|p| p.is_dir()).cloned();
+        configuration.package_paths = yaml_packages;
     }
+    configuration.substitute = substitute_cli.or_else(|| {
+        env::var_os("NOS_SUBSTITUT").map(PathBuf::from).or_else(|| {
+            (configuration.packages.is_some() || !configuration.package_paths.is_empty())
+                .then(find_substitute_example)
+                .flatten()
+        })
+    });
     Ok((configuration, remains.to_vec()))
 }
 
@@ -1697,7 +1885,9 @@ fn from_globals<F>(globals: &GlobalOptionsJ2, mut variable: F) -> Result<Configu
 where
     F: FnMut(&str) -> Option<std::ffi::OsString>,
 {
-    let data = choose(&globals.base.data, variable("NOS_DONNEES"), "./nos-donnees");
+    let env_data = variable("NOS_DONNEES");
+    let data_explicit = globals.base.data.is_some() || env_data.is_some();
+    let data = choose(&globals.base.data, env_data, "./nos-donnees");
     let profiles = choose(&globals.base.profiles, variable("NOS_PROFILS"), "./profils");
     let cache_schemas = if let Some(option) = &globals.base.cache_schemas {
         option.clone()
@@ -1762,9 +1952,12 @@ where
         metrics,
         file_metrics,
         packages: None,
+        package_paths: Vec::new(),
         yang_file_max_mib: 256,
         substitute: find_substitute_example(),
         adapters: None,
+        control_socket: None,
+        data_explicit,
     })
 }
 
@@ -2430,5 +2623,197 @@ mod tests {
             .expect("configuration written");
         assert!(load_j4(&path).is_err());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn yaml_j4_accepts_english_and_deprecated_french_enums_cli_host_name_and_metrics_options() {
+        let root = env::temp_dir().join(format!("nos-cfg-lot5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profiles = root.join("profiles");
+        std::fs::create_dir_all(&profiles).expect("profiles dir");
+        std::fs::write(
+            profiles.join("registre.yaml"),
+            "version_format: 1\nprofiles:\n  custom-a:\n    level: certified\n  custom-b:\n    level: simulator\n  custom-c:\n    level: community\n",
+        )
+        .expect("english registry written");
+
+        let path = root.join("config.yaml");
+        let yaml = format!(
+            "version: 1\ndata: {}\nprofiles: {}\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: /tmp/s.pem\n    key: /tmp/s.key\n    client_certificate: non\n  netconf:\n    address: 127.0.0.1\n    host_key: /tmp/h.key\n  cli:\n    address: 127.0.0.1\n    host_key: /tmp/h.key\n    nom_hote: nos-demo-01\nmetrics:\n  address: 0.0.0.0:9464\n  tls: false\n  allow_non_loopback: true\ncommit_queue:\n  default_mode: non-atomique\n  default_error_option: arret\n",
+            root.join("data").display(),
+            profiles.display(),
+            root.join("cache").display(),
+        );
+        std::fs::write(&path, yaml).expect("config written");
+        let cfg = load_j4(&path).expect("config loaded");
+        assert_eq!(
+            cfg.restconf.as_ref().map(|r| r.client_certificate.as_str()),
+            Some("none")
+        );
+        assert_eq!(
+            cfg.cli.as_ref().and_then(|c| c.host_name.as_deref()),
+            Some("nos-demo-01")
+        );
+        assert_eq!(cfg.j8.commit_queue.default_mode, "non-atomic");
+        assert_eq!(cfg.j8.commit_queue.default_error_option, "stop");
+        assert!(!cfg.control_socket_explicit);
+        assert_eq!(
+            cfg.j8.server.control_socket,
+            root.join("data").join("nos-control.sock")
+        );
+        assert!(
+            cfg.metrics_j4
+                .as_ref()
+                .is_some_and(|m| m.allow_non_loopback)
+        );
+        assert_eq!(
+            cfg.profile_support_levels
+                .get("custom-a")
+                .map(String::as_str),
+            Some("certifie")
+        );
+        assert_eq!(
+            cfg.profile_support_levels
+                .get("custom-b")
+                .map(String::as_str),
+            Some("simulateur")
+        );
+        assert_eq!(
+            cfg.profile_support_levels
+                .get("custom-c")
+                .map(String::as_str),
+            Some("communautaire")
+        );
+
+        // Also test `host_name:` directly, `accepter`, `exiger`, `atomique`, `continuer`, and TLS metrics cert/key.
+        let yaml_en = format!(
+            "version: 1\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: /tmp/s.pem\n    key: /tmp/s.key\n    client_authority: /tmp/ca.pem\n    client_certificate: accepter\n    certificate_rules:\n      - common_name: true\n  cli:\n    address: 127.0.0.1\n    host_key: /tmp/h.key\n    host_name: edge-core\nmetrics:\n  address: 0.0.0.0:9464\n  tls: true\n  certificate: /tmp/m.pem\n  key: /tmp/m.key\ncommit_queue:\n  default_mode: atomique\n  default_error_option: continuer\nserver:\n  control_socket: /tmp/custom-nos.sock\n",
+            root.join("cache").display(),
+        );
+        std::fs::write(&path, yaml_en).expect("en config written");
+        let cfg_en = load_j4(&path).expect("en config loaded");
+        assert_eq!(
+            cfg_en
+                .restconf
+                .as_ref()
+                .map(|r| r.client_certificate.as_str()),
+            Some("accept")
+        );
+        assert_eq!(
+            cfg_en.cli.as_ref().and_then(|c| c.host_name.as_deref()),
+            Some("edge-core")
+        );
+        assert_eq!(cfg_en.j8.commit_queue.default_mode, "atomic");
+        assert_eq!(cfg_en.j8.commit_queue.default_error_option, "continue");
+        assert!(cfg_en.control_socket_explicit);
+        assert_eq!(
+            cfg_en.j8.server.control_socket,
+            PathBuf::from("/tmp/custom-nos.sock")
+        );
+
+        // Reject invalid host_name, mismatched metrics cert/key, and check English error key names.
+        for (bad_yaml, expected_substr) in [
+            (
+                format!(
+                    "version: 1\nschema_cache: {}\nlisteners:\n  cli: {{address: 127.0.0.1, host_key: /tmp/k, host_name: ''}}\n",
+                    root.join("cache").display()
+                ),
+                "listeners.cli.host_name",
+            ),
+            (
+                format!(
+                    "version: 1\nschema_cache: {}\nmetrics: {{address: 0.0.0.0:9464, tls: false}}\n",
+                    root.join("cache").display()
+                ),
+                "metrics.allow_non_loopback",
+            ),
+            (
+                format!(
+                    "version: 1\nschema_cache: {}\nmetrics: {{address: 127.0.0.1:9464, tls: true, certificate: /tmp/m.pem}}\n",
+                    root.join("cache").display()
+                ),
+                "metrics.certificate and metrics.key",
+            ),
+            (
+                format!(
+                    "version: 1\nschema_cache: {}\nlisteners:\n  restconf: {{address: 127.0.0.1, certificate: /tmp/c, key: /tmp/k, client_certificate: exiger}}\n",
+                    root.join("cache").display()
+                ),
+                "listeners.restconf.client_authority",
+            ),
+        ] {
+            std::fs::write(&path, bad_yaml).expect("bad yaml written");
+            let err = format!("{:#}", load_j4(&path).expect_err("expected failure"));
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in '{err}'"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_j2_reads_yaml_config_and_respects_cli_flag_precedence() {
+        let root = env::temp_dir().join(format!("nos-j2-yaml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pkg_a = root.join("pkgs-a");
+        let pkg_b = root.join("pkgs-b");
+        let cli_pkgs = root.join("pkgs-cli");
+        let yaml_profiles = root.join("profiles-yaml");
+        let cli_profiles = root.join("profiles-cli");
+        for dir in [&pkg_a, &pkg_b, &cli_pkgs, &yaml_profiles, &cli_profiles] {
+            std::fs::create_dir_all(dir).expect("dir created");
+        }
+        let cfg_file = root.join("daemon.yaml");
+        std::fs::write(
+            &cfg_file,
+            format!(
+                "version: 1\ndata: {}\nprofiles: {}\nschema_cache: {}\nserver:\n  control_socket: {}\ncompat:\n  package_paths: [{}, {}]\n  state_directory: {}\n  emulated_ncs_version: '6.2'\n  yang_file_max_mib: 64\n",
+                root.join("yaml-data").display(),
+                yaml_profiles.display(),
+                root.join("yaml-cache").display(),
+                root.join("ctrl.sock").display(),
+                pkg_a.display(),
+                pkg_b.display(),
+                root.join("state").display(),
+            ),
+        )
+        .expect("daemon yaml written");
+
+        let (from_yaml, cmd) = load_j2(&[
+            "--config".to_owned(),
+            cfg_file.to_string_lossy().into_owned(),
+            "packages".to_owned(),
+            "list".to_owned(),
+        ])
+        .expect("load_j2 from --config");
+        assert_eq!(cmd, vec!["packages".to_owned(), "list".to_owned()]);
+        assert_eq!(from_yaml.data, root.join("yaml-data"));
+        assert!(from_yaml.data_explicit);
+        assert_eq!(from_yaml.profiles, yaml_profiles);
+        assert_eq!(from_yaml.cache_schemas, root.join("yaml-cache"));
+        assert_eq!(from_yaml.control_socket, Some(root.join("ctrl.sock")));
+        assert_eq!(from_yaml.yang_file_max_mib, 64);
+        assert_eq!(from_yaml.effective_package_paths(), vec![pkg_a, pkg_b]);
+
+        // Explicit CLI flags override YAML paths.
+        let (overridden, _) = load_j2(&[
+            "--config".to_owned(),
+            cfg_file.to_string_lossy().into_owned(),
+            "--data".to_owned(),
+            root.join("cli-data").to_string_lossy().into_owned(),
+            "--profiles".to_owned(),
+            cli_profiles.to_string_lossy().into_owned(),
+            "--packages".to_owned(),
+            cli_pkgs.to_string_lossy().into_owned(),
+            "service".to_owned(),
+            "list".to_owned(),
+        ])
+        .expect("load_j2 with CLI overrides");
+        assert_eq!(overridden.data, root.join("cli-data"));
+        assert_eq!(overridden.profiles, cli_profiles);
+        assert_eq!(overridden.effective_package_paths(), vec![cli_pkgs]);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1120,19 +1120,51 @@ fn metrics_registry(
     Ok(registry)
 }
 
+/// Callback returning the active service instance count per servicepoint for Prometheus scrapes.
+pub type ServiceInstancesSource =
+    std::sync::Arc<dyn Fn() -> std::collections::BTreeMap<String, u64> + Send + Sync>;
+
 /// Starts a Prometheus HTTP endpoint on the address already validated as local.
 pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandle<()>> {
+    serve_metrics_with(address, None, None).await
+}
+
+/// Starts a Prometheus HTTP or HTTPS endpoint with an optional TLS acceptor and dynamic
+/// `nos_services_active_instances` provider.
+pub async fn serve_metrics_with(
+    address: SocketAddr,
+    tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
+    active_instances: Option<ServiceInstancesSource>,
+) -> Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("listening for metrics on {address}"))?;
+    Ok(serve_metrics_on_listener(
+        listener,
+        tls_acceptor,
+        active_instances,
+    ))
+}
+
+/// Runs the Prometheus exporter loop on an already-bound TCP listener.
+pub fn serve_metrics_on_listener(
+    listener: tokio::net::TcpListener,
+    tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
+    active_instances: Option<ServiceInstancesSource>,
+) -> tokio::task::JoinHandle<()> {
     let connections = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
     let (stopping, mut rx_arret) = tokio::sync::watch::channel(false);
     if let Some(previous) = METRICS_STOP.get() {
         previous.send_replace(false);
+        let mut global_rx = previous.subscribe();
+        tokio::spawn(async move {
+            let _ = global_rx.changed().await;
+            let _ = stopping.send(true);
+        });
     } else {
         let _ = METRICS_STOP.set(stopping);
     }
-    Ok(tokio::spawn(async move {
+    tokio::spawn(async move {
         loop {
             let accepted = tokio::select! {
                 _ = rx_arret.changed() => break,
@@ -1149,17 +1181,21 @@ pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandl
             let Ok(permit) = connections.clone().try_acquire_owned() else {
                 continue;
             };
-            let (mut flow, _) = accepted;
-            let registry = metrics_registry(&std::collections::BTreeMap::new());
+            let (flow, _) = accepted;
+            let instances_map: std::collections::BTreeMap<String, f64> = active_instances
+                .as_ref()
+                .map(|provider| {
+                    provider()
+                        .into_iter()
+                        .map(|(point, count)| (point, count as f64))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let registry = metrics_registry(&instances_map);
+            let acceptor = tls_acceptor.clone();
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let mut request = [0_u8; 1024];
                 let _permit = permit;
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    flow.read(&mut request),
-                )
-                .await;
                 let body = registry
                     .ok()
                     .and_then(|r| {
@@ -1174,11 +1210,38 @@ pub async fn serve_metrics(address: SocketAddr) -> Result<tokio::task::JoinHandl
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
-                let _ = flow.write_all(header.as_bytes()).await;
-                let _ = flow.write_all(&body).await;
+                if let Some(acceptor) = acceptor {
+                    let Ok(Ok(mut tls_stream)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        acceptor.accept(flow),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let mut request = [0_u8; 1024];
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        tls_stream.read(&mut request),
+                    )
+                    .await;
+                    let _ = tls_stream.write_all(header.as_bytes()).await;
+                    let _ = tls_stream.write_all(&body).await;
+                    let _ = tls_stream.shutdown().await;
+                } else {
+                    let mut flow = flow;
+                    let mut request = [0_u8; 1024];
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        flow.read(&mut request),
+                    )
+                    .await;
+                    let _ = flow.write_all(header.as_bytes()).await;
+                    let _ = flow.write_all(&body).await;
+                }
             });
         }
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -1563,5 +1626,129 @@ mod tests {
         assert!(text.contains("nos_subscriptions_active{protocol=\"restconf-sse\"} 2"));
         assert!(text.contains("nos_drifts_detected_total 1"));
         assert!(text.contains("nos_waves_in_progress 1"));
+    }
+
+    #[tokio::test]
+    async fn serve_metrics_with_live_instances_source_and_http_status_codes() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let active = std::sync::Arc::new(AtomicU64::new(0));
+        let active_for_source = std::sync::Arc::clone(&active);
+        let source: ServiceInstancesSource = std::sync::Arc::new(move || {
+            let count = active_for_source.load(Ordering::SeqCst);
+            let mut map = std::collections::BTreeMap::new();
+            if count > 0 {
+                map.insert("l3vpn".to_owned(), count);
+            }
+            map
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral port bound");
+        let addr = listener.local_addr().expect("local addr");
+        let task = serve_metrics_on_listener(listener, None, Some(source));
+
+        let send_raw = |request: &'static [u8]| async move {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+            stream.write_all(request).await.expect("write");
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.expect("read");
+            String::from_utf8(buf).expect("utf8")
+        };
+
+        let initial = send_raw(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(initial.contains("200 OK"), "{initial}");
+        assert!(!initial.contains("nos_services_active_instances"));
+
+        active.store(3, Ordering::SeqCst);
+        let updated = send_raw(b"GET /metrics?full=1 HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(updated.contains("200 OK"));
+        assert!(
+            updated.contains("nos_services_active_instances{point=\"l3vpn\"} 3"),
+            "{updated}"
+        );
+
+        active.store(7, Ordering::SeqCst);
+        let updated_again = send_raw(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(
+            updated_again.contains("nos_services_active_instances{point=\"l3vpn\"} 7"),
+            "{updated_again}"
+        );
+
+        stop_metrics();
+        let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn serve_metrics_with_tls_serves_encrypted_prometheus_scrape() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let certified =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("self-signed");
+        let cert_pem = certified.cert.pem();
+        let key_pem = certified.signing_key.serialize_pem();
+        let dir = std::env::temp_dir().join(format!("nos-metrics-tls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir created");
+        let cert_path = dir.join("metrics.pem");
+        let key_path = dir.join("metrics.key");
+        std::fs::write(&cert_path, &cert_pem).expect("cert written");
+        std::fs::write(&key_path, &key_pem).expect("key written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600");
+        }
+
+        let tls_cfg = nos_north::tls::ConfigTls::new_value(cert_path, key_path);
+        let mut server_cfg =
+            (*nos_north::tls::config_server(&tls_cfg).expect("server tls")).clone();
+        server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_cfg));
+
+        let source: ServiceInstancesSource = std::sync::Arc::new(|| {
+            std::collections::BTreeMap::from([("tls-svc".to_owned(), 5_u64)])
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let task = serve_metrics_on_listener(listener, Some(acceptor), Some(source));
+
+        let mut root_store = tokio_rustls::rustls::RootCertStore::empty();
+        root_store
+            .add(certified.cert.der().clone())
+            .expect("root cert added");
+        let client_cfg = tokio_rustls::rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client_cfg));
+        let tcp = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("tcp connect");
+        let server_name = tokio_rustls::rustls::pki_types::ServerName::try_from("localhost")
+            .expect("server name");
+        let mut tls_stream = connector
+            .connect(server_name, tcp)
+            .await
+            .expect("tls handshake");
+        tls_stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .expect("tls write");
+        let mut resp = Vec::new();
+        tls_stream.read_to_end(&mut resp).await.expect("tls read");
+        let body = String::from_utf8(resp).expect("utf8");
+        assert!(body.contains("200 OK"), "{body}");
+        assert!(
+            body.contains("nos_services_active_instances{point=\"tls-svc\"} 5"),
+            "{body}"
+        );
+
+        task.abort();
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

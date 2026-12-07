@@ -148,18 +148,38 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
         println!("configuration {milestone} valid : {path}");
         return Ok(0);
     }
-    if arguments.iter().any(|a| a == "serve") {
+    if is_serve_invocation(&arguments) {
         serve_j4(&arguments).await?;
         return Ok(0);
     }
     let Some((configuration, command)) = prepare_command(&arguments)? else {
-        println!("{}{}{}", help_j2(), help_j3(), help_packages());
+        print!("{}", help_cli());
         return Ok(0);
     };
+    if let Some(help_text) = subcommand_requests_help(&command) {
+        print!("{help_text}");
+        return Ok(0);
+    }
+    #[cfg(unix)]
+    if let Some(code) = try_execute_via_control_socket(&configuration, &command).await? {
+        return Ok(code);
+    }
     let j6 = is_packages_command(&command);
     let service = is_service_command(&command);
     let server_configuration = configuration_for_server(&configuration, service);
-    let server = Server::open(&server_configuration)?;
+    let server = Server::open(&server_configuration).map_err(|err| {
+        let chain = format!("{err:#}");
+        if chain.contains("already open")
+            || chain.contains("WouldBlock")
+            || chain.contains("temporarily unavailable")
+        {
+            err.context(
+                "store.redb is locked by a running `nos-server serve` daemon; pass `--config <config.yaml>` (matching `server.control_socket`) or `--data <daemon-data-dir>` to route this command through the daemon control socket",
+            )
+        } else {
+            err
+        }
+    })?;
     if j6
         && let (Ok(packages), Ok(state)) = (
             std::env::var("NOS_J6_PAQUETS"),
@@ -180,6 +200,30 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
             .do_load(&paths)
             .await
             .map_err(|e| anyhow::anyhow!("loading packages : {e}"))?;
+        server.attach_loader_j6(loader);
+    } else if j6
+        && command.first().map(String::as_str) == Some("packages")
+        && command.get(1).map(String::as_str) == Some("list")
+        && !configuration.effective_package_paths().is_empty()
+    {
+        static NEXT_OFFLINE_J6: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let temp_state = std::env::temp_dir().join(format!(
+            "nos-offline-j6-{}-{}",
+            std::process::id(),
+            NEXT_OFFLINE_J6.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let loader = std::sync::Arc::new(nos_compat::loader::Loader::new(
+            nos_compat::loader::ConfigLoader {
+                yang_file_max_mib: configuration.yang_file_max_mib,
+                state_directory: temp_state.clone(),
+                ..Default::default()
+            },
+        ));
+        let load_res = loader
+            .do_load(&configuration.effective_package_paths())
+            .await;
+        let _ = std::fs::remove_dir_all(&temp_state);
+        load_res.map_err(|e| anyhow::anyhow!("loading packages : {e}"))?;
         server.attach_loader_j6(loader);
     }
     let _metrics_server = if let Some(address) = configuration.metrics {
@@ -309,32 +353,54 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     if let Some(path) = data {
         j4.base.data = path;
+        if !j4.control_socket_explicit {
+            j4.j8.server.control_socket = j4.base.data.join("nos-control.sock");
+        }
     }
     if let Some(path) = cache_schemas {
         j4.base.cache_schemas = path;
     }
     if let Some(path) = profiles {
         j4.base.profiles = path;
+        if !j4.profile_registry_explicit {
+            let registry_path = j4.base.profiles.join("registre.yaml");
+            j4.profile_support_levels = if registry_path.is_file() {
+                config::load_profile_registry_levels(&registry_path)?
+            } else {
+                std::collections::BTreeMap::new()
+            };
+        }
     }
+    nos_server::assembly::verify_server_profiles_directory(&j4.base.profiles)?;
     config::verify_cache_outside_repository(&j4.base.cache_schemas)?;
     let restconf = j4
         .restconf
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.restconf missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("listeners.restconf missing"))?;
     let netconf = j4
         .netconf
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.netconf missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("listeners.netconf missing"))?;
     let cli = j4
         .cli
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.cli missing"))?;
-    let metrics = match j4.metrics_j4.as_ref() {
-        Some(m) if m.address.ip().is_loopback() => {
-            Some(observability::serve_metrics(m.address).await?)
-        }
-        Some(_) => {
-            anyhow::bail!("the remote metrics exporter with TLS is not available in this binary")
+        .ok_or_else(|| anyhow::anyhow!("listeners.cli missing"))?;
+    let metrics_tls = match j4.metrics_j4.as_ref() {
+        Some(m) => {
+            if !m.address.ip().is_loopback() && !m.tls && !m.allow_non_loopback {
+                anyhow::bail!(
+                    "metrics.tls or metrics.allow_non_loopback must be true when metrics.address is outside loopback"
+                );
+            }
+            if m.tls {
+                Some(build_metrics_tls_acceptor(
+                    m,
+                    restconf,
+                    j4.cache_duration_s,
+                )?)
+            } else {
+                None
+            }
         }
         None => None,
     };
@@ -349,6 +415,19 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         &j4.profile_support_levels,
         &settings_j7,
     )?);
+    let metrics = match j4.metrics_j4.as_ref() {
+        Some(m) => {
+            let weak_base = std::sync::Arc::downgrade(&base);
+            let source: observability::ServiceInstancesSource = std::sync::Arc::new(move || {
+                weak_base
+                    .upgrade()
+                    .map(|srv| srv.active_service_instances_counts())
+                    .unwrap_or_default()
+            });
+            Some(observability::serve_metrics_with(m.address, metrics_tls, Some(source)).await?)
+        }
+        None => None,
+    };
     let git_export = match settings_j7.git.as_ref() {
         Some(git) => Some(nos_server::operations_j7::start_git_export(
             std::sync::Arc::clone(&base),
@@ -485,6 +564,20 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let tracked_relaunches = python_bridge
         .as_ref()
         .map(|bridge| monitor_python_relaunches(std::sync::Arc::clone(bridge)));
+    #[cfg(unix)]
+    let control_socket_task =
+        match nos_server::assembly::open_control_socket(&j4.j8.server.control_socket) {
+            Ok(listener) => Some(spawn_control_socket_server(listener, Arc::clone(&base))),
+            Err(error) if !j4.control_socket_explicit => {
+                tracing::warn!(
+                    socket = %j4.j8.server.control_socket.display(),
+                    %error,
+                    "default control socket could not be opened; continuing without local socket"
+                );
+                None
+            }
+            Err(error) => return Err(error),
+        };
     let base_users = nos_north::users::UserBase::open(&j4.base.data.join("utilisateurs.json"))?;
     let authenticator = nos_north::users::LocalAuthenticator::try_new(
         Arc::new(RwLock::new(base_users)),
@@ -540,7 +633,8 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         sources_yang,
     )
     .with_commit_queue_settings(queue_settings)
-    .with_package_modules(package_modules);
+    .with_package_modules(package_modules)
+    .with_cli_host_name(cli.host_name.clone());
     if let Some(valeur_nacm) = j4.j7.nacm.as_ref() {
         let nacm = nos_server::nacm_equipements::NacmEquipements::from_yaml(valeur_nacm)
             .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
@@ -637,6 +731,12 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(task) = tracked_relaunches {
         task.abort();
         let _ = task.await;
+    }
+    #[cfg(unix)]
+    if let Some(task) = control_socket_task {
+        task.abort();
+        let _ = task.await;
+        let _ = std::fs::remove_file(&j4.j8.server.control_socket);
     }
     core.mark_stop();
     if let Some(export) = git_export
@@ -990,19 +1090,32 @@ fn resolve_python_library(
     )
 }
 
+fn build_metrics_tls_acceptor(
+    metrics: &config::MetricsDay4,
+    restconf: &config::RestconfJ4,
+    cache_duration_s: u64,
+) -> anyhow::Result<tokio_rustls::TlsAcceptor> {
+    let cert = metrics
+        .certificate
+        .clone()
+        .unwrap_or_else(|| restconf.certificate.clone());
+    let key = metrics.key.clone().unwrap_or_else(|| restconf.key.clone());
+    let mut tls = ConfigTls::new_value(cert, key);
+    tls.cache_duration = std::time::Duration::from_secs(cache_duration_s);
+    let mut server_cfg = (*nos_north::tls::config_server(&tls)
+        .map_err(|e| anyhow::anyhow!("metrics TLS validation : {e}"))?)
+    .clone();
+    server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(
+        server_cfg,
+    )))
+}
+
 fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
     let configuration = config::load_j4(path)?;
-    if configuration
-        .metrics_j4
-        .as_ref()
-        .is_some_and(|m| !m.address.ip().is_loopback())
-    {
-        anyhow::bail!("the remote metrics exporter with TLS is not available in this binary");
-    }
-    let restconf = configuration
-        .restconf
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("portes.restconf is required to validate the J4 server"))?;
+    let restconf = configuration.restconf.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("listeners.restconf is required to validate the J4 server")
+    })?;
     let mut tls = ConfigTls::new_value(restconf.certificate.clone(), restconf.key.clone());
     tls.client_authorities = restconf.client_authority.clone();
     tls.require_client_certificate = restconf.client_certificate == "require";
@@ -1010,37 +1123,48 @@ fn verify_configuration_j4(path: &std::path::Path) -> anyhow::Result<()> {
     tls.cache_duration = std::time::Duration::from_secs(configuration.cache_duration_s);
     if restconf.client_certificate != "none" && tls.client_authorities.is_none() {
         anyhow::bail!(
-            "portes.restconf.autorite_clients is required when client certificates are enabled"
+            "listeners.restconf.client_authority is required when client certificates are enabled"
         );
     }
     nos_north::tls::config_server(&tls)
         .map_err(|e| anyhow::anyhow!("HTTPS TLS validation : {e}"))?;
+    if let Some(metrics) = configuration.metrics_j4.as_ref() {
+        if !metrics.address.ip().is_loopback() && !metrics.tls && !metrics.allow_non_loopback {
+            anyhow::bail!(
+                "metrics.tls or metrics.allow_non_loopback must be true when metrics.address is outside loopback"
+            );
+        }
+        if metrics.tls {
+            let _ = build_metrics_tls_acceptor(metrics, restconf, configuration.cache_duration_s)?;
+        }
+    }
     for (name, listener) in [
         ("netconf", configuration.netconf.as_ref()),
         ("cli", configuration.cli.as_ref()),
     ] {
         let Some(listener) = listener else {
-            anyhow::bail!("portes.{name} is required for the J4 server");
+            anyhow::bail!("listeners.{name} is required for the J4 server");
         };
         if !listener.host_key.is_file() {
             anyhow::bail!(
-                "portes.{name}.cle_hote not found : {}",
+                "listeners.{name}.host_key not found : {}",
                 listener.host_key.display()
             );
         }
     }
+    nos_server::assembly::verify_server_profiles_directory(&configuration.base.profiles)?;
     if let Some(compat) = &configuration.compat {
         for path in &compat.package_paths {
             if !path.exists() {
-                anyhow::bail!("compat.chemins_paquets not found : {}", path.display());
+                anyhow::bail!("compat.package_paths not found : {}", path.display());
             }
         }
     }
     if let Some(cluster) = &configuration.j8.cluster {
         for (name, file) in [
-            ("grappe.certificat", &cluster.certificate),
-            ("grappe.cle", &cluster.key),
-            ("grappe.autorite", &cluster.authority),
+            ("cluster.certificate", &cluster.certificate),
+            ("cluster.key", &cluster.key),
+            ("cluster.authority", &cluster.authority),
         ] {
             if !file.is_file() {
                 anyhow::bail!("{name} not found : {}", file.display());
@@ -1081,6 +1205,254 @@ fn read_bounded_tls_file(path: &std::path::Path, nature: &str) -> anyhow::Result
         anyhow::bail!("cluster TLS {nature} file larger than 1 MiB");
     }
     Ok(content)
+}
+
+fn is_serve_invocation(arguments: &[String]) -> bool {
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "serve" => return true,
+            "--with-package-reload" | "--with-package-reload-force" | "--with-reload-packages" => {
+                index += 1;
+            }
+            "--config"
+            | "--data"
+            | "--schema-cache"
+            | "--profiles"
+            | "--packages"
+            | "--service-substitute"
+            | "--metrics"
+            | "--metrics-file"
+            | "--otlp"
+            | "--prepare-timeout"
+            | "--decision-timeout"
+            | "--confirm-timeout"
+            | "--lock-timeout"
+            | "--parallelism" => {
+                index += 2;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn subcommand_requests_help(command: &[String]) -> Option<String> {
+    let mut index = 0;
+    while index < command.len() {
+        match command[index].as_str() {
+            "--message" | "--reason" | "--author" | "--set" | "--delete" | "--file"
+            | "--format" | "--fingerprint" | "--host" | "--port" | "--profile" | "--ned-id"
+            | "--host-fingerprint" | "--var-user" | "--var-password" | "--device" | "--limit"
+            | "--password-file" | "--brand" | "--model" | "--family" | "--version"
+            | "--persist" | "--persist-id" | "--path" | "--since" | "--until" => {
+                index += 2;
+            }
+            "--help" | "-h" => {
+                let text = if is_generate_profile_command(command) {
+                    format!("{GENERATE_PROFILE_USAGE}\n")
+                } else if is_service_command(command) {
+                    help_services()
+                } else if is_packages_command(command) {
+                    help_packages()
+                } else {
+                    help_cli()
+                };
+                return Some(text);
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn help_cli() -> String {
+    let _ = help_j2;
+    let _ = help_j3;
+    format!(
+        "{}\nAdditional global options :\n  --config <file.yaml>  Read paths and control socket from a J4-J8 YAML configuration\n  --packages <folder>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\nDaemon and validation commands :\n  nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>]\n  nos-server --verify-config <file.yaml>\n  nos-server --version\n",
+        help_packages()
+    )
+}
+
+#[cfg(unix)]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ControlRequest {
+    command: Vec<String>,
+    #[serde(default)]
+    stdin: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ControlResponse {
+    code: u8,
+    stdout: String,
+    stderr: String,
+}
+
+#[cfg(unix)]
+const CONTROL_FRAME_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(unix)]
+fn candidate_control_sockets(configuration: &config::Configuration) -> Vec<std::path::PathBuf> {
+    let mut sockets = Vec::new();
+    let mut push_unique = |path: std::path::PathBuf| {
+        if !sockets.contains(&path) {
+            sockets.push(path);
+        }
+    };
+    if let Some(explicit) = &configuration.control_socket {
+        push_unique(explicit.clone());
+    }
+    push_unique(configuration.data.join("nos-control.sock"));
+    push_unique(configuration.data.join("nos-controle.sock"));
+    if configuration.control_socket.is_none() && !configuration.data_explicit {
+        push_unique(std::path::PathBuf::from("/run/nos/nos-control.sock"));
+    }
+    sockets
+}
+
+#[cfg(unix)]
+async fn write_control_frame<S: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    if payload.len() > CONTROL_FRAME_MAX_BYTES {
+        anyhow::bail!("control socket frame exceeds maximum allowed size");
+    }
+    let len = u32::try_from(payload.len())?;
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(payload).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn read_control_frame<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+) -> anyhow::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header).await?;
+    let len = usize::try_from(u32::from_be_bytes(header))?;
+    if len > CONTROL_FRAME_MAX_BYTES {
+        anyhow::bail!("control socket frame exceeds maximum allowed size");
+    }
+    let mut buf = vec![0u8; len];
+    stream.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+#[cfg(unix)]
+fn spawn_control_socket_server(
+    listener: tokio::net::UnixListener,
+    server: Arc<Server>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let srv = Arc::clone(&server);
+            tokio::spawn(async move {
+                let Some(raw_req) = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    read_control_frame(&mut stream),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok) else {
+                    return;
+                };
+                let Ok(request) = yaml_serde::from_slice::<ControlRequest>(&raw_req) else {
+                    return;
+                };
+                let mut stdin_cursor =
+                    std::io::Cursor::new(request.stdin.unwrap_or_default().into_bytes());
+                let mut stdout_buf = Vec::new();
+                let mut stderr_buf = Vec::new();
+                let code = if is_packages_command(&request.command) {
+                    execute_packages(
+                        &request.command,
+                        srv.as_ref(),
+                        &mut stdin_cursor,
+                        &mut stdout_buf,
+                        &mut stderr_buf,
+                    )
+                    .await
+                    .value()
+                } else {
+                    execute_command_with_input(
+                        &request.command,
+                        srv.as_ref(),
+                        &mut stdin_cursor,
+                        &mut stdout_buf,
+                        &mut stderr_buf,
+                    )
+                    .await
+                };
+                let response = ControlResponse {
+                    code,
+                    stdout: String::from_utf8_lossy(&stdout_buf).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr_buf).into_owned(),
+                };
+                if let Ok(encoded) = yaml_serde::to_string(&response) {
+                    let _ = write_control_frame(&mut stream, encoded.as_bytes()).await;
+                }
+            });
+        }
+    })
+}
+
+#[cfg(unix)]
+async fn try_execute_via_control_socket(
+    configuration: &config::Configuration,
+    command: &[String],
+) -> anyhow::Result<Option<u8>> {
+    use std::io::Write;
+    let sockets = candidate_control_sockets(configuration);
+    let mut connected = None;
+    for path in sockets {
+        if let Ok(stream) = tokio::net::UnixStream::connect(&path).await {
+            connected = Some(stream);
+            break;
+        }
+    }
+    let Some(mut stream) = connected else {
+        return Ok(None);
+    };
+    let stdin_line =
+        if is_user_command(command) && command.iter().any(|arg| arg == "--password-stdin") {
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            let mut line = String::new();
+            let mut bounded = std::io::Read::take(stdin.lock(), 1024);
+            let _ = bounded.read_line(&mut line);
+            Some(line)
+        } else {
+            None
+        };
+    let request = ControlRequest {
+        command: command.to_vec(),
+        stdin: stdin_line,
+    };
+    let encoded = yaml_serde::to_string(&request)?;
+    write_control_frame(&mut stream, encoded.as_bytes()).await?;
+    let raw_resp = read_control_frame(&mut stream).await?;
+    let response: ControlResponse = yaml_serde::from_slice(&raw_resp)?;
+    if !response.stdout.is_empty() {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(response.stdout.as_bytes());
+        let _ = out.flush();
+    }
+    if !response.stderr.is_empty() {
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(response.stderr.as_bytes());
+        let _ = err.flush();
+    }
+    Ok(Some(response.code))
 }
 
 fn prepare_command(
@@ -1129,12 +1501,22 @@ async fn execute_command(
     output: &mut impl std::io::Write,
     errors: &mut impl std::io::Write,
 ) -> u8 {
+    let stdin = std::io::stdin();
+    let mut entry = stdin.lock();
+    execute_command_with_input(command, server, &mut entry, output, errors).await
+}
+
+async fn execute_command_with_input(
+    command: &[String],
+    server: &Server,
+    entry: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+    errors: &mut impl std::io::Write,
+) -> u8 {
     if is_generate_profile_command(command) {
         execute_generate_profile(command, server, output, errors).await
     } else if is_user_command(command) {
-        let stdin = std::io::stdin();
-        let mut entry = stdin.lock();
-        execute_users(command, server, &mut entry, output, errors)
+        execute_users(command, server, entry, output, errors)
             .await
             .value()
     } else if is_service_command(command) {
@@ -1593,5 +1975,252 @@ mod tests {
         let launching = args(&["update", "start", "--version", "2"]);
         assert!(nos_north::commands::parse_arguments_j8(&status).is_ok());
         assert!(nos_north::commands::parse_arguments_j8(&launching).is_ok());
+    }
+
+    #[tokio::test]
+    async fn serve_position_and_subcommand_help_do_not_create_data_dir() {
+        assert!(is_serve_invocation(&args(&["serve", "--config", "a.yaml"])));
+        assert!(is_serve_invocation(&args(&[
+            "--config",
+            "a.yaml",
+            "--with-package-reload",
+            "serve"
+        ])));
+        assert!(!is_serve_invocation(&args(&[
+            "--data",
+            "/tmp/x",
+            "service",
+            "create",
+            "vpn",
+            "--message",
+            "serve"
+        ])));
+        assert!(!is_serve_invocation(&args(&[
+            "device",
+            "serve",
+            "sync-from"
+        ])));
+        assert!(!is_serve_invocation(&args(&["--help"])));
+
+        let cli_help = help_cli();
+        assert_eq!(cli_help.matches("packages reload").count(), 1);
+        assert_eq!(cli_help.matches("service re-deploy").count(), 1);
+        assert_eq!(cli_help.matches("user add ").count(), 1);
+        assert!(cli_help.contains("serve --config"));
+        assert!(cli_help.contains("--verify-config"));
+
+        assert!(subcommand_requests_help(&args(&["service", "--help"])).is_some());
+        assert!(subcommand_requests_help(&args(&["packages", "-h"])).is_some());
+        assert!(
+            subcommand_requests_help(&args(&["device", "r1", "generate-profile", "--help"]))
+                .is_some()
+        );
+        assert!(
+            subcommand_requests_help(&args(&["service", "create", "vpn", "--message", "--help"]))
+                .is_none()
+        );
+
+        let untouched =
+            std::env::temp_dir().join(format!("nos-no-store-on-help-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&untouched);
+        let code = launch_with(vec![
+            "--data".to_owned(),
+            untouched.join("data").to_string_lossy().into_owned(),
+            "--schema-cache".to_owned(),
+            untouched.join("cache").to_string_lossy().into_owned(),
+            "service".to_owned(),
+            "--help".to_owned(),
+        ])
+        .await
+        .expect("subcommand --help succeeds");
+        assert_eq!(code, 0);
+        assert!(
+            !untouched.exists(),
+            "subcommand --help must not create the data directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_socket_relays_live_daemon_and_offline_packages_list_preserves_reload_code_11()
+    {
+        let root = std::env::temp_dir().join(format!("nos-ctrl-sock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pkgs = root.join("packages");
+        let pkg_dir = pkgs.join("demo-svc");
+        let profiles = root.join("profiles");
+        std::fs::create_dir_all(&pkg_dir).expect("pkg dir");
+        std::fs::create_dir_all(&profiles).expect("profiles dir");
+        std::fs::write(
+            pkg_dir.join("package-meta-data.xml"),
+            "<ncs-package xmlns=\"http://tail-f.com/ns/ncs-packages\"><name>demo-svc</name><package-version>1.0</package-version></ncs-package>",
+        )
+        .expect("package metadata written");
+
+        let sock_path = root.join("nos-control.sock");
+        let cfg_yaml = root.join("config.yaml");
+        std::fs::write(
+            &cfg_yaml,
+            format!(
+                "version: 1\ndata: {}\nprofiles: {}\nschema_cache: {}\nserver:\n  control_socket: {}\ncompat:\n  package_paths: [{}]\n  state_directory: {}\n  emulated_ncs_version: '6.2'\n",
+                root.join("data").display(),
+                profiles.display(),
+                root.join("cache").display(),
+                sock_path.display(),
+                pkgs.display(),
+                root.join("j6-state").display(),
+            ),
+        )
+        .expect("config yaml written");
+
+        let live_server = Arc::new(
+            Server::open(&config::Configuration {
+                data: root.join("data"),
+                cache_schemas: root.join("cache"),
+                profiles: profiles.clone(),
+                packages: Some(pkgs.clone()),
+                package_paths: vec![pkgs.clone()],
+                ..config::Configuration::default()
+            })
+            .expect("live server opened"),
+        );
+        let loader = Arc::new(nos_compat::loader::Loader::new(
+            nos_compat::loader::ConfigLoader {
+                state_directory: root.join("j6-state"),
+                ..Default::default()
+            },
+        ));
+        loader
+            .do_load(std::slice::from_ref(&pkgs))
+            .await
+            .expect("packages loaded");
+        live_server.attach_loader_j6(loader);
+
+        let listener =
+            nos_server::assembly::open_control_socket(&sock_path).expect("control socket opened");
+        let ctrl_task = spawn_control_socket_server(listener, Arc::clone(&live_server));
+
+        // While `live_server` holds `store.redb` open, CLI commands route via `server.control_socket`!
+        for subcmd in [
+            &["packages", "list"][..],
+            &["devices"][..],
+            &["service", "list"][..],
+        ] {
+            let mut cli_args = vec![
+                "--config".to_owned(),
+                cfg_yaml.to_string_lossy().into_owned(),
+            ];
+            cli_args.extend(subcmd.iter().map(|s| (*s).to_owned()));
+            let code = launch_with(cli_args).await.expect("socket-routed CLI");
+            assert_eq!(code, 0, "failed on {subcmd:?}");
+        }
+
+        ctrl_task.abort();
+        let _ = ctrl_task.await;
+        let _ = std::fs::remove_file(&sock_path);
+        drop(live_server);
+
+        // Offline (no daemon running): `packages list` succeeds (0), while `packages reload` and
+        // `python state` preserve exit code 11 ("server not started").
+        let list_code = launch_with(vec![
+            "--config".to_owned(),
+            cfg_yaml.to_string_lossy().into_owned(),
+            "packages".to_owned(),
+            "list".to_owned(),
+        ])
+        .await
+        .expect("offline packages list");
+        assert_eq!(list_code, 0);
+
+        let reload_code = launch_with(vec![
+            "--config".to_owned(),
+            cfg_yaml.to_string_lossy().into_owned(),
+            "packages".to_owned(),
+            "reload".to_owned(),
+        ])
+        .await
+        .expect("offline packages reload");
+        assert_eq!(reload_code, 11);
+
+        let py_code = launch_with(vec![
+            "--config".to_owned(),
+            cfg_yaml.to_string_lossy().into_owned(),
+            "python".to_owned(),
+            "state".to_owned(),
+        ])
+        .await
+        .expect("offline python state");
+        assert_eq!(py_code, 11);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn verify_configuration_j4_checks_profiles_and_metrics_tls() {
+        let root = std::env::temp_dir().join(format!("nos-verify-j4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profiles = root.join("profiles");
+        std::fs::create_dir_all(&profiles).expect("profiles dir");
+        std::fs::write(
+            profiles.join("registre.yaml"),
+            "version_format: 1\nprofiles: {}\n",
+        )
+        .expect("registry written");
+
+        let certified =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("self-signed");
+        let cert_path = root.join("server.pem");
+        let key_path = root.join("server.key");
+        let host_key = root.join("host.key");
+        std::fs::write(&cert_path, certified.cert.pem()).expect("cert written");
+        std::fs::write(&key_path, certified.signing_key.serialize_pem()).expect("key written");
+        std::fs::write(&host_key, "dummy-host-key").expect("host key written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600");
+        }
+
+        let cfg_path = root.join("j4.yaml");
+        let write_cfg = |metrics_block: &str| {
+            std::fs::write(
+                &cfg_path,
+                format!(
+                    "version: 1\ndata: {}\nprofiles: {}\nschema_cache: {}\nlisteners:\n  restconf:\n    address: 127.0.0.1\n    certificate: {}\n    key: {}\n  netconf:\n    address: 127.0.0.1\n    host_key: {}\n  cli:\n    address: 127.0.0.1\n    host_key: {}\n{metrics_block}",
+                    root.join("data").display(),
+                    profiles.display(),
+                    root.join("cache").display(),
+                    cert_path.display(),
+                    key_path.display(),
+                    host_key.display(),
+                    host_key.display(),
+                ),
+            )
+            .expect("j4 yaml written");
+        };
+
+        write_cfg("metrics:\n  address: 0.0.0.0:9464\n  tls: true\n");
+        verify_configuration_j4(&cfg_path).expect("remote metrics with TLS validates");
+
+        write_cfg("metrics:\n  address: 0.0.0.0:9464\n  tls: false\n  allow_non_loopback: true\n");
+        verify_configuration_j4(&cfg_path)
+            .expect("remote metrics with allow_non_loopback validates");
+
+        // Now add a malformed `profil.yaml` and confirm `--verify-config` rejects it explicitly.
+        let broken_profile = profiles.join("broken-router");
+        std::fs::create_dir_all(&broken_profile).expect("broken profile dir");
+        std::fs::write(
+            broken_profile.join("profil.yaml"),
+            "name: broken-router\nunknown_field: 1\n",
+        )
+        .expect("broken profil.yaml written");
+        let err = format!(
+            "{:#}",
+            verify_configuration_j4(&cfg_path).expect_err("broken profile must fail verify-config")
+        );
+        assert!(err.contains("broken-router"), "{err}");
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

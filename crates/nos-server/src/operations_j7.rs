@@ -96,6 +96,8 @@ struct GitYaml {
 struct RulesYaml {
     file: Option<PathBuf>,
     active: Option<bool>,
+    #[serde(default, alias = "disable")]
+    disabled: Vec<String>,
 }
 
 /// Keys of the `waves` section: read for validation only, nothing consumes them yet.
@@ -112,6 +114,8 @@ struct WavesYaml {
 #[serde(deny_unknown_fields)]
 struct RulesFileYaml {
     version: u32,
+    #[serde(default, alias = "disable")]
+    disabled: Vec<String>,
     #[serde(default)]
     rules: Vec<RuleYaml>,
 }
@@ -241,7 +245,7 @@ impl SettingsJ7 {
         if let Some(value) = j7.rules.as_ref() {
             let section: RulesYaml = read_section("rules", value)?;
             if section.active.unwrap_or(true) {
-                settings.rules = Some(rule_set(section.file.as_deref())?);
+                settings.rules = Some(rule_set(section.file.as_deref(), &section.disabled)?);
             }
         }
         if let Some(value) = j7.waves.as_ref() {
@@ -267,9 +271,12 @@ fn branch_valid(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
 }
 
-/// The standard rules, followed by those of the file when there is one.
-fn rule_set(file: Option<&Path>) -> Result<RuleSet> {
+/// The standard rules, minus any rule listed in `disabled` or overridden in `file`, followed by
+/// the rules compiled from `file` when there is one.
+fn rule_set(file: Option<&Path>, disabled_section: &[String]) -> Result<RuleSet> {
     let mut set = RuleSet::standard();
+    set.rules
+        .retain(|standard| !disabled_section.iter().any(|name| name == &standard.name));
     let Some(file) = file else {
         return Ok(set);
     };
@@ -300,14 +307,13 @@ fn rule_set(file: Option<&Path>) -> Result<RuleSet> {
     }
     let from_file = RuleSet::compile(definitions)
         .map_err(|error| anyhow!("invalid rule file: {}", rule_error_text(&error)))?;
-    for rule in &from_file.rules {
-        if set.rules.iter().any(|standard| standard.name == rule.name) {
-            bail!(
-                "invalid rule file: rule `{}` has the name of a standard rule",
-                rule.name
-            );
-        }
-    }
+    set.rules.retain(|standard| {
+        !document.disabled.iter().any(|name| name == &standard.name)
+            && !from_file
+                .rules
+                .iter()
+                .any(|custom| custom.name == standard.name)
+    });
     set.rules.extend(from_file.rules);
     Ok(set)
 }
@@ -466,21 +472,23 @@ pub fn start_git_export(server: Arc<Server>, settings: &GitSettings) -> Result<G
     let task_file = Arc::clone(&file);
     let interval = settings.flush_interval;
     let poller = tokio::spawn(async move {
-        let mut last_seen: Option<CommitNumber> = None;
+        let mut last_seen: u64 = 0;
         let mut ticker = tokio::time::interval(interval);
         loop {
             ticker.tick().await;
             let Ok(Some(last)) = server.last_commit_number() else {
                 continue;
             };
-            if last_seen != Some(last) {
-                if task_file.submit(last).is_err() {
-                    tracing::warn!(
-                        "the Git export queue is stopped; commits are no longer exported"
-                    );
-                    return;
+            if last.0 > last_seen {
+                for n in (last_seen + 1)..=last.0 {
+                    if task_file.submit(CommitNumber(n)).is_err() {
+                        tracing::warn!(
+                            "the Git export queue is stopped; commits are no longer exported"
+                        );
+                        return;
+                    }
+                    last_seen = n;
                 }
-                last_seen = Some(last);
             }
             crate::observability::observe_delays_j7(
                 0.0,
@@ -494,4 +502,238 @@ pub fn start_git_export(server: Arc<Server>, settings: &GitSettings) -> Result<G
 /// Actor recorded for an author name; `None` when the name is not usable.
 pub fn actor_for_author(author: &str) -> Option<ActorIdentity> {
     ActorIdentity::new_value(author, EntryListener::Cli).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Configuration, ConfigurationJ7};
+    use nos_devices::inventory::{CredentialsSource, Device};
+    use nos_north::commands::Engine;
+
+    #[test]
+    fn rules_yaml_supports_disabled_list_and_overrides_standard_rules() {
+        let standard_names: Vec<String> = RuleSet::standard()
+            .rules
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert!(
+            standard_names.len() >= 2,
+            "expected built-in standard rules: {standard_names:?}"
+        );
+        let first_std = &standard_names[0];
+        let second_std = &standard_names[1];
+
+        // 1. Inline `disabled:` (and `disable:` alias) without a rule file.
+        let inline_j7 = ConfigurationJ7 {
+            rules: Some(
+                yaml_serde::from_str(&format!("disable: [{first_std}]\n"))
+                    .expect("valid inline rules yaml"),
+            ),
+            ..ConfigurationJ7::default()
+        };
+        let settings = SettingsJ7::from_configuration(&inline_j7).expect("inline rules parsed");
+        let compiled = settings.rules.expect("rule set active");
+        assert!(!compiled.rules.iter().any(|r| &r.name == first_std));
+        assert!(compiled.rules.iter().any(|r| &r.name == second_std));
+
+        // 2. External rule file with its own `disabled:` AND an override of a standard rule name.
+        let dir = std::env::temp_dir().join(format!("nos-j7-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let rules_file = dir.join("rules.yaml");
+        std::fs::write(
+            &rules_file,
+            format!(
+                "version: 1\ndisabled: [{first_std}]\nrules:\n  - name: {second_std}\n    description: overridden threshold\n    severity: warn\n    condition:\n      type: mass_deletion\n      threshold: 85\n  - name: custom-fleet-cap\n    description: cap direct fleet size\n    severity: block\n    condition:\n      type: fleet_without_waves\n      threshold: 12\n"
+            ),
+        )
+        .expect("rules file written");
+
+        let file_j7 = ConfigurationJ7 {
+            rules: Some(
+                yaml_serde::from_str(&format!("file: {}\n", rules_file.display()))
+                    .expect("valid file rules yaml"),
+            ),
+            waves: Some(
+                yaml_serde::from_str("strategy: canary\nautomatic_rollback: true\n")
+                    .expect("waves yaml"),
+            ),
+            ..ConfigurationJ7::default()
+        };
+        let file_settings = SettingsJ7::from_configuration(&file_j7).expect("file rules parsed");
+        assert_eq!(file_settings.warnings.len(), 1);
+        let merged = file_settings.rules.expect("merged rule set");
+        assert!(!merged.rules.iter().any(|r| &r.name == first_std));
+        let overridden = merged
+            .rules
+            .iter()
+            .filter(|r| &r.name == second_std)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            overridden.len(),
+            1,
+            "standard rule must be replaced, not duplicated"
+        );
+        assert_eq!(overridden[0].severity, SeverityLevel::Warn);
+        assert!(merged.rules.iter().any(|r| r.name == "custom-fleet-cap"));
+
+        assert!(branch_valid("nos-config"));
+        assert!(branch_valid("ops/prod-1.2"));
+        assert!(!branch_valid(""));
+        assert!(!branch_valid("../bad"));
+        assert!(!branch_valid("-bad"));
+        assert!(!branch_valid("/bad"));
+        assert!(!branch_valid("bad/"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn git_export_poller_exports_all_sequential_commits_from_start() {
+        use nos_north::commands::TransactionsEngine;
+        use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, ModuleYang, Simulator};
+        use nos_txn::plan::ModificationTarget;
+
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("user env");
+        let secret = std::env::var(var_p).expect("secret env");
+        let sim_yang = r#"module demo-git {
+            yang-version 1.1;
+            namespace "urn:demo:git";
+            prefix dg;
+            revision 2026-11-17;
+            container box { leaf label { type string; } }
+        }"#;
+        let mut sim_cfg = ConfigSimulator::new_j2(
+            "sim-git",
+            Authentication::Password {
+                user: user.clone(),
+                password: secret.clone(),
+            },
+        );
+        sim_cfg
+            .capabilities_additional
+            .push("urn:demo:git?module=demo-git&revision=2026-11-17".to_owned());
+        sim_cfg.modules.push(ModuleYang {
+            name: "demo-git".to_owned(),
+            revision: "2026-11-17".to_owned(),
+            namespace_names: "urn:demo:git".to_owned(),
+            text: sim_yang.to_owned(),
+        });
+        sim_cfg.config_initial = Some(Arc::new(
+            nos_testkit::sim_store::NodeXml::parse(
+                "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><box xmlns=\"urn:demo:git\"/></data>",
+            )
+            .expect("initial xml"),
+        ));
+        let sim = Simulator::start(sim_cfg).await.expect("simulator started");
+
+        let root = std::env::temp_dir().join(format!("nos-j7-git-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profiles = root.join("profiles");
+        let prof_dir = profiles.join("demo-sim");
+        std::fs::create_dir_all(&prof_dir).expect("prof dir");
+        std::fs::write(
+            prof_dir.join("profil.yaml"),
+            "name: demo-sim\nbrand: demo\nmodel: sim\nfamily: demo\nsupport_level: simulateur\nrecognition: ['urn:demo:git*']\nmodules: { source: get-schema, departure: [demo-git] }\ntarget_datastore: candidate\nacquire_lock: true\nvalidate_before_commit: true\nread_filters: ['<box xmlns=\"urn:demo:git\"/>']\n",
+        )
+        .expect("profil written");
+
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: root.join("data"),
+                cache_schemas: root.join("cache"),
+                profiles,
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+
+        let r1 = nos_store::engine::DeviceId::new("r1").expect("r1");
+        server
+            .add_device(
+                Device::new(
+                    "r1",
+                    "127.0.0.1",
+                    "demo-sim",
+                    CredentialsSource::Environment {
+                        user: var_u.to_owned(),
+                        password: var_p.to_owned(),
+                    },
+                    &sim.fingerprint_host_key(),
+                )
+                .expect("device")
+                .with_port(sim.address().port()),
+                "alice",
+            )
+            .await
+            .expect("r1 added");
+        // Commit 2: initial sync-from.
+        server.sync_from(&r1, "alice").await.expect("r1 synced");
+
+        let apply_label =
+            |srv: Arc<Server>, dev: nos_store::engine::DeviceId, val: &'static str| async move {
+                let mut tree = srv
+                    .read_config(&dev, None)
+                    .await
+                    .expect("read")
+                    .expect("tree");
+                tree.define_text(
+                    &nos_data::path::DataPath::parse("/demo-git:box/label").expect("path"),
+                    val,
+                )
+                .expect("set label");
+                let plan = srv
+                    .schedule_transaction(vec![(dev, ModificationTarget::Wanted(tree))], None, None)
+                    .await
+                    .expect("schedule");
+                let rep = srv
+                    .apply_transaction(&plan, Some(plan.fingerprint), val, "alice")
+                    .await
+                    .expect("apply");
+                match rep.outcome {
+                    nos_txn::transaction::TransactionResult::WasApplied { version } => version,
+                    other => panic!("expected WasApplied, got {other:?}"),
+                }
+            };
+
+        // Commits before `start_git_export`: catch-up must export all of them sequentially!
+        let _c1 = apply_label(Arc::clone(&server), r1.clone(), "step-1").await;
+        let _c2 = apply_label(Arc::clone(&server), r1.clone(), "step-2").await;
+
+        let repo_dir = root.join("git-repo");
+        let git_settings = GitSettings {
+            repository: repo_dir.clone(),
+            branch: "nos-config".to_owned(),
+            flush_interval: Duration::from_millis(20),
+        };
+        let handle =
+            start_git_export(Arc::clone(&server), &git_settings).expect("git export started");
+
+        // Rapid burst of two more commits so the poller processes a multi-commit range!
+        let _c3 = apply_label(Arc::clone(&server), r1.clone(), "step-3").await;
+        let last_commit = apply_label(Arc::clone(&server), r1.clone(), "step-4").await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let inspector =
+                ExportGit::new(ConfigExportGit::new_value(repo_dir.clone())).expect("inspector");
+            if inspector.last_exported().expect("last exported") == Some(last_commit) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {last_commit} to be exported"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        handle.stop().await.expect("git export stopped cleanly");
+        sim.stop().await;
+        drop(server);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

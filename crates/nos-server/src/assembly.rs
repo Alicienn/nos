@@ -224,6 +224,8 @@ pub struct ServerCore {
     sources_yang: HashMap<(String, Option<String>), String>,
     /// Names of the schema modules that come from service packages (announced in the `<hello>`).
     package_modules: Vec<String>,
+    /// Optional interactive CLI prompt host name (`listeners.cli.host_name` / `nom_hote`).
+    cli_host_name: Option<String>,
     northbound_locks: Mutex<HashMap<nos_north::tls::Datastore, nos_north::tls::NorthboundLock>>,
     confirmations_session: Mutex<HashMap<u32, (nos_txn::tracked::IdTransaction, String)>>,
     stop_progress: std::sync::atomic::AtomicBool,
@@ -550,6 +552,7 @@ impl ServerCore {
             nacm_equipements: None,
             sources_yang,
             package_modules: vec!["nos-kickers".to_owned()],
+            cli_host_name: None,
             northbound_locks: Mutex::new(HashMap::new()),
             confirmations_session: Mutex::new(HashMap::new()),
             stop_progress: std::sync::atomic::AtomicBool::new(false),
@@ -607,6 +610,12 @@ impl ServerCore {
     /// Attaches the NACM policy of the device commands.
     pub fn avec_nacm_equipements(mut self, nacm: crate::nacm_equipements::NacmEquipements) -> Self {
         self.nacm_equipements = Some(nacm);
+        self
+    }
+
+    /// Configures the interactive CLI prompt host name (`listeners.cli.host_name` / `nom_hote`).
+    pub fn with_cli_host_name(mut self, host_name: Option<String>) -> Self {
+        self.cli_host_name = host_name;
         self
     }
 
@@ -2043,11 +2052,7 @@ impl ServerCore {
                 .map(|c| c.tree)
                 .unwrap_or_else(|| DataTree::new(schema)),
         };
-        let mut candidates = self
-            .candidate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Ok(candidates.entry(id.clone()).or_insert(state).clone())
+        Ok(state)
     }
 
     fn verify_candidate_lock(&self, identity: &nos_north::tls::Identity) -> Result<(), NorthError> {
@@ -2439,227 +2444,69 @@ fn action_result_migrate(
     }))
 }
 
-impl nos_north::tls::Core for ServerCore {
-    fn commit_queue_operation(
+impl ServerCore {
+    async fn commit_queue_operation_internal(
         &self,
-        _identity: &nos_north::tls::Identity,
         operation: nos_north::tls::CommitQueueOperation,
-    ) -> nos_north::tls::FutureCore<'_, String> {
-        Box::pin(async move {
-            use nos_north::tls::CommitQueueOperation;
-            use nos_txn::commit_queue::{ItemState, QueueFilter, WaitResult};
-            use std::fmt::Write as _;
+    ) -> Result<String, NorthError> {
+        use nos_north::tls::CommitQueueOperation;
+        use nos_txn::commit_queue::{ItemState, QueueFilter, WaitResult};
+        use std::fmt::Write as _;
 
-            if let Some(top) = self.server.lsa_top() {
-                use nos_txn::lsa_queue::{LsaFilter, LsaState, LsaWaitResult};
-                let queue = top.queue();
-                let result = match operation {
-                    CommitQueueOperation::List => {
-                        let active = queue.list(LsaFilter::default()).map_err(|error| {
-                            lsa_denial(
-                                nos_north::errors::ErrorLabel::OperationFailed,
-                                &describe_failure(&error),
-                            )
-                        })?;
-                        let completed = queue.completed(1_000).map_err(|error| {
-                            lsa_denial(
-                                nos_north::errors::ErrorLabel::OperationFailed,
-                                &describe_failure(&error),
-                            )
-                        })?;
-                        if active.is_empty() && completed.is_empty() {
-                            "the queue is empty\n".to_owned()
-                        } else {
-                            let mut text = String::from("id\tstate\tdevices\tservices\n");
-                            for item in active {
-                                let state = match item.state {
-                                    LsaState::Waiting { .. } | LsaState::Locked { .. } => "waiting",
-                                    LsaState::Submitting | LsaState::WaitingLower { .. } => {
-                                        "executing"
-                                    }
-                                    LsaState::Completed => "completed",
-                                    LsaState::Failed { .. } => "failed",
-                                };
-                                let devices = item
-                                    .lower_nodes
-                                    .keys()
-                                    .map(ToString::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(",");
-                                let services = if item.services.is_empty() {
-                                    "-".to_owned()
-                                } else {
-                                    item.services.join(",")
-                                };
-                                let _ =
-                                    writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
-                            }
-                            for item in completed {
-                                let devices = item
-                                    .succeeded
-                                    .keys()
-                                    .chain(item.failed.keys())
-                                    .map(ToString::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(",");
-                                let state = if item.failed.is_empty() {
-                                    "completed"
-                                } else {
-                                    "failed"
-                                };
-                                let services = if item.services.is_empty() {
-                                    "-".to_owned()
-                                } else {
-                                    item.services.join(",")
-                                };
-                                let _ =
-                                    writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
-                            }
-                            text
-                        }
-                    }
-                    CommitQueueOperation::Lock(id) => {
-                        queue
-                            .lock(nos_txn::commit_queue::IdElement(id))
-                            .map_err(|error| {
-                                lsa_denial(
-                                    nos_north::errors::ErrorLabel::OperationFailed,
-                                    &describe_failure(&error),
-                                )
-                            })?;
-                        format!("item {id} locked\n")
-                    }
-                    CommitQueueOperation::Unlock(id) => {
-                        queue
-                            .unlock(nos_txn::commit_queue::IdElement(id))
-                            .map_err(|error| {
-                                lsa_denial(
-                                    nos_north::errors::ErrorLabel::OperationFailed,
-                                    &describe_failure(&error),
-                                )
-                            })?;
-                        format!("item {id} unlocked\n")
-                    }
-                    CommitQueueOperation::Delete(id) => {
-                        queue
-                            .delete(nos_txn::commit_queue::IdElement(id))
-                            .map_err(|error| {
-                                lsa_denial(
-                                    nos_north::errors::ErrorLabel::OperationFailed,
-                                    &describe_failure(&error),
-                                )
-                            })?;
-                        format!("item {id} deleted\n")
-                    }
-                    CommitQueueOperation::Wait { id, timeout } => {
-                        match queue
-                            .wait(nos_txn::commit_queue::IdElement(id), Some(timeout))
-                            .await
-                            .map_err(|error| {
-                                lsa_denial(
-                                    nos_north::errors::ErrorLabel::OperationFailed,
-                                    &describe_failure(&error),
-                                )
-                            })? {
-                            LsaWaitResult::Completed(_) => format!("item {id} completed\n"),
-                            LsaWaitResult::TimedOut => format!("timeout waiting for item {id}\n"),
-                        }
-                    }
-                    CommitQueueOperation::WaitEmpty { timeout } => {
-                        match queue.wait_empty(Some(timeout)).await.map_err(|error| {
-                            lsa_denial(
-                                nos_north::errors::ErrorLabel::OperationFailed,
-                                &describe_failure(&error),
-                            )
-                        })? {
-                            LsaWaitResult::Completed(_) => "the queue is empty\n".to_owned(),
-                            LsaWaitResult::TimedOut => {
-                                "timeout waiting for an empty queue\n".to_owned()
-                            }
-                        }
-                    }
-                    CommitQueueOperation::Prune { id, devices } => {
-                        let nodes = devices
-                            .into_iter()
-                            .filter_map(|device| top.lower_node_of(&device).map(|entry| entry.id))
-                            .collect::<Vec<_>>();
-                        let count = queue
-                            .prune(nos_txn::commit_queue::IdElement(id), &nodes)
-                            .map_err(|error| {
-                                lsa_denial(
-                                    nos_north::errors::ErrorLabel::OperationFailed,
-                                    &describe_failure(&error),
-                                )
-                            })?;
-                        format!("{count} device change(s) pruned from item {id}\n")
-                    }
-                    CommitQueueOperation::Purge(devices) => {
-                        let nodes = devices
-                            .into_iter()
-                            .filter_map(|device| top.lower_node_of(&device).map(|entry| entry.id))
-                            .collect::<Vec<_>>();
-                        let count = queue.purge(&nodes).map_err(|error| {
-                            lsa_denial(
-                                nos_north::errors::ErrorLabel::OperationFailed,
-                                &describe_failure(&error),
-                            )
-                        })?;
-                        format!("{count} item(s) purged\n")
-                    }
-                    CommitQueueOperation::Clear => {
-                        let count = queue.clear().map_err(|error| {
-                            lsa_denial(
-                                nos_north::errors::ErrorLabel::OperationFailed,
-                                &describe_failure(&error),
-                            )
-                        })?;
-                        format!("{count} item(s) cleared\n")
-                    }
-                };
-                return Ok(result);
-            }
-
-            let lower = self.lower_queue().await?;
-            let queue = &lower.queue;
-            let response = match operation {
+        if let Some(top) = self.server.lsa_top() {
+            use nos_txn::lsa_queue::{LsaFilter, LsaState, LsaWaitResult};
+            let queue = top.queue();
+            let result = match operation {
                 CommitQueueOperation::List => {
-                    let active = queue
-                        .list_entries(QueueFilter::default())
-                        .map_err(lsa_queue_error)?;
-                    let completed = queue.terminated_ones(1_000).map_err(lsa_queue_error)?;
+                    let active = queue.list(LsaFilter::default()).map_err(|error| {
+                        lsa_denial(
+                            nos_north::errors::ErrorLabel::OperationFailed,
+                            &describe_failure(&error),
+                        )
+                    })?;
+                    let completed = queue.completed(1_000).map_err(|error| {
+                        lsa_denial(
+                            nos_north::errors::ErrorLabel::OperationFailed,
+                            &describe_failure(&error),
+                        )
+                    })?;
                     if active.is_empty() && completed.is_empty() {
                         "the queue is empty\n".to_owned()
                     } else {
                         let mut text = String::from("id\tstate\tdevices\tservices\n");
                         for item in active {
                             let state = match item.state {
-                                ItemState::Waiting { .. } => "waiting",
-                                ItemState::InProgress => "executing",
-                                ItemState::Locked { .. } => "waiting",
+                                LsaState::Waiting { .. } | LsaState::Locked { .. } => "waiting",
+                                LsaState::Submitting | LsaState::WaitingLower { .. } => "executing",
+                                LsaState::Completed => "completed",
+                                LsaState::Failed { .. } => "failed",
                             };
                             let devices = item
-                                .devices
-                                .iter()
+                                .lower_nodes
+                                .keys()
                                 .map(ToString::to_string)
                                 .collect::<Vec<_>>()
                                 .join(",");
-                            let services = item.services.join(",");
-                            let services = if services.is_empty() { "-" } else { &services };
+                            let services = if item.services.is_empty() {
+                                "-".to_owned()
+                            } else {
+                                item.services.join(",")
+                            };
                             let _ = writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
                         }
                         for item in completed {
-                            let state = if item.failed_items.is_empty() {
+                            let devices = item
+                                .succeeded
+                                .keys()
+                                .chain(item.failed.keys())
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            let state = if item.failed.is_empty() {
                                 "completed"
                             } else {
                                 "failed"
                             };
-                            let devices = item
-                                .succeeded_all
-                                .iter()
-                                .chain(item.failed_items.iter().map(|(device, _)| device))
-                                .map(ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join(",");
                             let services = if item.services.is_empty() {
                                 "-".to_owned()
                             } else {
@@ -2672,58 +2519,225 @@ impl nos_north::tls::Core for ServerCore {
                 }
                 CommitQueueOperation::Lock(id) => {
                     queue
-                        .acquire_lock(nos_txn::commit_queue::IdElement(id))
-                        .map_err(lsa_queue_error)?;
+                        .lock(nos_txn::commit_queue::IdElement(id))
+                        .map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })?;
                     format!("item {id} locked\n")
                 }
                 CommitQueueOperation::Unlock(id) => {
                     queue
                         .unlock(nos_txn::commit_queue::IdElement(id))
-                        .map_err(lsa_queue_error)?;
+                        .map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })?;
                     format!("item {id} unlocked\n")
                 }
                 CommitQueueOperation::Delete(id) => {
                     queue
                         .delete(nos_txn::commit_queue::IdElement(id))
-                        .map_err(lsa_queue_error)?;
+                        .map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })?;
                     format!("item {id} deleted\n")
-                }
-                CommitQueueOperation::Prune { id, devices } => {
-                    let count = queue
-                        .prune(nos_txn::commit_queue::IdElement(id), &devices)
-                        .map_err(lsa_queue_error)?;
-                    format!("{count} device change(s) pruned from item {id}\n")
-                }
-                CommitQueueOperation::Purge(devices) => {
-                    let count = queue.purge(&devices).map_err(lsa_queue_error)?;
-                    format!("{count} item(s) purged\n")
-                }
-                CommitQueueOperation::Clear => {
-                    let count = queue.clear().map_err(lsa_queue_error)?;
-                    format!("{count} item(s) cleared\n")
                 }
                 CommitQueueOperation::Wait { id, timeout } => {
                     match queue
                         .wait(nos_txn::commit_queue::IdElement(id), Some(timeout))
                         .await
-                        .map_err(lsa_queue_error)?
-                    {
-                        WaitResult::Finished(_) => format!("item {id} completed\n"),
-                        WaitResult::Timeout => format!("timeout waiting for item {id}\n"),
+                        .map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })? {
+                        LsaWaitResult::Completed(_) => format!("item {id} completed\n"),
+                        LsaWaitResult::TimedOut => format!("timeout waiting for item {id}\n"),
                     }
                 }
                 CommitQueueOperation::WaitEmpty { timeout } => {
-                    match queue
-                        .wait_empty(Some(timeout))
-                        .await
-                        .map_err(lsa_queue_error)?
-                    {
-                        WaitResult::Finished(_) => "the queue is empty\n".to_owned(),
-                        WaitResult::Timeout => "timeout waiting for an empty queue\n".to_owned(),
+                    match queue.wait_empty(Some(timeout)).await.map_err(|error| {
+                        lsa_denial(
+                            nos_north::errors::ErrorLabel::OperationFailed,
+                            &describe_failure(&error),
+                        )
+                    })? {
+                        LsaWaitResult::Completed(_) => "the queue is empty\n".to_owned(),
+                        LsaWaitResult::TimedOut => {
+                            "timeout waiting for an empty queue\n".to_owned()
+                        }
                     }
                 }
+                CommitQueueOperation::Prune { id, devices } => {
+                    let nodes = devices
+                        .into_iter()
+                        .filter_map(|device| top.lower_node_of(&device).map(|entry| entry.id))
+                        .collect::<Vec<_>>();
+                    let count = queue
+                        .prune(nos_txn::commit_queue::IdElement(id), &nodes)
+                        .map_err(|error| {
+                            lsa_denial(
+                                nos_north::errors::ErrorLabel::OperationFailed,
+                                &describe_failure(&error),
+                            )
+                        })?;
+                    format!("{count} device change(s) pruned from item {id}\n")
+                }
+                CommitQueueOperation::Purge(devices) => {
+                    let nodes = devices
+                        .into_iter()
+                        .filter_map(|device| top.lower_node_of(&device).map(|entry| entry.id))
+                        .collect::<Vec<_>>();
+                    let count = queue.purge(&nodes).map_err(|error| {
+                        lsa_denial(
+                            nos_north::errors::ErrorLabel::OperationFailed,
+                            &describe_failure(&error),
+                        )
+                    })?;
+                    format!("{count} item(s) purged\n")
+                }
+                CommitQueueOperation::Clear => {
+                    let count = queue.clear().map_err(|error| {
+                        lsa_denial(
+                            nos_north::errors::ErrorLabel::OperationFailed,
+                            &describe_failure(&error),
+                        )
+                    })?;
+                    format!("{count} item(s) cleared\n")
+                }
             };
-            Ok(response)
+            return Ok(result);
+        }
+
+        let lower = self.lower_queue().await?;
+        let queue = &lower.queue;
+        let response = match operation {
+            CommitQueueOperation::List => {
+                let active = queue
+                    .list_entries(QueueFilter::default())
+                    .map_err(lsa_queue_error)?;
+                let completed = queue.terminated_ones(1_000).map_err(lsa_queue_error)?;
+                if active.is_empty() && completed.is_empty() {
+                    "the queue is empty\n".to_owned()
+                } else {
+                    let mut text = String::from("id\tstate\tdevices\tservices\n");
+                    for item in active {
+                        let state = match item.state {
+                            ItemState::Waiting { .. } => "waiting",
+                            ItemState::InProgress => "executing",
+                            ItemState::Locked { .. } => "waiting",
+                        };
+                        let devices = item
+                            .devices
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let services = item.services.join(",");
+                        let services = if services.is_empty() { "-" } else { &services };
+                        let _ = writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
+                    }
+                    for item in completed {
+                        let state = if item.failed_items.is_empty() {
+                            "completed"
+                        } else {
+                            "failed"
+                        };
+                        let devices = item
+                            .succeeded_all
+                            .iter()
+                            .chain(item.failed_items.iter().map(|(device, _)| device))
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let services = if item.services.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            item.services.join(",")
+                        };
+                        let _ = writeln!(text, "{}\t{state}\t{devices}\t{services}", item.id.0);
+                    }
+                    text
+                }
+            }
+            CommitQueueOperation::Lock(id) => {
+                queue
+                    .acquire_lock(nos_txn::commit_queue::IdElement(id))
+                    .map_err(lsa_queue_error)?;
+                format!("item {id} locked\n")
+            }
+            CommitQueueOperation::Unlock(id) => {
+                queue
+                    .unlock(nos_txn::commit_queue::IdElement(id))
+                    .map_err(lsa_queue_error)?;
+                format!("item {id} unlocked\n")
+            }
+            CommitQueueOperation::Delete(id) => {
+                queue
+                    .delete(nos_txn::commit_queue::IdElement(id))
+                    .map_err(lsa_queue_error)?;
+                format!("item {id} deleted\n")
+            }
+            CommitQueueOperation::Prune { id, devices } => {
+                let count = queue
+                    .prune(nos_txn::commit_queue::IdElement(id), &devices)
+                    .map_err(lsa_queue_error)?;
+                format!("{count} device change(s) pruned from item {id}\n")
+            }
+            CommitQueueOperation::Purge(devices) => {
+                let count = queue.purge(&devices).map_err(lsa_queue_error)?;
+                format!("{count} item(s) purged\n")
+            }
+            CommitQueueOperation::Clear => {
+                let count = queue.clear().map_err(lsa_queue_error)?;
+                format!("{count} item(s) cleared\n")
+            }
+            CommitQueueOperation::Wait { id, timeout } => {
+                match queue
+                    .wait(nos_txn::commit_queue::IdElement(id), Some(timeout))
+                    .await
+                    .map_err(lsa_queue_error)?
+                {
+                    WaitResult::Finished(_) => format!("item {id} completed\n"),
+                    WaitResult::Timeout => format!("timeout waiting for item {id}\n"),
+                }
+            }
+            CommitQueueOperation::WaitEmpty { timeout } => {
+                match queue
+                    .wait_empty(Some(timeout))
+                    .await
+                    .map_err(lsa_queue_error)?
+                {
+                    WaitResult::Finished(_) => "the queue is empty\n".to_owned(),
+                    WaitResult::Timeout => "timeout waiting for an empty queue\n".to_owned(),
+                }
+            }
+        };
+        Ok(response)
+    }
+}
+
+impl nos_north::tls::Core for ServerCore {
+    fn commit_queue_operation(
+        &self,
+        identity: &nos_north::tls::Identity,
+        operation: nos_north::tls::CommitQueueOperation,
+    ) -> nos_north::tls::FutureCore<'_, String> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.commit_queue_operation_internal(operation).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
         })
     }
 
@@ -2966,7 +2980,7 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = self.server.models(&id).await;
             crate::observability::observe_request_j4(
-                "autre",
+                "other",
                 outcome.is_ok(),
                 None,
                 start.elapsed(),
@@ -2988,7 +3002,7 @@ impl nos_north::tls::Core for ServerCore {
                 .await
                 .map(|list| list.into_iter().map(|device| device.id).collect());
             crate::observability::observe_request_j4(
-                "autre",
+                "other",
                 outcome.is_ok(),
                 None,
                 start.elapsed(),
@@ -3297,118 +3311,124 @@ impl nos_north::tls::Core for ServerCore {
         identity: &nos_north::tls::Identity,
     ) -> nos_north::tls::FutureCore<'_, nos_north::tls::NorthPlan> {
         let identity = identity.clone();
+        let start = std::time::Instant::now();
         Box::pin(async move {
-            self.keep_cluster_write()?;
-            let _cycle = self.candidate_cycle.lock().await;
-            self.verify_candidate_lock(&identity)?;
-            self.authorize_candidate_commit(&identity).await?;
-            let candidates = self
-                .candidate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .map(|(id, state)| (id.clone(), state.clone()))
-                .collect::<Vec<_>>();
-            let mut candidates = candidates;
-            candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-            let server_config_write = self.server_config_candidate_write().await?;
-            let service_pending = self
-                .service_candidate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some();
-            if service_pending && let Some(plan) = self.plan_service_candidate().await? {
-                return Ok(plan);
-            }
-            if candidates.is_empty() && self.has_service_confirmation() {
-                // The commit that confirms a confirmed commit of services has nothing to write.
-                return self.register_service_plan(Vec::new(), true).await;
-            }
-            if candidates.is_empty() {
-                let pending_ned = self.pending_inventory_ned_updates();
-                if !pending_ned.is_empty() && server_config_write.is_none() {
-                    return self.register_inventory_ned_plan(pending_ned, true);
+            let outcome = async {
+                self.keep_cluster_write()?;
+                let _cycle = self.candidate_cycle.lock().await;
+                self.verify_candidate_lock(&identity)?;
+                self.authorize_candidate_commit(&identity).await?;
+                let candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .map(|(id, state)| (id.clone(), state.clone()))
+                    .collect::<Vec<_>>();
+                let mut candidates = candidates;
+                candidates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                let server_config_write = self.server_config_candidate_write().await?;
+                let service_pending = self
+                    .service_candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
+                if service_pending && let Some(plan) = self.plan_service_candidate().await? {
+                    return Ok(plan);
                 }
-                if let Some(bytes) = server_config_write {
-                    let plan = self.server_only_north_plan()?;
+                if candidates.is_empty() && self.has_service_confirmation() {
+                    // The commit that confirms a confirmed commit of services has nothing to write.
+                    return self.register_service_plan(Vec::new(), true).await;
+                }
+                if candidates.is_empty() {
+                    let pending_ned = self.pending_inventory_ned_updates();
+                    if !pending_ned.is_empty() && server_config_write.is_none() {
+                        return self.register_inventory_ned_plan(pending_ned, true);
+                    }
+                    if let Some(bytes) = server_config_write {
+                        let plan = self.server_only_north_plan()?;
+                        self.server_config_plans
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(plan.plan.id, bytes.clone());
+                        self.candidate_plan_texts
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(
+                                plan.plan.id,
+                                "server configuration will change\n".to_owned(),
+                            );
+                        return Ok(plan);
+                    }
+                    return Err(NorthError::Protocol {
+                        error_type: nos_north::errors::ErrorType::Application,
+                        label: nos_north::errors::ErrorLabel::OperationFailed,
+                        path: None,
+                        message: "candidate contains no device configuration".to_owned(),
+                        app_tag: None,
+                        info: Vec::new(),
+                    });
+                }
+                let mut plans = Vec::with_capacity(candidates.len());
+                for (id, state) in &candidates {
+                    let schema = self.server.models(id).await?;
+                    let current_base = self
+                        .server
+                        .store
+                        .read_config(id, &schema)
+                        .map_err(|e| NorthError::Storage(Box::new(e)))?
+                        .map(|c| c.version);
+                    if current_base != state.base {
+                        return Err(candidate_expired_error());
+                    }
+                    plans.push(
+                        self.server
+                            .compute_plan(id, ModificationTarget::Wanted(state.tree.clone()))
+                            .await?,
+                    );
+                }
+                let plan = plans
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| unconnected_operation_error("empty candidate plan"))?;
+                let id_plan = plan.id;
+                let fingerprint = plan.fingerprint;
+                let empty = plans.iter().all(Plan::is_empty);
+                let text = plans
+                    .iter()
+                    .map(nos_north::sensitive::display_plan)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let plan_text = if let Some(bytes) = server_config_write {
                     self.server_config_plans
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(plan.plan.id, bytes.clone());
-                    self.candidate_plan_texts
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(
-                            plan.plan.id,
-                            "server configuration will change\n".to_owned(),
-                        );
-                    return Ok(plan);
-                }
-                return Err(NorthError::Protocol {
-                    error_type: nos_north::errors::ErrorType::Application,
-                    label: nos_north::errors::ErrorLabel::OperationFailed,
-                    path: None,
-                    message: "candidate contains no device configuration".to_owned(),
-                    app_tag: None,
-                    info: Vec::new(),
-                });
-            }
-            let mut plans = Vec::with_capacity(candidates.len());
-            for (id, state) in &candidates {
-                let schema = self.server.models(id).await?;
-                let current_base = self
-                    .server
-                    .store
-                    .read_config(id, &schema)
-                    .map_err(|e| NorthError::Storage(Box::new(e)))?
-                    .map(|c| c.version);
-                if current_base != state.base {
-                    return Err(candidate_expired_error());
-                }
-                plans.push(
-                    self.server
-                        .compute_plan(id, ModificationTarget::Wanted(state.tree.clone()))
-                        .await?,
-                );
-            }
-            let plan = plans
-                .first()
-                .cloned()
-                .ok_or_else(|| unconnected_operation_error("empty candidate plan"))?;
-            let id_plan = plan.id;
-            let fingerprint = plan.fingerprint;
-            let empty = plans.iter().all(Plan::is_empty);
-            let text = plans
-                .iter()
-                .map(nos_north::sensitive::display_plan)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let plan_text = if let Some(bytes) = server_config_write {
-                self.server_config_plans
+                        .insert(id_plan, bytes);
+                    format!("{text}server configuration will change\n")
+                } else {
+                    text
+                };
+                self.plans_candidate
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(id_plan, bytes);
-                format!("{text}server configuration will change\n")
-            } else {
-                text
-            };
-            self.plans_candidate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    id_plan,
-                    candidates.iter().map(|(id, _)| id.clone()).collect(),
-                );
-            self.candidate_plan_texts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(id_plan, plan_text);
-            Ok(nos_north::tls::NorthPlan {
-                plan,
-                fingerprint,
-                devices: candidates.into_iter().map(|(id, _)| id).collect(),
-                empty,
-            })
+                    .insert(
+                        id_plan,
+                        candidates.iter().map(|(id, _)| id.clone()).collect(),
+                    );
+                self.candidate_plan_texts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id_plan, plan_text);
+                Ok(nos_north::tls::NorthPlan {
+                    plan,
+                    fingerprint,
+                    devices: candidates.into_iter().map(|(id, _)| id).collect(),
+                    empty,
+                })
+            }
+            .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
         })
     }
 
@@ -3994,6 +4014,9 @@ impl nos_north::tls::Core for ServerCore {
             {
                 tracing::warn!(device = %device, errors = %report, "device configuration validation refused");
             }
+            if !options.without_effect && !plan.empty {
+                crate::observability::observer_transaction_j2(outcome.is_ok(), start.elapsed());
+            }
             observe_listener_call(&identity, &outcome, start, transaction_id);
             outcome
         })
@@ -4005,160 +4028,166 @@ impl nos_north::tls::Core for ServerCore {
         modifications: Vec<nos_north::tls::NorthboundModification>,
     ) -> nos_north::tls::FutureCore<'_, ()> {
         let identity = identity.clone();
+        let start = std::time::Instant::now();
         Box::pin(async move {
-            self.keep_cluster_write()?;
-            let _cycle = self.candidate_cycle.lock().await;
-            self.verify_candidate_lock(&identity)?;
-            if modifications.is_empty() {
-                return Ok(());
-            }
-            self.authorize_modifications(
-                &identity,
-                nos_north::tls::Datastore::Candidate,
-                &modifications,
-            )
-            .await?;
-            let mut candidates = self
-                .candidate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            let mut modifications = modifications;
-            for modification in &mut modifications {
-                if modification.device.is_some() {
-                    continue;
+            let outcome = async {
+                self.keep_cluster_write()?;
+                let _cycle = self.candidate_cycle.lock().await;
+                self.verify_candidate_lock(&identity)?;
+                if modifications.is_empty() {
+                    return Ok(());
                 }
-                let ModificationTarget::Edition(edition) = &modification.target else {
-                    continue;
-                };
-                let (ned_updates, remaining_after_ned) =
-                    self.split_inventory_ned_edition(edition)?;
-                let mut handled_ned = false;
-                if !ned_updates.is_empty() {
-                    let mut pending = self
-                        .inventory_ned_candidate
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    for (device_id, ned_id) in ned_updates {
-                        pending.insert(device_id, ned_id);
+                self.authorize_modifications(
+                    &identity,
+                    nos_north::tls::Datastore::Candidate,
+                    &modifications,
+                )
+                .await?;
+                let mut candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let mut modifications = modifications;
+                for modification in &mut modifications {
+                    if modification.device.is_some() {
+                        continue;
                     }
-                    handled_ned = true;
-                }
-                let Some(edition_ref) = remaining_after_ned.as_ref() else {
-                    if handled_ned {
-                        modification.target =
-                            ModificationTarget::Edition(nos_data::merge::Edition {
-                                schema: Arc::clone(&edition.schema),
-                                roots: Vec::new(),
-                            });
+                    let ModificationTarget::Edition(edition) = &modification.target else {
+                        continue;
+                    };
+                    let (ned_updates, remaining_after_ned) =
+                        self.split_inventory_ned_edition(edition)?;
+                    let mut handled_ned = false;
+                    if !ned_updates.is_empty() {
+                        let mut pending = self
+                            .inventory_ned_candidate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        for (device_id, ned_id) in ned_updates {
+                            pending.insert(device_id, ned_id);
+                        }
+                        handled_ned = true;
                     }
-                    continue;
-                };
-                let (service, other) = self.split_service_edition(edition_ref);
-                let has_ncs_services = self.schema_server.node("/tailf-ncs:services").is_ok();
-                if service.is_none() && other.is_some() && !has_ncs_services {
-                    // Compatibility for a server schema that is only a device schema: an
-                    // unqualified edit still targets its equipment candidate. In an NSO-shaped
-                    // schema, unmatched data belongs to the server configuration candidate.
-                    continue;
+                    let Some(edition_ref) = remaining_after_ned.as_ref() else {
+                        if handled_ned {
+                            modification.target =
+                                ModificationTarget::Edition(nos_data::merge::Edition {
+                                    schema: Arc::clone(&edition.schema),
+                                    roots: Vec::new(),
+                                });
+                        }
+                        continue;
+                    };
+                    let (service, other) = self.split_service_edition(edition_ref);
+                    let has_ncs_services = self.schema_server.node("/tailf-ncs:services").is_ok();
+                    if service.is_none() && other.is_some() && !has_ncs_services {
+                        // Compatibility for a server schema that is only a device schema: an
+                        // unqualified edit still targets its equipment candidate. In an NSO-shaped
+                        // schema, unmatched data belongs to the server configuration candidate.
+                        continue;
+                    }
+                    let handled = handled_ned || service.is_some() || other.is_some();
+                    if let Some(service) = service {
+                        self.edit_service_candidate(&service)?;
+                    }
+                    if let Some(other) = other {
+                        self.edit_server_candidate(&other)?;
+                    }
+                    if !handled {
+                        continue;
+                    }
+                    modification.target = ModificationTarget::Edition(nos_data::merge::Edition {
+                        schema: Arc::clone(&edition.schema),
+                        roots: Vec::new(),
+                    });
                 }
-                let handled = handled_ned || service.is_some() || other.is_some();
-                if let Some(service) = service {
-                    self.edit_service_candidate(&service)?;
-                }
-                if let Some(other) = other {
-                    self.edit_server_candidate(&other)?;
-                }
-                if !handled {
-                    continue;
-                }
-                modification.target = ModificationTarget::Edition(nos_data::merge::Edition {
-                    schema: Arc::clone(&edition.schema),
-                    roots: Vec::new(),
+                modifications.retain(|modification| {
+                    !(modification.device.is_none()
+                        && matches!(&modification.target, ModificationTarget::Edition(e) if e.roots.is_empty()))
                 });
-            }
-            modifications.retain(|modification| {
-                !(modification.device.is_none()
-                    && matches!(&modification.target, ModificationTarget::Edition(e) if e.roots.is_empty()))
-            });
-            if modifications.is_empty() {
-                self.invalidate_candidate_plans();
-                return Ok(());
-            }
-            for modification in modifications {
-                let id = match modification.device {
-                    Some(id) => id,
-                    None => {
-                        let present = candidates
-                            .keys()
-                            .min_by(|a, b| a.as_str().cmp(b.as_str()))
-                            .cloned();
-                        match present {
-                            Some(id) => id,
-                            None => self
-                                .server
-                                .list_devices()
-                                .await?
-                                .into_iter()
-                                .map(|e| e.id)
-                                .min_by(|a, b| a.as_str().cmp(b.as_str()))
-                                .ok_or_else(|| {
-                                    unconnected_operation_error("candidate without device")
-                                })?,
-                        }
-                    }
-                };
-                let mut state = match candidates.get(&id).cloned() {
-                    Some(state) => state,
-                    None => self.load_candidate(&id).await?,
-                };
-                match modification.target {
-                    ModificationTarget::Wanted(tree) => {
-                        if tree.fingerprint_schema() == state.tree.fingerprint_schema() {
-                            state.tree = tree;
-                        } else {
-                            let mut converted = DataTree::new(Arc::clone(state.tree.schema()));
-                            for (path, node) in tree.browse() {
-                                if let Some(value) = node.value()
-                                    && converted
-                                        .schema()
-                                        .node(&path.to_string())
-                                        .is_ok_and(|s| s.is_config())
-                                {
-                                    converted
-                                        .define_text(&path, &value.canonical_form())
-                                        .map_err(|e| NorthError::Data(Box::new(e)))?;
-                                }
-                            }
-                            state.tree = converted;
-                        }
-                    }
-                    ModificationTarget::Edition(edition) => {
-                        let converted_revision =
-                            if edition.fingerprint_schema() == state.tree.fingerprint_schema() {
-                                edition
-                            } else {
-                                nos_data::merge::Edition {
-                                    schema: Arc::clone(state.tree.schema()),
-                                    roots: edition.roots,
-                                }
-                            };
-                        nos_data::merge::apply_edition(
-                            &mut state.tree,
-                            &converted_revision,
-                            nos_data::merge::DefaultOperation::Merge,
-                        )
-                        .map_err(|e| NorthError::Data(Box::new(e)))?;
-                    }
+                if modifications.is_empty() {
+                    self.invalidate_candidate_plans();
+                    return Ok(());
                 }
-                candidates.insert(id, state);
+                for modification in modifications {
+                    let id = match modification.device {
+                        Some(id) => id,
+                        None => {
+                            let present = candidates
+                                .keys()
+                                .min_by(|a, b| a.as_str().cmp(b.as_str()))
+                                .cloned();
+                            match present {
+                                Some(id) => id,
+                                None => self
+                                    .server
+                                    .list_devices()
+                                    .await?
+                                    .into_iter()
+                                    .map(|e| e.id)
+                                    .min_by(|a, b| a.as_str().cmp(b.as_str()))
+                                    .ok_or_else(|| {
+                                        unconnected_operation_error("candidate without device")
+                                    })?,
+                            }
+                        }
+                    };
+                    let mut state = match candidates.get(&id).cloned() {
+                        Some(state) => state,
+                        None => self.load_candidate(&id).await?,
+                    };
+                    match modification.target {
+                        ModificationTarget::Wanted(tree) => {
+                            if tree.fingerprint_schema() == state.tree.fingerprint_schema() {
+                                state.tree = tree;
+                            } else {
+                                let mut converted = DataTree::new(Arc::clone(state.tree.schema()));
+                                for (path, node) in tree.browse() {
+                                    if let Some(value) = node.value()
+                                        && converted
+                                            .schema()
+                                            .node(&path.to_string())
+                                            .is_ok_and(|s| s.is_config())
+                                    {
+                                        converted
+                                            .define_text(&path, &value.canonical_form())
+                                            .map_err(|e| NorthError::Data(Box::new(e)))?;
+                                    }
+                                }
+                                state.tree = converted;
+                            }
+                        }
+                        ModificationTarget::Edition(edition) => {
+                            let converted_revision =
+                                if edition.fingerprint_schema() == state.tree.fingerprint_schema() {
+                                    edition
+                                } else {
+                                    nos_data::merge::Edition {
+                                        schema: Arc::clone(state.tree.schema()),
+                                        roots: edition.roots,
+                                    }
+                                };
+                            nos_data::merge::apply_edition(
+                                &mut state.tree,
+                                &converted_revision,
+                                nos_data::merge::DefaultOperation::Merge,
+                            )
+                            .map_err(|e| NorthError::Data(Box::new(e)))?;
+                        }
+                    }
+                    candidates.insert(id, state);
+                }
+                *self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = candidates;
+                self.invalidate_candidate_plans();
+                Ok(())
             }
-            *self
-                .candidate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = candidates;
-            self.invalidate_candidate_plans();
-            Ok(())
+            .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
         })
     }
 
@@ -4446,29 +4475,35 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, ()> {
         let identity = identity.clone();
         let persist_id = persist_id.map(str::to_owned);
+        let start = std::time::Instant::now();
         Box::pin(async move {
-            self.keep_cluster_write()?;
-            if self.confirm_service(&identity, persist_id.as_deref())? {
-                return Ok(());
+            let outcome = async {
+                self.keep_cluster_write()?;
+                if self.confirm_service(&identity, persist_id.as_deref())? {
+                    return Ok(());
+                }
+                let session_slot = self
+                    .validate_northbound_confirmation(&identity, persist_id.as_deref())
+                    .await?;
+                self.server
+                    .confirm_transaction(
+                        None,
+                        persist_id.as_deref(),
+                        Some(&format!("{} confirm", identity.listener.name())),
+                        &identity.name,
+                    )
+                    .await?;
+                if let Some(slot) = session_slot.or(identity.session) {
+                    self.confirmations_session
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&slot);
+                }
+                Ok(())
             }
-            let session_slot = self
-                .validate_northbound_confirmation(&identity, persist_id.as_deref())
-                .await?;
-            self.server
-                .confirm_transaction(
-                    None,
-                    persist_id.as_deref(),
-                    Some(&format!("{} confirm", identity.listener.name())),
-                    &identity.name,
-                )
-                .await?;
-            if let Some(slot) = session_slot.or(identity.session) {
-                self.confirmations_session
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&slot);
-            }
-            Ok(())
+            .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
         })
     }
 
@@ -4517,6 +4552,11 @@ impl nos_north::tls::Core for ServerCore {
         let identity = identity.clone();
         let device = device.cloned();
         let name = entry.operation.steps().last().map(|e| e.name.clone());
+        let op_module = entry
+            .operation
+            .steps()
+            .last()
+            .and_then(|e| e.module.clone());
         let id_path = entry
             .operation
             .steps()
@@ -4528,222 +4568,250 @@ impl nos_north::tls::Core for ServerCore {
                     .and_then(|(_, value)| DeviceId::new(value).ok()),
                 _ => None,
             });
+        let start = std::time::Instant::now();
         Box::pin(async move {
-            let Some(name) = name else {
-                return Err(unconnected_operation_error("RPC/action without name"));
-            };
-            let op_target = match &device {
-                Some(dev_id) => nos_north::tls::NorthboundTarget::Device {
-                    id: dev_id.clone(),
-                    path: entry.operation.clone(),
-                },
-                None => nos_north::tls::NorthboundTarget::Server(entry.operation.clone()),
-            };
-            nos_north::tls::Core::authorize(
-                self,
-                &identity,
-                nos_north::tls::AccessAction::Execution,
-                &op_target,
-            )?;
-            if entry
-                .operation
-                .steps()
-                .iter()
-                .any(|step| step.name == "commit-queue")
-            {
-                use nos_north::tls::CommitQueueOperation;
-                let queue_id = entry.operation.steps().iter().find_map(|step| {
-                    let nos_data::path::Predicate::Keys(keys) = &step.predicate else {
-                        return None;
-                    };
-                    keys.iter()
-                        .find(|(key, _)| key == "id")
-                        .and_then(|(_, value)| value.parse::<u64>().ok())
-                });
-                let input_devices = || {
-                    operation_values(&entry, "device")
-                        .into_iter()
-                        .map(|value| {
-                            DeviceId::new(&value.canonical_form()).map_err(|_| NorthError::Usage {
-                                message: "invalid commit queue device identifier".to_owned(),
+            let outcome = async {
+                let Some(name) = name else {
+                    return Err(unconnected_operation_error("RPC/action without name"));
+                };
+                let op_target = match &device {
+                    Some(dev_id) => nos_north::tls::NorthboundTarget::Device {
+                        id: dev_id.clone(),
+                        path: entry.operation.clone(),
+                    },
+                    None => nos_north::tls::NorthboundTarget::Server(entry.operation.clone()),
+                };
+                nos_north::tls::Core::authorize(
+                    self,
+                    &identity,
+                    nos_north::tls::AccessAction::Execution,
+                    &op_target,
+                )?;
+                if entry
+                    .operation
+                    .steps()
+                    .iter()
+                    .any(|step| step.name == "commit-queue")
+                {
+                    use nos_north::tls::CommitQueueOperation;
+                    let queue_id = entry.operation.steps().iter().find_map(|step| {
+                        let nos_data::path::Predicate::Keys(keys) = &step.predicate else {
+                            return None;
+                        };
+                        keys.iter()
+                            .find(|(key, _)| key == "id")
+                            .and_then(|(_, value)| value.parse::<u64>().ok())
+                    });
+                    let input_devices = || {
+                        operation_values(&entry, "device")
+                            .into_iter()
+                            .map(|value| {
+                                DeviceId::new(&value.canonical_form()).map_err(|_| {
+                                    NorthError::Usage {
+                                        message: "invalid commit queue device identifier"
+                                            .to_owned(),
+                                    }
+                                })
                             })
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                };
-                let timeout = || -> Result<Duration, NorthError> {
-                    let Some(value) = operation_values(&entry, "timeout").into_iter().next() else {
-                        return Ok(Duration::from_secs(30));
+                            .collect::<Result<Vec<_>, _>>()
                     };
-                    let seconds = value
-                        .canonical_form()
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|seconds| (1..=86_400).contains(seconds))
-                        .ok_or_else(|| NorthError::Usage {
-                            message: "commit queue timeout must be 1 to 86400 seconds".to_owned(),
+                    let timeout = || -> Result<Duration, NorthError> {
+                        let Some(value) = operation_values(&entry, "timeout").into_iter().next()
+                        else {
+                            return Ok(Duration::from_secs(30));
+                        };
+                        let seconds = value
+                            .canonical_form()
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|seconds| (1..=86_400).contains(seconds))
+                            .ok_or_else(|| NorthError::Usage {
+                                message: "commit queue timeout must be 1 to 86400 seconds"
+                                    .to_owned(),
+                            })?;
+                        Ok(Duration::from_secs(seconds))
+                    };
+                    let operation = match name.as_str() {
+                        "lock" => CommitQueueOperation::Lock(queue_id.ok_or_else(|| {
+                            unconnected_operation_error("queue-item action without an item id")
+                        })?),
+                        "unlock" => CommitQueueOperation::Unlock(queue_id.ok_or_else(|| {
+                            unconnected_operation_error("queue-item action without an item id")
+                        })?),
+                        "delete" => CommitQueueOperation::Delete(queue_id.ok_or_else(|| {
+                            unconnected_operation_error("queue-item action without an item id")
+                        })?),
+                        "prune" => CommitQueueOperation::Prune {
+                            id: queue_id.ok_or_else(|| {
+                                unconnected_operation_error("queue-item action without an item id")
+                            })?,
+                            devices: input_devices()?,
+                        },
+                        "purge" => CommitQueueOperation::Purge(input_devices()?),
+                        "clear" => CommitQueueOperation::Clear,
+                        "wait-until-completed" => CommitQueueOperation::Wait {
+                            id: queue_id.ok_or_else(|| {
+                                unconnected_operation_error("queue-item action without an item id")
+                            })?,
+                            timeout: timeout()?,
+                        },
+                        "wait-until-empty" => CommitQueueOperation::WaitEmpty {
+                            timeout: timeout()?,
+                        },
+                        _ => return Err(unconnected_operation_error("unknown commit queue action")),
+                    };
+                    self.commit_queue_operation_internal(operation).await?;
+                    return Ok(None);
+                }
+                if device.is_none()
+                    && matches!(op_module.as_deref(), None | Some("nos-server"))
+                    && matches!(
+                        name.as_str(),
+                        "service-check-sync" | "service-redeploy" | "service-get-modifications"
+                    )
+                {
+                    return self
+                        .execute_service_day2_rpc(&identity, &name, &entry)
+                        .await;
+                }
+                let id = device.or(id_path);
+                match name.as_str() {
+                    "sync-from" => {
+                        self.keep_cluster_write()?;
+                        let id = id.ok_or_else(|| {
+                            unconnected_operation_error("sync-from without device")
                         })?;
-                    Ok(Duration::from_secs(seconds))
-                };
-                let operation = match name.as_str() {
-                    "lock" => CommitQueueOperation::Lock(queue_id.ok_or_else(|| {
-                        unconnected_operation_error("queue-item action without an item id")
-                    })?),
-                    "unlock" => CommitQueueOperation::Unlock(queue_id.ok_or_else(|| {
-                        unconnected_operation_error("queue-item action without an item id")
-                    })?),
-                    "delete" => CommitQueueOperation::Delete(queue_id.ok_or_else(|| {
-                        unconnected_operation_error("queue-item action without an item id")
-                    })?),
-                    "prune" => CommitQueueOperation::Prune {
-                        id: queue_id.ok_or_else(|| {
-                            unconnected_operation_error("queue-item action without an item id")
-                        })?,
-                        devices: input_devices()?,
-                    },
-                    "purge" => CommitQueueOperation::Purge(input_devices()?),
-                    "clear" => CommitQueueOperation::Clear,
-                    "wait-until-completed" => CommitQueueOperation::Wait {
-                        id: queue_id.ok_or_else(|| {
-                            unconnected_operation_error("queue-item action without an item id")
-                        })?,
-                        timeout: timeout()?,
-                    },
-                    "wait-until-empty" => CommitQueueOperation::WaitEmpty {
-                        timeout: timeout()?,
-                    },
-                    _ => return Err(unconnected_operation_error("unknown commit queue action")),
-                };
-                self.commit_queue_operation(&identity, operation).await?;
-                return Ok(None);
-            }
-            let id = device.or(id_path);
-            match name.as_str() {
-                "sync-from" => {
-                    self.keep_cluster_write()?;
-                    let id =
-                        id.ok_or_else(|| unconnected_operation_error("sync-from without device"))?;
-                    self.server.sync_from(&id, &identity.name).await?;
-                    action_result_sync(&entry, &id, true)
-                }
-                "check-sync" | "compare-config" => {
-                    let id =
-                        id.ok_or_else(|| unconnected_operation_error("action without device"))?;
-                    let report = self.server.verify_drifts(&id).await?;
-                    if name == "check-sync" {
-                        action_result_sync(&entry, &id, report.in_phase())
-                    } else {
-                        let diff_text = self.sanitized_drift_text(&identity, &id, &report).await?;
-                        action_result_compares(&entry, diff_text)
-                            .ok_or_else(|| unconnected_operation_error("compare-config : the YANG output contains no recognized text leaf"))
-                            .map(Some)
+                        self.server.sync_from(&id, &identity.name).await?;
+                        action_result_sync(&entry, &id, true)
                     }
-                }
-                "migrate" => {
-                    let new_ned_id = operation_values(&entry, "new-ned-id")
-                        .first()
-                        .map(nos_data::value::DataValue::canonical_form)
-                        .ok_or_else(|| unconnected_operation_error("new-ned-id is required"))?;
-                    let has_flag = |flag: &str| {
-                        operation_values(&entry, flag)
-                            .iter()
-                            .any(|value| matches!(value, nos_data::value::DataValue::Empty))
-                    };
-                    self.keep_cluster_write()?;
-                    let ids = if let Some(id) = id {
-                        vec![id]
-                    } else {
-                        let old_ned_id_input = operation_values(&entry, "old-ned-id")
+                    "check-sync" | "compare-config" => {
+                        let id =
+                            id.ok_or_else(|| unconnected_operation_error("action without device"))?;
+                        let report = self.server.verify_drifts(&id).await?;
+                        if name == "check-sync" {
+                            action_result_sync(&entry, &id, report.in_phase())
+                        } else {
+                            let diff_text =
+                                self.sanitized_drift_text(&identity, &id, &report).await?;
+                            action_result_compares(&entry, diff_text)
+                                .ok_or_else(|| {
+                                    unconnected_operation_error(
+                                        "compare-config : the YANG output contains no recognized text leaf",
+                                    )
+                                })
+                                .map(Some)
+                        }
+                    }
+                    "migrate" => {
+                        let new_ned_id = operation_values(&entry, "new-ned-id")
                             .first()
                             .map(nos_data::value::DataValue::canonical_form)
-                            .ok_or_else(|| {
-                                unconnected_operation_error(
-                                    "old-ned-id is required for bulk migration",
-                                )
-                            })?;
-                        let old_ned_id = self.server.canonical_ned_id(&old_ned_id_input)?;
-                        let selected = operation_values(&entry, "device")
-                            .into_iter()
-                            .filter_map(|value| DeviceId::new(&value.canonical_form()).ok())
-                            .collect::<Vec<_>>();
-                        if selected.is_empty() {
-                            Inventory::on(&self.server.store)
-                                .list_entries()
-                                .map_err(|error| NorthError::Device(Box::new(error)))?
-                                .into_iter()
-                                .filter_map(|record| {
-                                    let current = Inventory::on(&self.server.store)
-                                        .ned_id(&record.id)
-                                        .ok()
-                                        .flatten()?;
-                                    (current == old_ned_id).then_some(record.id)
-                                })
-                                .collect()
+                            .ok_or_else(|| unconnected_operation_error("new-ned-id is required"))?;
+                        let has_flag = |flag: &str| {
+                            operation_values(&entry, flag)
+                                .iter()
+                                .any(|value| matches!(value, nos_data::value::DataValue::Empty))
+                        };
+                        self.keep_cluster_write()?;
+                        let ids = if let Some(id) = id {
+                            vec![id]
                         } else {
-                            for selected_id in &selected {
-                                let current = Inventory::on(&self.server.store)
-                                    .ned_id(selected_id)
-                                    .map_err(|error| NorthError::Device(Box::new(error)))?;
-                                if current.as_deref() != Some(old_ned_id.as_str()) {
-                                    return Err(unconnected_operation_error(
-                                        "old-ned-id does not match a selected device",
-                                    ));
-                                }
-                            }
-                            selected
-                        }
-                    };
-                    let mut report = nos_devices::migration::MigrationReport {
-                        modified_paths: Vec::new(),
-                        affected_services: Vec::new(),
-                        info: None,
-                        dry_run: has_flag("dry-run"),
-                        migrate_result: Vec::new(),
-                    };
-                    for id in ids {
-                        let result = self
-                            .server
-                            .migrate_device(
-                                &id,
-                                &new_ned_id,
-                                has_flag("dry-run"),
-                                has_flag("no-networking"),
-                                has_flag("verbose"),
-                                &identity.name,
-                            )
-                            .await?;
-                        report.modified_paths.extend(result.modified_paths);
-                        report.affected_services.extend(result.affected_services);
-                        report
-                            .migrate_result
-                            .push(nos_devices::migration::MigrationDeviceResult {
-                                device: id.to_string(),
-                                result: true,
-                                info: result.info.unwrap_or_else(|| {
-                                    if has_flag("dry-run") {
-                                        "dry-run".to_owned()
-                                    } else {
-                                        "migrated".to_owned()
+                            let old_ned_id_input = operation_values(&entry, "old-ned-id")
+                                .first()
+                                .map(nos_data::value::DataValue::canonical_form)
+                                .ok_or_else(|| {
+                                    unconnected_operation_error(
+                                        "old-ned-id is required for bulk migration",
+                                    )
+                                })?;
+                            let old_ned_id = self.server.canonical_ned_id(&old_ned_id_input)?;
+                            let selected = operation_values(&entry, "device")
+                                .into_iter()
+                                .filter_map(|value| DeviceId::new(&value.canonical_form()).ok())
+                                .collect::<Vec<_>>();
+                            if selected.is_empty() {
+                                Inventory::on(&self.server.store)
+                                    .list_entries()
+                                    .map_err(|error| NorthError::Device(Box::new(error)))?
+                                    .into_iter()
+                                    .filter_map(|record| {
+                                        let current = Inventory::on(&self.server.store)
+                                            .ned_id(&record.id)
+                                            .ok()
+                                            .flatten()?;
+                                        (current == old_ned_id).then_some(record.id)
+                                    })
+                                    .collect()
+                            } else {
+                                for selected_id in &selected {
+                                    let current = Inventory::on(&self.server.store)
+                                        .ned_id(selected_id)
+                                        .map_err(|error| NorthError::Device(Box::new(error)))?;
+                                    if current.as_deref() != Some(old_ned_id.as_str()) {
+                                        return Err(unconnected_operation_error(
+                                            "old-ned-id does not match a selected device",
+                                        ));
                                     }
-                                }),
-                            });
+                                }
+                                selected
+                            }
+                        };
+                        let mut report = nos_devices::migration::MigrationReport {
+                            modified_paths: Vec::new(),
+                            affected_services: Vec::new(),
+                            info: None,
+                            dry_run: has_flag("dry-run"),
+                            migrate_result: Vec::new(),
+                        };
+                        for id in ids {
+                            let result = self
+                                .server
+                                .migrate_device(
+                                    &id,
+                                    &new_ned_id,
+                                    has_flag("dry-run"),
+                                    has_flag("no-networking"),
+                                    has_flag("verbose"),
+                                    &identity.name,
+                                )
+                                .await?;
+                            report.modified_paths.extend(result.modified_paths);
+                            report.affected_services.extend(result.affected_services);
+                            report
+                                .migrate_result
+                                .push(nos_devices::migration::MigrationDeviceResult {
+                                    device: id.to_string(),
+                                    result: true,
+                                    info: result.info.unwrap_or_else(|| {
+                                        if has_flag("dry-run") {
+                                            "dry-run".to_owned()
+                                        } else {
+                                            "migrated".to_owned()
+                                        }
+                                    }),
+                                });
+                        }
+                        report.affected_services.sort();
+                        report.affected_services.dedup();
+                        report.info = (!has_flag("dry-run"))
+                            .then(|| "affected services should be re-deployed".to_owned());
+                        action_result_migrate(&entry, &report)
                     }
-                    report.affected_services.sort();
-                    report.affected_services.dedup();
-                    report.info = (!has_flag("dry-run"))
-                        .then(|| "affected services should be re-deployed".to_owned());
-                    action_result_migrate(&entry, &report)
-                }
-                "sync-to" => Err(unconnected_operation_error("sync-to : no J1-J3 command")),
-                _ => {
-                    if let Some(out) = self.execute_adapter_action(id.as_ref(), &entry).await? {
-                        return Ok(out);
+                    "sync-to" => Err(unconnected_operation_error("sync-to : no J1-J3 command")),
+                    _ => {
+                        if let Some(out) = self.execute_adapter_action(id.as_ref(), &entry).await? {
+                            return Ok(out);
+                        }
+                        if let Some(out) = self.execute_python_action(&identity, &entry).await? {
+                            return Ok(out);
+                        }
+                        Err(unconnected_operation_error("RPC/action not connected"))
                     }
-                    if let Some(out) = self.execute_python_action(&identity, &entry).await? {
-                        return Ok(out);
-                    }
-                    Err(unconnected_operation_error("RPC/action not connected"))
                 }
             }
+            .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
         })
     }
 
@@ -5058,6 +5126,40 @@ impl nos_north::tls::Core for ServerCore {
             let outcome = self
                 .generate_profile_internal(&identity, device, options)
                 .await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn cli_host_name(&self) -> Option<&str> {
+        self.cli_host_name.as_deref()
+    }
+
+    fn preview_plan(
+        &self,
+        identity: &nos_north::tls::Identity,
+        plan: &nos_north::tls::NorthPlan,
+        format: nos_north::tls::DryRunPreviewFormat,
+    ) -> nos_north::tls::FutureCore<'_, Option<Vec<nos_north::tls::DeviceDryRun>>> {
+        let identity = identity.clone();
+        let plan = plan.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.preview_plan_internal(&identity, &plan, format).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn manage_service(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::ServiceRequest,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::DeviceResult> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.manage_internal_service(&identity, request).await;
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
@@ -7383,6 +7485,7 @@ pub struct Server {
     rule_permissions: std::sync::OnceLock<Arc<dyn nos_txn::rules::PermissionControl>>,
     adapters: Option<AdaptersRuntime>,
     profiles: ProfileRegistry,
+    rejected_profiles: BTreeMap<String, String>,
     profiles_dir: PathBuf,
     cache: CacheSchemas,
     schemas: Mutex<SchemasState>,
@@ -7933,11 +8036,13 @@ impl Server {
             nos_devices::alarms::AlarmTable::open(Arc::clone(&store), j7.alarms)
                 .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
         );
-        let profiles = load_server_profiles_with_levels(
+        let loaded_profiles = inspect_server_profiles_with_levels(
             &configuration.profiles,
             admit_community_profiles,
             support_levels,
         )?;
+        let profiles = loaded_profiles.registry;
+        let rejected_profiles = loaded_profiles.rejected;
         let cache = CacheSchemas::new(configuration.cache_schemas.clone())
             .context("initializing the model cache")?;
         let services_registry = Arc::new(ServicePointRegistry::new());
@@ -7955,7 +8060,8 @@ impl Server {
         }
         drop(service_profiles);
         let nano_callbacks = Arc::new(nos_services::nano::NanoCallbackRegistry::new());
-        let packages = if configuration.packages.is_some() || configuration.substitute.is_some() {
+        let mut packages = if configuration.packages.is_some() || configuration.substitute.is_some()
+        {
             load_services_with_nano(
                 configuration,
                 &services_registry,
@@ -7965,6 +8071,21 @@ impl Server {
         } else {
             Vec::new()
         };
+        for extra_folder in &configuration.package_paths {
+            if configuration.packages.as_ref() != Some(extra_folder) && extra_folder.is_dir() {
+                let extra_cfg = Configuration {
+                    packages: Some(extra_folder.clone()),
+                    yang_file_max_mib: configuration.yang_file_max_mib,
+                    ..Configuration::default()
+                };
+                packages.extend(load_services_with_nano(
+                    &extra_cfg,
+                    &services_registry,
+                    &nano_callbacks,
+                    &schemas_services,
+                )?);
+            }
+        }
         let nano_engine = build_nano_engine(&schemas_services, &nano_callbacks);
         let adapters = configuration
             .adapters
@@ -7982,6 +8103,7 @@ impl Server {
             rule_permissions: std::sync::OnceLock::new(),
             adapters,
             profiles,
+            rejected_profiles,
             profiles_dir: configuration.profiles.clone(),
             cache,
             schemas: Mutex::new(SchemasState::default()),
@@ -8293,7 +8415,7 @@ impl Server {
                 .store
                 .commit_number_annex(&key)
                 .map_err(|_| source_error("a service data version cannot be read"))?;
-            if version != Some(number) {
+            if version.is_some_and(|v| v > number) {
                 continue;
             }
             let Some(bytes) = self
@@ -8326,7 +8448,8 @@ impl Server {
     }
 
     /// Rule registry and evaluation context for the application of `plan`, when rules are in
-    /// force. Every device of the plan gets a default context (direct commit).
+    /// force. Every device of the plan receives its stored base configuration, contact IP and
+    /// profile family so `$management`, vendor patterns and mass-deletion percentages resolve.
     fn with_security_rules<'a, C: nos_connect::netconf_client::Connector>(
         &'a self,
         context: TransactionContext<'a, C>,
@@ -8336,14 +8459,24 @@ impl Server {
         let Some(registry) = self.rules.as_ref() else {
             return context;
         };
+        let inventory = Inventory::on(&self.store);
         let devices = plan
             .devices
             .iter()
             .map(|device| {
-                (
-                    device.plan.device.clone(),
-                    nos_txn::rules::DeviceContext::default(),
-                )
+                let id = &device.plan.device;
+                let mut dev_ctx = nos_txn::rules::DeviceContext::default();
+                if let Ok(Some(record)) = inventory.obtain(id) {
+                    dev_ctx.contact_address = record.host.parse::<std::net::IpAddr>().ok();
+                    if let Some(profile) = self.profiles.obtain(&record.profile) {
+                        dev_ctx.family = profile.family.clone();
+                    }
+                }
+                if let Ok(Some(stored)) = self.store.read_config(id, device.plan.desired.schema()) {
+                    dev_ctx.base_size = stored.tree.size();
+                    dev_ctx.config_base = Some(stored.tree);
+                }
+                (id.clone(), dev_ctx)
             })
             .collect();
         context.with_rules(
@@ -9406,21 +9539,55 @@ impl Server {
             })
     }
 
-    /// Counts the persisted instances whose schema resolves the service point.
+    /// Counts the persisted instances whose schema resolves the service point (both classic
+    /// FASTMAP memory annexes and nano-service data annexes, deduplicated by instance path).
     pub fn active_service_instances(&self) -> Result<BTreeMap<String, f64>> {
+        let mut seen = BTreeSet::new();
         let mut counts = BTreeMap::new();
-        for key in self.store.annex_keys(MEMORY_ANNEX_PREFIX)? {
-            let Some(text) = key.strip_prefix(MEMORY_ANNEX_PREFIX) else {
-                continue;
-            };
-            let path = nos_data::path::DataPath::parse(text)
-                .with_context(|| format!("invalid instance path in the annex {key}"))?;
-            let instance = IdInstance::from_path(&path);
-            if let Some(point) = self.point_instance(&instance) {
-                *counts.entry(point).or_insert(0.0) += 1.0;
+        for prefix in [MEMORY_ANNEX_PREFIX, DATA_ANNEX_PREFIX] {
+            for key in self.store.annex_keys(prefix)? {
+                let Some(text) = key.strip_prefix(prefix) else {
+                    continue;
+                };
+                if !seen.insert(text.to_owned()) {
+                    continue;
+                }
+                let path = nos_data::path::DataPath::parse(text)
+                    .with_context(|| format!("invalid instance path in the annex {key}"))?;
+                let instance = IdInstance::from_path(&path);
+                if let Some(point) = self.point_instance(&instance) {
+                    *counts.entry(point).or_insert(0.0) += 1.0;
+                }
             }
         }
         Ok(counts)
+    }
+
+    /// Integer active service instance counts per service point for the live Prometheus exporter.
+    pub fn active_service_instances_counts(&self) -> BTreeMap<String, u64> {
+        let mut seen = BTreeSet::new();
+        let mut counts = BTreeMap::new();
+        for prefix in [MEMORY_ANNEX_PREFIX, DATA_ANNEX_PREFIX] {
+            let Ok(keys) = self.store.annex_keys(prefix) else {
+                continue;
+            };
+            for key in keys {
+                let Some(text) = key.strip_prefix(prefix) else {
+                    continue;
+                };
+                if !seen.insert(text.to_owned()) {
+                    continue;
+                }
+                let Ok(path) = nos_data::path::DataPath::parse(text) else {
+                    continue;
+                };
+                let instance = IdInstance::from_path(&path);
+                if let Some(point) = self.point_instance(&instance) {
+                    *counts.entry(point).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
     }
 
     fn instances_by_package(
@@ -10105,6 +10272,11 @@ impl Server {
                 }
             }
         }
+        for name in preloaded_base.keys() {
+            if !base_configs.contains_key(name) {
+                working_configs.remove(name);
+            }
+        }
         Ok(plan)
     }
 
@@ -10180,7 +10352,35 @@ impl Server {
             plan.merge_device_candidate(name.to_owned(), base, candidate)
                 .map_err(|e| NorthError::Service(Box::new(e)))?;
         }
-        Ok((plan, None, schema, freshness, guard))
+        let transaction = if plan.targets().is_empty() {
+            None
+        } else {
+            let mut stored = nos_services::memory::plan_annexes(&plan)
+                .map_err(|e| NorthError::Service(Box::new(e)))?;
+            if let Some(bytes) = server_config_override {
+                Self::merge_service_annexes(
+                    &mut stored,
+                    &AnnexesService {
+                        writes: vec![nos_services::memory::MemoryAnnex {
+                            key: SERVER_CONFIG_ANNEX_KEY.to_owned(),
+                            bytes: bytes.to_vec(),
+                        }],
+                        removals: Vec::new(),
+                    },
+                );
+            }
+            Some(
+                cycle
+                    .schedule(
+                        &plan,
+                        self,
+                        &OptionsTransaction::new_items("nos-server", "service"),
+                        &stored,
+                    )
+                    .map_err(|e| NorthError::Service(Box::new(e)))?,
+            )
+        };
+        Ok((plan, transaction, schema, freshness, guard))
     }
 
     /// Plans several service requests as one cycle: one data view, one lock set, one plan and, when
@@ -10391,15 +10591,24 @@ impl Server {
         Ok((final_differences, final_targets))
     }
 
-    /// Computes a dry-run preview of a mixed commit (classic services, nano-services, server
-    /// configuration, and direct device edits) without mutating any store, device, or engine state.
-    pub(super) async fn preview_mixed_commit(
+    /// Computes the validated final per-device differences and target trees of a mixed commit
+    /// without mutating any store, device, or engine state.
+    async fn compute_mixed_preview_parts(
         &self,
         requests: &[nos_north::commands::ServiceRequest],
         server_config_override: Option<&[u8]>,
         server_schema: Option<&Arc<YangContext>>,
         candidate_targets: &[(DeviceId, DataTree)],
-    ) -> Result<(String, bool, Vec<DeviceId>), NorthError> {
+    ) -> Result<
+        (
+            BTreeMap<String, nos_data::diff::Difference>,
+            DevicesState,
+            bool,
+            String,
+            bool,
+        ),
+        NorthError,
+    > {
         let (classic_groups, nano_requests) = self.partition_service_requests(requests)?;
         let candidate_map: BTreeMap<String, &DataTree> = candidate_targets
             .iter()
@@ -10543,6 +10752,65 @@ impl Server {
             })?;
         }
 
+        Ok((
+            final_differences,
+            final_targets,
+            classic_memory_modified,
+            nano_text,
+            !nano_requests.is_empty(),
+        ))
+    }
+
+    /// Computes structured per-device [`Plan`]s for all equipment touched by a mixed service
+    /// commit without mutating store or engine state.
+    pub(super) async fn preview_mixed_device_plans(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+        candidate_targets: &[(DeviceId, DataTree)],
+    ) -> Result<Vec<Plan>, NorthError> {
+        let (_, final_targets, _, _, _) = self
+            .compute_mixed_preview_parts(
+                requests,
+                server_config_override,
+                server_schema,
+                candidate_targets,
+            )
+            .await?;
+        let mut plans = Vec::with_capacity(final_targets.len());
+        for (name, target) in final_targets {
+            let id = DeviceId::new(&name).map_err(|e| NorthError::Usage {
+                message: e.to_string(),
+            })?;
+            let plan = self
+                .compute_plan(&id, ModificationTarget::Wanted(target))
+                .await?;
+            if !plan.is_empty() {
+                plans.push(plan);
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Computes a dry-run preview of a mixed commit (classic services, nano-services, server
+    /// configuration, and direct device edits) without mutating any store, device, or engine state.
+    pub(super) async fn preview_mixed_commit(
+        &self,
+        requests: &[nos_north::commands::ServiceRequest],
+        server_config_override: Option<&[u8]>,
+        server_schema: Option<&Arc<YangContext>>,
+        candidate_targets: &[(DeviceId, DataTree)],
+    ) -> Result<(String, bool, Vec<DeviceId>), NorthError> {
+        let (final_differences, final_targets, classic_memory_modified, nano_text, has_nano) = self
+            .compute_mixed_preview_parts(
+                requests,
+                server_config_override,
+                server_schema,
+                candidate_targets,
+            )
+            .await?;
+
         let touched_devices = final_targets
             .keys()
             .map(|name| {
@@ -10593,7 +10861,7 @@ impl Server {
         }
         let empty = preview_plan.is_empty()
             && !classic_memory_modified
-            && nano_requests.is_empty()
+            && !has_nano
             && server_config_override.is_none();
         Ok((text, empty, touched_devices))
     }
@@ -11391,11 +11659,44 @@ impl Server {
     }
 }
 
+/// Validates every `<profile>/profil.yaml` inside `directory`, returning an error naming the
+/// first broken profile file if any fails validation. Community policy is not enforced here.
+pub fn verify_server_profiles_directory(directory: &std::path::Path) -> Result<()> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    let empty = std::collections::BTreeMap::new();
+    let inspected = inspect_server_profiles_with_levels(directory, true, &empty)?;
+    if let Some((path, reason)) = inspected.invalid.into_iter().next() {
+        anyhow::bail!(
+            "invalid device profile {} : {reason}",
+            path.join("profil.yaml").display()
+        );
+    }
+    Ok(())
+}
+
+struct LoadedProfiles {
+    registry: ProfileRegistry,
+    rejected: std::collections::BTreeMap<String, String>,
+    invalid: std::collections::BTreeMap<PathBuf, String>,
+}
+
+#[cfg(test)]
 fn load_server_profiles_with_levels(
     directory: &std::path::Path,
     admit_community_profiles: bool,
     support_levels: &std::collections::BTreeMap<String, String>,
 ) -> Result<ProfileRegistry> {
+    inspect_server_profiles_with_levels(directory, admit_community_profiles, support_levels)
+        .map(|loaded| loaded.registry)
+}
+
+fn inspect_server_profiles_with_levels(
+    directory: &std::path::Path,
+    admit_community_profiles: bool,
+    support_levels: &std::collections::BTreeMap<String, String>,
+) -> Result<LoadedProfiles> {
     let entries = std::fs::read_dir(directory)
         .with_context(|| format!("reading the profiles directory {}", directory.display()))?;
     let mut paths = Vec::new();
@@ -11409,37 +11710,48 @@ fn load_server_profiles_with_levels(
     }
     paths.sort();
     let mut registry = ProfileRegistry::new();
+    let mut rejected = std::collections::BTreeMap::new();
+    let mut invalid = std::collections::BTreeMap::new();
     let ned_id_default = DeviceProfile::from_yaml(
         "name: nos-ned-id-default\nbrand: generic\nmodel: NETCONF NED\nfamily: netconf\nsupport_level: communautaire\nrecognition: [\"nos:internal:ned-id-default\"]\nmodules: { source: get-schema, departure: [ietf-netconf] }\ntarget_datastore: candidate\nacquire_lock: true\nvalidate_before_commit: true\nread_filters: ['<config/>']\n",
     )
     .context("building the default profile for NETCONF NED identities")?;
     registry.add(ned_id_default)?;
     for path in paths {
+        let folder_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
         let outcome = nos_connect::profile::DeviceProfile::do_load(&path).and_then(|profile| {
-            if path.file_name().and_then(|name| name.to_str()) != Some(profile.name.as_str()) {
+            if folder_name.as_deref() != Some(profile.name.as_str()) {
                 return Err(nos_connect::errors::ConnectionError::InvalidProfile {
                     path_or_name: path.display().to_string(),
                     line: None,
-                    field: Some("nom".to_owned()),
+                    field: Some("name".to_owned()),
                     reason: "the folder must carry the profile name".to_owned(),
                 });
             }
             let name = profile.name.clone();
             let registry_level = support_levels.get(&name).map(String::as_str);
             let community = registry_level
-                .map(|level| level == "communautaire")
+                .map(|level| level == "communautaire" || level == "community")
                 .unwrap_or(
                     profile.support_level
                         == nos_connect::profile::SupportLevel::Community,
                 );
             let level = match registry_level {
-                Some("certifie") => "hardware-validated",
-                Some("simulateur") => "tested on simulator",
-                Some("communautaire") => "community, not verified",
+                Some("certifie" | "certified") => "hardware-validated",
+                Some("simulateur" | "simulator") => "tested on simulator",
+                Some("communautaire" | "community") => "community, not verified",
                 _ => profile.support_level.label(),
             };
             if !admit_community_profiles && community {
                 tracing::warn!(profile = %name, support_level = level, "community profile ignored according to the configured policy");
+                rejected.insert(
+                    name,
+                    "community profiles are disabled by configuration (admit_community_profiles: false)"
+                        .to_owned(),
+                );
                 return Ok(());
             }
             registry.add(profile)?;
@@ -11447,10 +11759,19 @@ fn load_server_profiles_with_levels(
             Ok(())
         });
         if let Err(error) = outcome {
-            tracing::error!(path = %path.display(), error = %error, "device profile ignored");
+            let reason = error.to_string();
+            tracing::error!(path = %path.display(), error = %reason, "device profile ignored");
+            if let Some(name) = folder_name {
+                rejected.insert(name, reason.clone());
+            }
+            invalid.insert(path, reason);
         }
     }
-    Ok(registry)
+    Ok(LoadedProfiles {
+        registry,
+        rejected,
+        invalid,
+    })
 }
 
 fn load_memory_store(store: &Store) -> Result<ServiceMemory> {
@@ -12931,7 +13252,17 @@ impl ServicesEngine for Server {
             let memory = self
                 .memory_service()
                 .map_err(|e| NorthError::Service(Box::new(e)))?;
-            let instance = find_instance_by_key(&memory, point, key, &self.schemas_services)
+            let instance = memory
+                .instances()
+                .into_iter()
+                .find(|candidate| {
+                    self.point_instance(candidate).as_deref() == Some(point)
+                        && candidate
+                            .path()
+                            .ok()
+                            .is_some_and(|p| instance_key_matches(&p, key))
+                })
+                .or_else(|| find_instance_by_key(&memory, point, key, &self.schemas_services))
                 .ok_or_else(|| NorthError::Usage {
                     message: "unknown service instance".to_owned(),
                 })?;
@@ -13108,33 +13439,43 @@ fn find_instance_by_key(
     key: &str,
     schemas: &SchemaServices,
 ) -> Option<IdInstance> {
+    let devices = schemas
+        .by_device
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let packages = schemas
+        .by_package
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     memory.instances().into_iter().find(|instance| {
         let Ok(path) = instance.path() else {
             return false;
         };
-        let Some(step) = path.steps().first() else {
+        if !instance_key_matches(&path, key) {
             return false;
-        };
-        let Some(module) = step.module.as_deref() else {
-            return false;
-        };
-        let devices = schemas
-            .by_device
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let packages = schemas
-            .by_package
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let good_point = devices.values().chain(packages.values()).any(|schema| {
-            schema
-                .node(&format!("/{module}:{}", step.name))
-                .ok()
-                .and_then(|node| node.service_point())
-                .as_deref()
-                == Some(point)
-        });
-        good_point && instance_key_matches(&path, key)
+        }
+        devices.values().chain(packages.values()).any(|schema| {
+            (0..path.steps().len()).any(|end| {
+                let schema_path = nos_data::path::DataPath::from_steps(
+                    path.steps()[..=end]
+                        .iter()
+                        .map(|step| {
+                            nos_data::path::Step::new_value(
+                                step.module.as_deref(),
+                                &step.name,
+                                nos_data::path::Predicate::NoneValue,
+                            )
+                        })
+                        .collect(),
+                );
+                schema
+                    .node(&schema_path.to_string())
+                    .ok()
+                    .and_then(|node| node.service_point())
+                    .as_deref()
+                    == Some(point)
+            })
+        })
     })
 }
 
@@ -15044,13 +15385,20 @@ impl Server {
         Ok(&runtime.shared)
     }
 
-    /// Refuses a device whose profile needs an adapter package the server does not have.
+    /// Refuses a device whose profile was rejected at load time or needs an adapter package the
+    /// server does not have.
     fn check_adapter_profile(
         &self,
         device: &DeviceId,
         profile: &str,
     ) -> Result<(), Box<DeviceError>> {
         let Some(found) = self.profiles.obtain(profile) else {
+            if let Some(reason) = self.rejected_profiles.get(profile) {
+                return Err(Box::new(DeviceError::IncompatibleProfile {
+                    device: device.clone(),
+                    reason: format!("profile '{profile}' cannot be used: {reason}"),
+                }));
+            }
             return Ok(());
         };
         if let Some(settings) = adapter_settings(found) {
@@ -21742,5 +22090,598 @@ mod tests {
         let rendered = settings.settings.to_string();
         assert!(rendered.contains("openconfig"), "{rendered}");
         assert!(rendered.contains("/interfaces"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn candidate_read_does_not_materialize_entry_and_cli_host_name_is_exposed() {
+        use nos_north::tls::{Core, Datastore, NorthboundTarget, ReadVersion};
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("user variable");
+        let secret = std::env::var(var_p).expect("secret variable");
+        let sim = start_nokia_simulator(&user, &secret).await;
+        let folder = folder_test("candidate-read-clean");
+
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: folder.join("data"),
+                cache_schemas: folder.join("cache"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+        let dev_id = DeviceId::new("r1").expect("device id");
+        server
+            .add_device(
+                Device::new(
+                    "r1",
+                    "127.0.0.1",
+                    "nokia-sros",
+                    nos_devices::inventory::CredentialsSource::Environment {
+                        user: var_u.to_owned(),
+                        password: var_p.to_owned(),
+                    },
+                    &sim.fingerprint_host_key(),
+                )
+                .expect("device")
+                .with_port(sim.address().port()),
+                "alice",
+            )
+            .await
+            .expect("device added");
+        server.sync_from(&dev_id, "alice").await.expect("r1 synced");
+
+        let schema = Arc::new(
+            crate::server_schema::build(
+                Some(&nos_compat::ncs_models::NcsModelSource::embedded()),
+                &[],
+            )
+            .expect("server schema")
+            .schema,
+        );
+        let core = ServerCore::new(Arc::clone(&server), schema)
+            .with_cli_host_name(Some("nos-edge-gw".to_owned()));
+        assert_eq!(Core::cli_host_name(&core), Some("nos-edge-gw"));
+
+        let alice = identity_cli_test("alice");
+        let target = NorthboundTarget::Device {
+            id: dev_id.clone(),
+            path: nos_data::path::DataPath::root(),
+        };
+        let read_tree = core
+            .read_config(&alice, Datastore::Candidate, &target, ReadVersion::Current)
+            .await
+            .expect("candidate read")
+            .expect("tree returned");
+        assert!(read_tree.size() > 0);
+        assert!(
+            !core
+                .candidate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&dev_id),
+            "reading Datastore::Candidate must not insert an entry into self.candidate"
+        );
+
+        sim.stop().await;
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn service_augmenting_ncs_services_supports_native_preview_untouched_devices_day2_rpcs_and_git_snapshot()
+     {
+        use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+        use nos_data::value::DataValue;
+        use nos_north::tls::{
+            Core, DryRunPreviewFormat, NorthCommitOptions, NorthboundModification,
+            ServiceRequest as NorthServiceRequest,
+        };
+
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("user variable defined");
+        let secret = std::env::var(var_p).expect("secret variable defined");
+        let sim1 = start_nokia_simulator(&user, &secret).await;
+        let sim2 = start_nokia_simulator(&user, &secret).await;
+        let folder = folder_test("lot5-ncs-service-ops");
+
+        let pkg_root = folder.join("packages");
+        let pkg_yang = pkg_root.join("vpn-pkg").join("src").join("yang");
+        std::fs::create_dir_all(&pkg_yang).expect("pkg yang dir");
+        std::fs::write(
+            pkg_root.join("vpn-pkg").join("package-meta-data.xml"),
+            "<ncs-package xmlns=\"http://tail-f.com/ns/ncs-packages\"><name>vpn-pkg</name><package-version>1.0</package-version></ncs-package>",
+        )
+        .expect("package metadata");
+        let yang_service = r#"module vpn-pkg {
+            yang-version 1.1;
+            namespace "urn:lot5:vpn";
+            prefix vp;
+            import tailf-ncs { prefix ncs; }
+            augment "/ncs:services" {
+                list vpn {
+                    key "name";
+                    ncs:servicepoint "vpn-service";
+                    leaf name { type string; }
+                }
+            }
+        }"#;
+        let yang_file = pkg_yang.join("vpn-pkg.yang");
+        std::fs::write(&yang_file, yang_service).expect("service yang written");
+
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: folder.join("data"),
+                cache_schemas: folder.join("cache"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                packages: Some(pkg_root.clone()),
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+
+        for (name, sim) in [("r1", &sim1), ("r2", &sim2)] {
+            let port = sim.address().port().to_string();
+            let fp = sim.fingerprint_host_key();
+            let (code, _, errors) = execute_without_secret(
+                &[
+                    "device",
+                    name,
+                    "add",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port,
+                    "--profile",
+                    "nokia-sros",
+                    "--host-fingerprint",
+                    &fp,
+                    "--var-user",
+                    var_u,
+                    "--var-password",
+                    var_p,
+                ],
+                &server,
+                &secret,
+            )
+            .await;
+            assert_eq!(code, ExitCode::Success, "{errors}");
+            let (code, _, errors) =
+                execute_without_secret(&["device", name, "sync-from"], &server, &secret).await;
+            assert_eq!(code, ExitCode::Success, "{errors}");
+        }
+
+        let effect = nos_services::template::evaluation::DeviceEffect {
+            device: "r1".to_owned(),
+            path: nos_data::path::DataPath::parse(
+                "/nokia-conf:configure/nokia-conf:system/nokia-conf:name",
+            )
+            .expect("path"),
+            operation: nos_services::template::OperationTemplate::Replacement,
+            value: Some(DataValue::Chain("sr-lot5".to_owned())),
+            insertion: None,
+        };
+        server
+            .services_registry
+            .record(
+                "vpn-service",
+                Implementation::Callback(Arc::new(DeviceFixtureCallback { effect })),
+            )
+            .expect("callback registered");
+
+        // OP-BUG-05: `compute_service(..., PreviewFormat::Native, false)` must schedule a PlanTransaction!
+        let create_req = nos_north::commands::ServiceRequest::Create {
+            point: "vpn-service".to_owned(),
+            data_xml: "<services xmlns=\"http://tail-f.com/ns/ncs\"><vpn xmlns=\"urn:lot5:vpn\"><name>v1</name></vpn></services>".to_owned(),
+        };
+        let native_proj = server
+            .compute_service(
+                &create_req,
+                nos_services::preview::PreviewFormat::Native,
+                false,
+            )
+            .await
+            .expect("Native service preview must succeed");
+        assert!(!native_proj.empty);
+        assert!(native_proj.fingerprint.is_some());
+        assert!(native_proj.text.contains("sr-lot5"), "{}", native_proj.text);
+        assert!(
+            !native_proj.text.contains("r2"),
+            "untouched device r2 must not appear in preview: {}",
+            native_proj.text
+        );
+
+        let served = crate::server_schema::build(
+            Some(&nos_compat::ncs_models::NcsModelSource::embedded()),
+            &[crate::server_schema::PackageYang {
+                package: "vpn-pkg".to_owned(),
+                files: vec![yang_file],
+            }],
+        )
+        .expect("served schema built");
+        let server_schema = Arc::new(served.schema);
+        let core = ServerCore::new(Arc::clone(&server), Arc::clone(&server_schema));
+        let alice = identity_cli_test("alice");
+
+        // OP-BUG-07 & OP-BUG-18: Northbound service write plan excludes untouched r2 and supports
+        // structured `preview_plan` in both Native and Xml without consuming the plan.
+        let wanted_service_tree = nos_data::codec_xml::decoder_xml(
+            &server_schema,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><services xmlns="http://tail-f.com/ns/ncs"><vpn xmlns="urn:lot5:vpn"><name>v1</name></vpn></services></data>"#,
+            &nos_data::codec_xml::DecodingOptions::default(),
+        )
+        .expect("service tree decoded");
+        let north_plan = Core::prepare_plan(
+            &core,
+            &alice,
+            vec![NorthboundModification {
+                device: None,
+                target: ModificationTarget::Wanted(wanted_service_tree),
+            }],
+        )
+        .await
+        .expect("northbound service plan computed");
+        assert!(!north_plan.empty);
+        assert_eq!(north_plan.devices, vec![DeviceId::new("r1").expect("r1")]);
+
+        let dry_native =
+            Core::preview_plan(&core, &alice, &north_plan, DryRunPreviewFormat::Native)
+                .await
+                .expect("native preview_plan")
+                .expect("structured preview supported");
+        assert_eq!(dry_native.len(), 1);
+        assert_eq!(dry_native[0].name, "r1");
+        assert!(
+            dry_native[0].data.contains("sr-lot5"),
+            "{}",
+            dry_native[0].data
+        );
+
+        let dry_xml = Core::preview_plan(&core, &alice, &north_plan, DryRunPreviewFormat::Xml)
+            .await
+            .expect("xml preview_plan")
+            .expect("structured xml preview supported");
+        assert_eq!(dry_xml.len(), 1);
+        assert_eq!(dry_xml[0].name, "r1");
+        assert!(
+            dry_xml[0]
+                .data
+                .starts_with("<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">"),
+            "{}",
+            dry_xml[0].data
+        );
+
+        // Plan was NOT consumed by `preview_plan`: `apply_plan` commits cleanly!
+        let commit_res = Core::apply_plan(
+            &core,
+            &alice,
+            &north_plan,
+            &NorthCommitOptions::new_items("restconf PUT /tailf-ncs:services"),
+        )
+        .await
+        .expect("service commit applied");
+        assert!(commit_res.version.is_some());
+
+        // OP-BUG-15.b: Live instance counts resolve `/tailf-ncs:services/vpn[name='v1']`.
+        assert_eq!(
+            server.active_service_instances_counts().get("vpn-service"),
+            Some(&1)
+        );
+
+        // OP-BUG-17: `modifications_service` resolves `/tailf-ncs:services/vpn[name='v1']`!
+        let mods = server
+            .modifications_service(
+                "vpn-service",
+                "v1",
+                false,
+                nos_services::preview::FormatModifications::Cli,
+            )
+            .await
+            .expect("get-modifications must find /ncs:services instance");
+        assert!(mods.contains("sr-lot5"), "{mods}");
+
+        // OP-BUG-08.c: `Core::manage_service` + YANG RPCs (`service-check-sync`, `service-get-modifications`, `service-redeploy`).
+        let sync_res = Core::manage_service(
+            &core,
+            &alice,
+            NorthServiceRequest::CheckSync {
+                point: "vpn-service".to_owned(),
+                key: "v1".to_owned(),
+            },
+        )
+        .await
+        .expect("manage_service check-sync");
+        assert!(sync_res.succeeded && sync_res.text.contains("in-sync: true"));
+
+        let redeploy_dry = Core::manage_service(
+            &core,
+            &alice,
+            NorthServiceRequest::Redeploy {
+                point: "vpn-service".to_owned(),
+                key: "v1".to_owned(),
+                dry_run: true,
+            },
+        )
+        .await
+        .expect("manage_service redeploy dry-run");
+        assert!(redeploy_dry.succeeded);
+
+        let build_rpc = |rpc_name: &str, extra: Vec<(&str, DataValue)>| {
+            let op_path = nos_data::path::DataPath::parse(&format!("/nos-server:{rpc_name}"))
+                .expect("rpc path");
+            let rpc_node = server_schema
+                .node(&op_path.to_string())
+                .expect("rpc schema");
+            let input_node = rpc_node
+                .children()
+                .into_iter()
+                .find(|n| n.kind() == nos_yang::schema::NodeKind::Entry)
+                .expect("input schema");
+            let leaf_id = |name: &str| {
+                input_node
+                    .children()
+                    .into_iter()
+                    .find(|n| n.name() == name)
+                    .expect("input leaf")
+                    .id()
+            };
+            let mut nodes = vec![
+                NodeOperation::Leaf {
+                    node: leaf_id("point"),
+                    value: DataValue::Chain("vpn-service".to_owned()),
+                },
+                NodeOperation::Leaf {
+                    node: leaf_id("key"),
+                    value: DataValue::Chain("v1".to_owned()),
+                },
+            ];
+            for (k, v) in extra {
+                nodes.push(NodeOperation::Leaf {
+                    node: leaf_id(k),
+                    value: v,
+                });
+            }
+            OperationTree {
+                schema: Arc::clone(&server_schema),
+                operation: op_path,
+                direction: OperationDirection::Entry,
+                nodes,
+            }
+        };
+
+        let check_out = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            build_rpc("service-check-sync", Vec::new()),
+        )
+        .await
+        .expect("service-check-sync rpc")
+        .expect("rpc output");
+        assert_eq!(check_out.nodes.len(), 2);
+
+        let mods_out = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            build_rpc("service-get-modifications", Vec::new()),
+        )
+        .await
+        .expect("service-get-modifications rpc")
+        .expect("rpc output");
+        assert_eq!(mods_out.nodes.len(), 1);
+
+        let redeploy_out = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            build_rpc(
+                "service-redeploy",
+                vec![("dry-run", DataValue::Boolean(false))],
+            ),
+        )
+        .await
+        .expect("service-redeploy rpc")
+        .expect("rpc output");
+        assert_eq!(redeploy_out.nodes.len(), 1);
+
+        // OP-BUG-16.a: After a subsequent unrelated commit, `git_snapshot` still includes `v1` (`version <= number`).
+        let later_commit = server
+            .add_device(
+                Device::new(
+                    "r3",
+                    "192.0.2.99",
+                    "nokia-sros",
+                    nos_devices::inventory::CredentialsSource::Environment {
+                        user: var_u.to_owned(),
+                        password: var_p.to_owned(),
+                    },
+                    "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                )
+                .expect("r3"),
+                "alice",
+            )
+            .await
+            .expect("r3 added");
+        let (snap, _, _) = server
+            .git_snapshot(later_commit)
+            .expect("git snapshot at later commit");
+        assert!(
+            snap.tree
+                .services
+                .keys()
+                .any(|svc| svc.type_service == "vpn" && svc.instance == "v1"),
+            "service instance written at earlier commit must remain in snapshot: {:?}",
+            snap.tree.services.keys().collect::<Vec<_>>()
+        );
+
+        sim1.stop().await;
+        sim2.stop().await;
+        drop(core);
+        drop(server);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[tokio::test]
+    async fn rejected_profiles_explain_cause_and_security_rules_receive_real_device_context() {
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("user variable");
+        let secret = std::env::var(var_p).expect("secret variable");
+        let sim = start_nokia_simulator(&user, &secret).await;
+        let folder = folder_test("lot5-profiles-and-rules");
+
+        let profiles_dir = folder.join("profiles");
+        let sros_dir = profiles_dir.join("nokia-sros");
+        let comm_dir = profiles_dir.join("comm-router");
+        let broken_dir = profiles_dir.join("broken-router");
+        std::fs::create_dir_all(&sros_dir).expect("sros dir");
+        std::fs::create_dir_all(&comm_dir).expect("comm dir");
+        std::fs::create_dir_all(&broken_dir).expect("broken dir");
+
+        let sros_yaml = include_str!("../../../profils/nokia-sros/profil.yaml");
+        std::fs::write(sros_dir.join("profil.yaml"), sros_yaml).expect("sros written");
+        std::fs::write(
+            comm_dir.join("profil.yaml"),
+            sros_yaml.replace("name: nokia-sros", "name: comm-router"),
+        )
+        .expect("comm written");
+        std::fs::write(
+            broken_dir.join("profil.yaml"),
+            "name: broken-router\nunknown_key: true\n",
+        )
+        .expect("broken written");
+
+        // `verify_server_profiles_directory` catches broken `profil.yaml` files explicitly.
+        let verify_err = format!(
+            "{:#}",
+            verify_server_profiles_directory(&profiles_dir)
+                .expect_err("broken profile must fail directory verification")
+        );
+        assert!(verify_err.contains("broken-router"), "{verify_err}");
+
+        let levels = std::collections::BTreeMap::from([
+            ("nokia-sros".to_owned(), "simulateur".to_owned()),
+            ("comm-router".to_owned(), "communautaire".to_owned()),
+        ]);
+        let j7 =
+            crate::operations_j7::SettingsJ7::from_configuration(&crate::config::ConfigurationJ7 {
+                // Standard rules include `$management` protection and `mass-deletion`; disable only
+                // `$management` here if simulator config has no IP interface matching 127.0.0.1,
+                // while keeping `mass-deletion` active to prove `base_size` is populated!
+                rules: Some(
+                    yaml_serde::from_str("disabled: [management-intouchable]\n")
+                        .expect("rules yaml"),
+                ),
+                ..crate::config::ConfigurationJ7::default()
+            })
+            .expect("j7 settings");
+
+        let server = Server::open_with_j7(
+            &Configuration {
+                data: folder.join("data"),
+                cache_schemas: folder.join("cache"),
+                profiles: profiles_dir,
+                ..Configuration::default()
+            },
+            false,
+            &levels,
+            &j7,
+        )
+        .expect("server opened with j7 rules");
+
+        // Adding a device with a community-disabled or broken profile reports the exact reason!
+        for (bad_profile, expected_reason) in [
+            ("comm-router", "admit_community_profiles: false"),
+            ("broken-router", "broken-router"),
+        ] {
+            let err = server
+                .add_device(
+                    Device::new(
+                        "bad1",
+                        "127.0.0.1",
+                        bad_profile,
+                        nos_devices::inventory::CredentialsSource::Environment {
+                            user: var_u.to_owned(),
+                            password: var_p.to_owned(),
+                        },
+                        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    )
+                    .expect("device"),
+                    "alice",
+                )
+                .await
+                .expect_err("rejected profile must be refused");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(expected_reason),
+                "expected '{expected_reason}' in '{msg}'"
+            );
+        }
+
+        // Add r1 with `nokia-sros`, sync-from, and verify `with_security_rules` populates real DeviceContext!
+        let port = sim.address().port();
+        let fp = sim.fingerprint_host_key();
+        server
+            .add_device(
+                Device::new(
+                    "r1",
+                    "127.0.0.1",
+                    "nokia-sros",
+                    nos_devices::inventory::CredentialsSource::Environment {
+                        user: var_u.to_owned(),
+                        password: var_p.to_owned(),
+                    },
+                    &fp,
+                )
+                .expect("r1")
+                .with_port(port),
+                "alice",
+            )
+            .await
+            .expect("r1 added");
+        server
+            .sync_from(&DeviceId::new("r1").expect("r1"), "alice")
+            .await
+            .expect("r1 synced");
+
+        let r1_id = DeviceId::new("r1").expect("r1");
+        let current = server
+            .read_config(&r1_id, None)
+            .await
+            .expect("read r1")
+            .expect("r1 config present");
+        let mut desired = current.clone();
+        desired
+            .define_text(
+                &nos_data::path::DataPath::parse(
+                    "/nokia-conf:configure/nokia-conf:system/nokia-conf:name",
+                )
+                .expect("path"),
+                "sr-rules-ok",
+            )
+            .expect("set name");
+        let tx_plan = server
+            .schedule_transaction(
+                vec![(r1_id.clone(), ModificationTarget::Wanted(desired))],
+                None,
+                None,
+            )
+            .await
+            .expect("scheduled");
+        let tx_report = server
+            .apply_transaction(&tx_plan, Some(tx_plan.fingerprint), "test j7 ctx", "alice")
+            .await
+            .expect("transaction with J7 rules succeeded");
+        assert!(matches!(
+            tx_report.outcome,
+            nos_txn::transaction::TransactionResult::WasApplied { .. }
+        ));
+
+        sim.stop().await;
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

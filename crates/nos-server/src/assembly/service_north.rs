@@ -1567,4 +1567,359 @@ impl ServerCore {
         }
         Ok(())
     }
+
+    /// Computes a structured per-device dry-run preview (`?dry-run=native` or `?dry-run=xml`)
+    /// without consuming any registered plan from `service_plans`, `multi_plans`, or
+    /// `plans_candidate`.
+    pub(super) async fn preview_plan_internal(
+        &self,
+        _identity: &nos_north::tls::Identity,
+        plan: &NorthPlan,
+        format: nos_north::tls::DryRunPreviewFormat,
+    ) -> Result<Option<Vec<nos_north::tls::DeviceDryRun>>, NorthError> {
+        let service_commit = self.service_commit(&plan.plan.id);
+        let multi_targets = self
+            .multi_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&plan.plan.id)
+            .cloned();
+        let candidate_ids = self
+            .plans_candidate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&plan.plan.id)
+            .cloned();
+        let is_non_device_plan = self
+            .server_config_plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&plan.plan.id)
+            || self
+                .inventory_ned_plans
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&plan.plan.id);
+
+        let mut device_plans: Vec<Plan> = if let Some(commit) = service_commit {
+            self.server
+                .preview_mixed_device_plans(
+                    &commit.requests,
+                    commit.server_config.as_deref(),
+                    Some(&self.schema_server),
+                    &commit.candidate_targets,
+                )
+                .await?
+        } else if let Some(targets) = multi_targets {
+            let mut computed = Vec::with_capacity(targets.len());
+            for (id, target) in targets {
+                let device_plan = self.server.compute_plan(&id, target).await?;
+                if !device_plan.is_empty() {
+                    computed.push(device_plan);
+                }
+            }
+            computed
+        } else if let Some(ids) = candidate_ids {
+            let trees: Vec<(DeviceId, DataTree)> = {
+                let candidates = self
+                    .candidate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                ids.into_iter()
+                    .filter_map(|id| candidates.get(&id).map(|state| (id, state.tree.clone())))
+                    .collect()
+            };
+            let mut computed = Vec::with_capacity(trees.len());
+            for (id, tree) in trees {
+                let device_plan = self
+                    .server
+                    .compute_plan(&id, ModificationTarget::Wanted(tree))
+                    .await?;
+                if !device_plan.is_empty() {
+                    computed.push(device_plan);
+                }
+            }
+            computed
+        } else if is_non_device_plan
+            || plan.empty
+            || plan.devices.is_empty()
+            || plan.plan.is_empty()
+        {
+            Vec::new()
+        } else {
+            vec![plan.plan.clone()]
+        };
+
+        device_plans.sort_by(|a, b| a.device.as_str().cmp(b.device.as_str()));
+        let mut entries = Vec::with_capacity(device_plans.len());
+        for device_plan in device_plans {
+            let data = match format {
+                nos_north::tls::DryRunPreviewFormat::Native => {
+                    nos_north::sensitive::native_text(&device_plan)
+                }
+                nos_north::tls::DryRunPreviewFormat::Xml => {
+                    let inner = nos_data::codec_xml::encoder_edition_xml(
+                        &device_plan.revision_sent,
+                        &nos_data::codec_xml::EncodingOptions::default(),
+                    )
+                    .map_err(|e| NorthError::Data(Box::new(e)))?;
+                    let xml = format!(
+                        "<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{inner}</config>"
+                    );
+                    let mut secrets = BTreeSet::new();
+                    nos_north::sensitive::plan_secrets(&device_plan, &mut secrets);
+                    nos_north::sensitive::mask_values(xml, secrets)
+                }
+            };
+            entries.push(nos_north::tls::DeviceDryRun {
+                name: device_plan.device.as_str().to_owned(),
+                data,
+            });
+        }
+        Ok(Some(entries))
+    }
+
+    /// Executes a Day-2 service operation (`check-sync`, `re-deploy`, `get-modifications`) on a
+    /// deployed service instance, enforcing NACM on `/tailf-ncs:services`.
+    pub(super) async fn manage_internal_service(
+        &self,
+        identity: &nos_north::tls::Identity,
+        request: nos_north::tls::ServiceRequest,
+    ) -> Result<nos_north::tls::DeviceResult, NorthError> {
+        let services_path = if self.schema_server.node("/tailf-ncs:services").is_ok() {
+            nos_data::path::DataPath::parse("/tailf-ncs:services")
+                .unwrap_or_else(|_| nos_data::path::DataPath::root())
+        } else {
+            nos_data::path::DataPath::root()
+        };
+        let target = nos_north::tls::NorthboundTarget::Server(services_path);
+        nos_north::tls::Core::authorize(self, identity, request.action(), &target)?;
+        match request {
+            nos_north::tls::ServiceRequest::CheckSync { point, key } => {
+                match self.server.verify_service_sync(&point, &key).await? {
+                    nos_services::redeployment::ServiceSyncState::Synced => {
+                        Ok(nos_north::tls::DeviceResult {
+                            text: "in-sync: true\n".to_owned(),
+                            succeeded: true,
+                        })
+                    }
+                    nos_services::redeployment::ServiceSyncState::NotSynced { mut drifts } => {
+                        drifts.sort_by(|a, b| {
+                            a.device
+                                .cmp(&b.device)
+                                .then_with(|| a.path.to_string().cmp(&b.path.to_string()))
+                        });
+                        let mut text = String::from("in-sync: false\n");
+                        for drift in drifts {
+                            let expected = drift.expected.as_deref().unwrap_or("absent");
+                            let found = drift.found.as_deref().unwrap_or("absent");
+                            let _ = writeln!(
+                                text,
+                                "  {} {}: expected {}, found {}",
+                                drift.device, drift.path, expected, found
+                            );
+                        }
+                        Ok(nos_north::tls::DeviceResult {
+                            text,
+                            succeeded: false,
+                        })
+                    }
+                }
+            }
+            nos_north::tls::ServiceRequest::GetModifications { point, key } => {
+                let text = self
+                    .server
+                    .modifications_service(
+                        &point,
+                        &key,
+                        false,
+                        nos_services::preview::FormatModifications::Cli,
+                    )
+                    .await?;
+                Ok(nos_north::tls::DeviceResult {
+                    text,
+                    succeeded: true,
+                })
+            }
+            nos_north::tls::ServiceRequest::Redeploy {
+                point,
+                key,
+                dry_run,
+            } => {
+                let cmd_request = ServiceRequest::Redeploy {
+                    point: point.clone(),
+                    key: key.clone(),
+                };
+                if dry_run {
+                    let project = self
+                        .server
+                        .compute_service(
+                            &cmd_request,
+                            nos_services::preview::PreviewFormat::Diff,
+                            false,
+                        )
+                        .await?;
+                    return Ok(nos_north::tls::DeviceResult {
+                        text: project.text,
+                        succeeded: true,
+                    });
+                }
+                self.keep_cluster_write()?;
+                let tx_start = std::time::Instant::now();
+                let outcome = self
+                    .server
+                    .apply_service(
+                        &cmd_request,
+                        None,
+                        &format!(
+                            "{} service-redeploy {point}[{key}]",
+                            identity.listener.name()
+                        ),
+                        &identity.name,
+                    )
+                    .await;
+                crate::observability::observer_transaction_j2(outcome.is_ok(), tx_start.elapsed());
+                let report = outcome?;
+                let version = report
+                    .version
+                    .map(|v| format!("commit {v}"))
+                    .unwrap_or_else(|| "no change".to_owned());
+                Ok(nos_north::tls::DeviceResult {
+                    text: format!(
+                        "re-deployed {point}[{key}] ({version}, {} device(s))\n",
+                        report.devices.len()
+                    ),
+                    succeeded: true,
+                })
+            }
+        }
+    }
+
+    /// Executes one of the three `nos-server:service-*` YANG RPCs and builds its output tree.
+    pub(super) async fn execute_service_day2_rpc(
+        &self,
+        identity: &nos_north::tls::Identity,
+        name: &str,
+        entry: &nos_data::codec_json::OperationTree,
+    ) -> Result<Option<nos_data::codec_json::OperationTree>, NorthError> {
+        use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+        use nos_data::value::DataValue;
+        use nos_yang::schema::NodeKind;
+
+        let missing_leaf = |leaf: &str| NorthError::Protocol {
+            error_type: nos_north::errors::ErrorType::Application,
+            label: nos_north::errors::ErrorLabel::MissingElement,
+            path: None,
+            message: format!("missing mandatory input leaf '{leaf}'"),
+            app_tag: None,
+            info: Vec::new(),
+        };
+        let point = super::operation_values(entry, "point")
+            .first()
+            .map(DataValue::canonical_form)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| missing_leaf("point"))?;
+        let key = super::operation_values(entry, "key")
+            .first()
+            .map(DataValue::canonical_form)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| missing_leaf("key"))?;
+
+        let schema_path = nos_data::path::DataPath::from_steps(
+            entry
+                .operation
+                .steps()
+                .iter()
+                .map(|step| {
+                    nos_data::path::Step::new_value(
+                        step.module.as_deref(),
+                        &step.name,
+                        nos_data::path::Predicate::NoneValue,
+                    )
+                })
+                .collect(),
+        );
+        let rpc_node = entry
+            .schema
+            .node(&schema_path.to_string())
+            .map_err(|_| super::unconnected_operation_error("service RPC schema unavailable"))?;
+        let output_node = rpc_node
+            .children()
+            .into_iter()
+            .find(|node| node.kind() == NodeKind::Output)
+            .ok_or_else(|| super::unconnected_operation_error("service RPC output unavailable"))?;
+        let leaf_id = |leaf_name: &str| {
+            output_node
+                .children()
+                .into_iter()
+                .find(|node| node.name() == leaf_name && node.kind() == NodeKind::Leaf)
+                .map(|node| node.id())
+                .ok_or_else(|| {
+                    super::unconnected_operation_error("service RPC output leaf missing")
+                })
+        };
+
+        let nodes = match name {
+            "service-check-sync" => {
+                let res = self
+                    .manage_internal_service(
+                        identity,
+                        nos_north::tls::ServiceRequest::CheckSync { point, key },
+                    )
+                    .await?;
+                vec![
+                    NodeOperation::Leaf {
+                        node: leaf_id("in-sync")?,
+                        value: DataValue::Boolean(res.succeeded),
+                    },
+                    NodeOperation::Leaf {
+                        node: leaf_id("detail")?,
+                        value: DataValue::Chain(res.text),
+                    },
+                ]
+            }
+            "service-redeploy" => {
+                let dry_run = super::operation_values(entry, "dry-run")
+                    .first()
+                    .is_some_and(|v| {
+                        matches!(v, DataValue::Boolean(true) | DataValue::Empty)
+                            || v.canonical_form() == "true"
+                    });
+                let res = self
+                    .manage_internal_service(
+                        identity,
+                        nos_north::tls::ServiceRequest::Redeploy {
+                            point,
+                            key,
+                            dry_run,
+                        },
+                    )
+                    .await?;
+                vec![NodeOperation::Leaf {
+                    node: leaf_id("result")?,
+                    value: DataValue::Chain(res.text),
+                }]
+            }
+            "service-get-modifications" => {
+                let res = self
+                    .manage_internal_service(
+                        identity,
+                        nos_north::tls::ServiceRequest::GetModifications { point, key },
+                    )
+                    .await?;
+                vec![NodeOperation::Leaf {
+                    node: leaf_id("modifications")?,
+                    value: DataValue::Chain(res.text),
+                }]
+            }
+            _ => return Err(super::unconnected_operation_error("unknown service RPC")),
+        };
+
+        Ok(Some(OperationTree {
+            schema: Arc::clone(&entry.schema),
+            operation: entry.operation.clone(),
+            direction: OperationDirection::Output,
+            nodes,
+        }))
+    }
 }

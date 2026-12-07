@@ -15,7 +15,45 @@ use nos_compat::ncs_models::NcsModelSource;
 use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
 
 /// Text of the `nos-server` module that every NOS node serves.
-const NOS_SERVER_MODULE: &str = "module nos-server { yang-version 1.1; namespace \"urn:nos:server\"; prefix ns; container system-state { config false; leaf status { type enumeration { enum running; } } leaf pending-confirmed-commits { type uint32; } } }";
+const NOS_SERVER_MODULE: &str = r#"module nos-server {
+  yang-version 1.1;
+  namespace "urn:nos:server";
+  prefix ns;
+  container system-state {
+    config false;
+    leaf status { type enumeration { enum running; } }
+    leaf pending-confirmed-commits { type uint32; }
+  }
+  rpc service-check-sync {
+    input {
+      leaf point { type string; mandatory true; }
+      leaf key { type string; mandatory true; }
+    }
+    output {
+      leaf in-sync { type boolean; }
+      leaf detail { type string; }
+    }
+  }
+  rpc service-redeploy {
+    input {
+      leaf point { type string; mandatory true; }
+      leaf key { type string; mandatory true; }
+      leaf dry-run { type boolean; default false; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
+  rpc service-get-modifications {
+    input {
+      leaf point { type string; mandatory true; }
+      leaf key { type string; mandatory true; }
+    }
+    output {
+      leaf modifications { type string; }
+    }
+  }
+}"#;
 
 /// Project-owned model for post-commit and device-notification actions.
 const NOS_KICKERS_MODULE: &str = r#"module nos-kickers {
@@ -451,5 +489,57 @@ mod tests {
                 .to_string()
                 .starts_with("/tailf-kicker:kickers/notification-kicker[id='event-from-template']")
         }));
+    }
+
+    #[test]
+    fn server_schema_exposes_service_day2_rpcs() {
+        use nos_yang::schema::NodeKind;
+        let ncs = NcsModelSource::embedded();
+        let served = build(Some(&ncs), &[]).expect("server schema built");
+        for (rpc_path, expected_outputs) in [
+            ("/nos-server:service-check-sync", &["in-sync", "detail"][..]),
+            ("/nos-server:service-redeploy", &["result"][..]),
+            (
+                "/nos-server:service-get-modifications",
+                &["modifications"][..],
+            ),
+        ] {
+            let rpc = served.schema.node(rpc_path).expect("RPC node exists");
+            assert_eq!(rpc.kind(), NodeKind::Rpc);
+            let input = rpc
+                .children()
+                .into_iter()
+                .find(|c| c.kind() == NodeKind::Entry)
+                .expect("RPC input exists");
+            let input_names: Vec<_> = input
+                .children()
+                .into_iter()
+                .map(|c| c.name().to_owned())
+                .collect();
+            assert!(
+                input_names.iter().any(|n| n == "point"),
+                "{rpc_path}: {input_names:?}"
+            );
+            assert!(
+                input_names.iter().any(|n| n == "key"),
+                "{rpc_path}: {input_names:?}"
+            );
+            let output = rpc
+                .children()
+                .into_iter()
+                .find(|c| c.kind() == NodeKind::Output)
+                .expect("RPC output exists");
+            let output_names: Vec<_> = output
+                .children()
+                .into_iter()
+                .map(|c| c.name().to_owned())
+                .collect();
+            for leaf in expected_outputs {
+                assert!(
+                    output_names.iter().any(|n| n == leaf),
+                    "{rpc_path} missing output leaf {leaf}: {output_names:?}"
+                );
+            }
+        }
     }
 }
