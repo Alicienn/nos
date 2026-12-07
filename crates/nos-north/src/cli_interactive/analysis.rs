@@ -541,7 +541,9 @@ fn parse_internal(
     }
     if context.mode == ModeCli::Configuration {
         match word(0) {
-            "configure" => return Err(error(ts[0].start, "configure is already active", vec![])),
+            "configure" if !target_show => {
+                return Err(error(ts[0].start, "configure is already active", vec![]));
+            }
             "top" if ts.len() == 1 && !target_show => return Ok(CliCommand::Root),
             "up" if ts.len() == 1 && !target_show => return Ok(CliCommand::Mount),
             "validate" if ts.len() == 1 && !target_show => return Ok(CliCommand::Validate),
@@ -963,6 +965,12 @@ fn parse_internal(
         }
     }
     if n == 0 {
+        if target_show && explicit_device && !deletion {
+            return Ok(CliCommand::Define {
+                target: with_path(base, path),
+                value: None,
+            });
+        }
         return Err(error(
             ts.get(start).map(|t| t.start).unwrap_or(0),
             "unknown command",
@@ -1088,6 +1096,7 @@ pub fn complete_now(
                 "help",
                 "logout",
                 "quit",
+                "services",
                 "show",
                 "who",
             ]
@@ -1220,11 +1229,19 @@ pub fn complete_now(
     let has_do = first == "do" && context.mode == ModeCli::Configuration;
     if has_do && complete.len() == 1 {
         return prop_words(
-            ["configure", "exit", "help", "quit", "show"]
-                .into_iter()
-                .filter(|x| x.starts_with(&path_prefix))
-                .map(str::to_owned)
-                .collect(),
+            [
+                "configure",
+                "devices",
+                "exit",
+                "help",
+                "quit",
+                "services",
+                "show",
+            ]
+            .into_iter()
+            .filter(|x| x.starts_with(&path_prefix))
+            .map(str::to_owned)
+            .collect(),
             "CLI command",
             ProposalKind::Command,
         );
@@ -2235,6 +2252,17 @@ fn first_unquoted_pipe(s: &str) -> Option<usize> {
     }
     None
 }
+pub(super) fn lex_words(s: &str) -> Result<Vec<String>, AnalysisError> {
+    if let Some(position) = position_control(s) {
+        return Err(error(position, "control character not allowed", vec![]));
+    }
+    if comment_incomplete(s) {
+        return Err(error(s.len(), "comment /* */ not closed", vec![]));
+    }
+    let clean = remove_comment(s);
+    Ok(lex(clean)?.into_iter().map(|t| t.text).collect())
+}
+
 pub(crate) fn has_unquoted_pipe(s: &str) -> bool {
     last_pipe_unquoted(s).is_some()
 }
@@ -3698,6 +3726,7 @@ mod tests {
             "help",
             "logout",
             "quit",
+            "services",
             "show",
             "who",
         ] {
@@ -3824,6 +3853,61 @@ mod tests {
         )])));
         assert!(names("", &submode).iter().any(|w| w == "name"));
         assert!(!names("", &submode).iter().any(|w| w == "zone"));
+    }
+
+    #[test]
+    fn show_devices_device_config_parses_as_device_root_target() {
+        let r1 = DeviceId::new("r1").expect("device id");
+        let expected = NorthboundTarget::Device {
+            id: r1,
+            path: DataPath::root(),
+        };
+        for (line, ctx, expected_source) in [
+            ("show devices device r1 config", op(), SourceShow::Running),
+            (
+                "show running-config devices device r1 config",
+                op(),
+                SourceShow::Running,
+            ),
+            (
+                "show configuration devices device r1 config",
+                op(),
+                SourceShow::Running,
+            ),
+            (
+                "show configuration devices device r1 config",
+                cfg(),
+                SourceShow::Candidate,
+            ),
+            (
+                "show full-configuration devices device r1 config",
+                cfg(),
+                SourceShow::Candidate,
+            ),
+            (
+                "show configuration commit changes devices device r1 config",
+                cfg(),
+                SourceShow::Differences,
+            ),
+            (
+                "do show devices device r1 config",
+                cfg(),
+                SourceShow::Running,
+            ),
+        ] {
+            let parsed =
+                parse_line(line, &ctx, schema(), Some(schema())).expect("device root show parses");
+            let CliCommand::Show {
+                source,
+                target: Some(target),
+                ..
+            } = parsed
+            else {
+                panic!("{line}: expected Show with device root target, got {parsed:?}");
+            };
+            assert_eq!(source, expected_source, "{line}");
+            assert_eq!(target, expected, "{line}");
+        }
     }
 
     #[cfg(not(debug_assertions))]

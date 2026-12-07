@@ -249,100 +249,334 @@ fn rendered_cli(tree: &nos_data::tree::DataTree, device: Option<&DeviceId>) -> S
     lines.join("\r\n")
 }
 
-fn rendered_cli_changes(candidate: &str, running: &str) -> String {
-    // Intern each (parent_id, line) pair from `running` in O(N) so identical child lines
-    // under different list entries are never falsely treated as unchanged.
-    let mut running_nodes = std::collections::HashMap::<(usize, &str), usize>::new();
-    let mut next_id = 1usize;
-    let mut running_parents = Vec::<(usize, usize)>::new();
-    for line in running.lines() {
-        if line.starts_with("devices device ") {
-            continue;
+fn is_access_denied(error: &crate::errors::NorthError) -> bool {
+    matches!(
+        crate::errors::label_of(error).1,
+        crate::errors::ErrorLabel::AccessDenied
+    )
+}
+
+fn is_empty_commit_error(error: &crate::errors::NorthError) -> bool {
+    match error {
+        crate::errors::NorthError::Transaction(txn) => {
+            matches!(txn.as_ref(), nos_txn::errors::TxnError::EmptyTransaction)
         }
-        let indentation = line.len() - line.trim_start_matches(' ').len();
-        if line.trim() == "!" {
-            while running_parents
-                .last()
-                .is_some_and(|(parent_indent, _)| *parent_indent >= indentation)
-            {
-                running_parents.pop();
+        crate::errors::NorthError::Protocol { message, .. }
+        | crate::errors::NorthError::Usage { message } => {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("candidate contains no device configuration")
+                || lower.contains("nothing to do")
+                || lower.contains("empty transaction")
+                || lower.contains("no modifications to commit")
+        }
+        _ => false,
+    }
+}
+
+fn format_known_names(mut names: Vec<String>) -> String {
+    names.sort();
+    names.dedup();
+    let truncated = names.len() > 10;
+    names.truncate(10);
+    let mut rendered = names.join(", ");
+    if truncated {
+        if !rendered.is_empty() {
+            rendered.push_str(", ");
+        }
+        rendered.push('…');
+    }
+    rendered
+}
+
+fn cli_path_display(path: &nos_data::path::DataPath) -> String {
+    let mut parts = Vec::new();
+    for step in path.steps() {
+        parts.push(step.name.clone());
+        if let nos_data::path::Predicate::Keys(keys) = &step.predicate {
+            for (_, val) in keys {
+                parts.push(curly_word(val));
             }
-            continue;
         }
-        while running_parents
-            .last()
-            .is_some_and(|(parent_indent, _)| *parent_indent >= indentation)
-        {
-            running_parents.pop();
+    }
+    parts.join(" ")
+}
+
+fn schema_node_at<'a>(
+    schema: &'a nos_yang::context::YangContext,
+    path: &nos_data::path::DataPath,
+) -> Option<nos_yang::schema::NodeSchema<'a>> {
+    let mut s = String::new();
+    for step in path.steps() {
+        s.push('/');
+        if let Some(m) = &step.module {
+            s.push_str(m);
+            s.push(':');
         }
-        let parent_id = running_parents.last().map_or(0, |(_, id)| *id);
-        let node_id = *running_nodes.entry((parent_id, line)).or_insert_with(|| {
-            let id = next_id;
-            next_id += 1;
-            id
-        });
-        running_parents.push((indentation, node_id));
+        s.push_str(&step.name);
+    }
+    schema.node(&s).ok()
+}
+
+fn help_text_for_mode(mode: ModeCli) -> String {
+    match mode {
+        ModeCli::Operational => concat!(
+            "Operational commands:\r\n",
+            "  show, show running-config\r\n",
+            "  show devices list, show devices device <name> config\r\n",
+            "  show commit list, show packages\r\n",
+            "  services check-sync|re-deploy|get-modifications <point> <key>\r\n",
+            "  devices device <name> sync-from|check-sync|compare-config\r\n",
+            "  configure, who, help, exit, quit, logout\r\n",
+        )
+        .to_owned(),
+        ModeCli::Configuration => concat!(
+            "Configuration commands:\r\n",
+            "  show, show configuration, show configuration commit changes\r\n",
+            "  do <operational-command>\r\n",
+            "  set, no, load merge terminal, load replace terminal\r\n",
+            "  validate, commit [comment <text>] [label <tag>] [dry-run]\r\n",
+            "  rollback configuration <n>, revert, abort\r\n",
+            "  top, up, end, exit, help\r\n",
+        )
+        .to_owned(),
+    }
+}
+
+fn rendered_cli_changes(candidate: &str, running: &str) -> String {
+    struct RunNode<'a> {
+        indent: usize,
+        trimmed: &'a str,
+        keyword: &'a str,
+        children: Vec<usize>,
     }
 
-    let lines = candidate.lines().collect::<Vec<_>>();
-    let mut retained = vec![false; lines.len()];
-    let mut parents = Vec::<(usize, Option<usize>, usize)>::new();
-    let mut header = None;
-    for (index, line) in lines.iter().enumerate() {
+    struct CandNode<'a> {
+        indent: usize,
+        line: &'a str,
+        keyword: &'a str,
+        has_bang: bool,
+        run_id: Option<usize>,
+        retained: bool,
+        parent: Option<usize>,
+        children: Vec<usize>,
+        deleted: Vec<(usize, &'a str)>,
+    }
+
+    // Intern each (parent_id, line) pair from `running` in O(N) so identical child lines
+    // under different list entries are never falsely treated as unchanged.
+    let mut device_header: Option<&str> = None;
+    let mut run_nodes = vec![RunNode {
+        indent: 0,
+        trimmed: "",
+        keyword: "",
+        children: Vec::new(),
+    }];
+    let mut running_map = std::collections::HashMap::<(usize, &str), usize>::new();
+    let mut run_stack = Vec::<(usize, usize)>::new();
+    for line in running.lines() {
         if line.starts_with("devices device ") {
-            header = Some(index);
+            if device_header.is_none() {
+                device_header = Some(line);
+            }
             continue;
         }
-        let indentation = line.len() - line.trim_start_matches(' ').len();
-        if line.trim() == "!" {
-            while parents
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "!" {
+            while run_stack
                 .last()
-                .is_some_and(|(parent_indent, _, _)| *parent_indent > indentation)
+                .is_some_and(|(parent_indent, _)| *parent_indent >= indent)
             {
-                parents.pop();
-            }
-            if let Some((parent_indent, _, parent)) = parents.last().copied()
-                && parent_indent == indentation
-            {
-                retained[index] = retained[parent];
-                parents.pop();
+                run_stack.pop();
             }
             continue;
         }
-        while parents
+        while run_stack
             .last()
-            .is_some_and(|(parent_indent, _, _)| *parent_indent >= indentation)
+            .is_some_and(|(parent_indent, _)| *parent_indent >= indent)
         {
-            parents.pop();
+            run_stack.pop();
         }
-        let parent_running_id = match parents.last() {
-            None => Some(0),
-            Some((_, running_id, _)) => *running_id,
+        let parent_id = run_stack.last().map_or(0, |(_, id)| *id);
+        let rid = match running_map.get(&(parent_id, line)).copied() {
+            Some(existing) => existing,
+            None => {
+                let keyword = trimmed.split_whitespace().next().unwrap_or("");
+                let id = run_nodes.len();
+                run_nodes.push(RunNode {
+                    indent,
+                    trimmed,
+                    keyword,
+                    children: Vec::new(),
+                });
+                run_nodes[parent_id].children.push(id);
+                running_map.insert((parent_id, line), id);
+                id
+            }
         };
-        let running_id =
-            parent_running_id.and_then(|pid| running_nodes.get(&(pid, *line)).copied());
-        if running_id.is_none() {
-            retained[index] = true;
-            for (_, _, parent) in parents.iter().rev() {
-                if retained[*parent] {
-                    break;
-                }
-                retained[*parent] = true;
+        run_stack.push((indent, rid));
+    }
+
+    let mut matched_run = vec![false; run_nodes.len()];
+    matched_run[0] = true;
+    let mut cand_nodes = vec![CandNode {
+        indent: 0,
+        line: "",
+        keyword: "",
+        has_bang: false,
+        run_id: Some(0),
+        retained: false,
+        parent: None,
+        children: Vec::new(),
+        deleted: Vec::new(),
+    }];
+    let mut cand_stack = Vec::<(usize, usize)>::new();
+
+    let mark_retained = |mut cid: usize, nodes: &mut [CandNode<'_>]| {
+        loop {
+            if nodes[cid].retained {
+                break;
+            }
+            nodes[cid].retained = true;
+            match nodes[cid].parent {
+                Some(pid) => cid = pid,
+                None => break,
             }
         }
-        parents.push((indentation, running_id, index));
+    };
+
+    for line in candidate.lines() {
+        if line.starts_with("devices device ") {
+            device_header = Some(line);
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "!" {
+            while cand_stack
+                .last()
+                .is_some_and(|(parent_indent, _)| *parent_indent > indent)
+            {
+                cand_stack.pop();
+            }
+            if let Some((parent_indent, parent_cid)) = cand_stack.last().copied()
+                && parent_indent == indent
+            {
+                cand_nodes[parent_cid].has_bang = true;
+                cand_stack.pop();
+            }
+            continue;
+        }
+        while cand_stack
+            .last()
+            .is_some_and(|(parent_indent, _)| *parent_indent >= indent)
+        {
+            cand_stack.pop();
+        }
+        let parent_cid = cand_stack.last().map_or(0, |(_, cid)| *cid);
+        let parent_rid = cand_nodes[parent_cid].run_id;
+        let run_id = parent_rid.and_then(|prid| running_map.get(&(prid, line)).copied());
+        if let Some(rid) = run_id {
+            matched_run[rid] = true;
+        }
+        let keyword = trimmed.split_whitespace().next().unwrap_or("");
+        let cid = cand_nodes.len();
+        cand_nodes.push(CandNode {
+            indent,
+            line,
+            keyword,
+            has_bang: false,
+            run_id,
+            retained: false,
+            parent: Some(parent_cid),
+            children: Vec::new(),
+            deleted: Vec::new(),
+        });
+        cand_nodes[parent_cid].children.push(cid);
+        if run_id.is_none() {
+            mark_retained(cid, &mut cand_nodes);
+        }
+        cand_stack.push((indent, cid));
     }
-    if retained.iter().any(|line| *line)
-        && let Some(header) = header
-    {
-        retained[header] = true;
+
+    // Detect deletions under any matched parent node (including virtual root 0).
+    for cid in 0..cand_nodes.len() {
+        let Some(rid) = cand_nodes[cid].run_id else {
+            continue;
+        };
+        if !run_nodes[rid]
+            .children
+            .iter()
+            .any(|&rc_id| !matched_run[rc_id])
+        {
+            continue;
+        }
+        let mut run_kw_counts = std::collections::HashMap::<&str, usize>::new();
+        for &rc_id in &run_nodes[rid].children {
+            *run_kw_counts.entry(run_nodes[rc_id].keyword).or_default() += 1;
+        }
+        let mut cand_kw_counts = std::collections::HashMap::<&str, (usize, bool)>::new();
+        for &cc_id in &cand_nodes[cid].children {
+            let cc = &cand_nodes[cc_id];
+            let entry = cand_kw_counts.entry(cc.keyword).or_insert((0, false));
+            entry.0 += 1;
+            if cc.children.is_empty() && !cc.has_bang && cc.run_id.is_none() {
+                entry.1 = true;
+            }
+        }
+        let mut pending_deleted = Vec::new();
+        for &rc_id in &run_nodes[rid].children {
+            if matched_run[rc_id] {
+                continue;
+            }
+            let rc = &run_nodes[rc_id];
+            let replaced_single_leaf = rc.children.is_empty()
+                && run_kw_counts.get(rc.keyword).copied() == Some(1)
+                && cand_kw_counts.get(rc.keyword).copied() == Some((1, true));
+            if !replaced_single_leaf {
+                pending_deleted.push((rc.indent, rc.trimmed));
+            }
+        }
+        if !pending_deleted.is_empty() {
+            cand_nodes[cid].deleted = pending_deleted;
+            mark_retained(cid, &mut cand_nodes);
+        }
     }
-    lines
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, line)| retained[index].then_some(line))
-        .collect::<Vec<_>>()
-        .join("\r\n")
+
+    if !cand_nodes[0].retained {
+        return String::new();
+    }
+
+    fn emit<'a>(cid: usize, nodes: &[CandNode<'a>], out: &mut Vec<String>) {
+        let node = &nodes[cid];
+        if cid != 0 {
+            out.push(node.line.to_owned());
+        }
+        for (indent, trimmed) in &node.deleted {
+            out.push(format!("{}no {}", " ".repeat(*indent), trimmed));
+        }
+        for &child_id in &node.children {
+            if nodes[child_id].retained {
+                emit(child_id, nodes, out);
+            }
+        }
+        if cid != 0 && node.has_bang {
+            out.push(format!("{}!", " ".repeat(node.indent)));
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Some(header) = device_header {
+        out.push(header.to_owned());
+    }
+    emit(0, &cand_nodes, &mut out);
+    out.join("\r\n")
 }
 
 fn curly_word(value: &str) -> String {
@@ -625,10 +859,92 @@ fn parse_commit_queue_command(
     Some(result)
 }
 
+fn parse_service_command(
+    line: &str,
+    mode: ModeCli,
+) -> Option<Result<crate::tls::ServiceRequest, String>> {
+    if super::analysis::has_unquoted_pipe(line) {
+        return None;
+    }
+    let words = super::analysis::lex_words(line).ok()?;
+    let (had_do, tokens) = if mode == ModeCli::Configuration
+        && words
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("do"))
+    {
+        (true, &words[1..])
+    } else {
+        (false, &words[..])
+    };
+    if mode == ModeCli::Configuration && !had_do {
+        return None;
+    }
+    if !tokens
+        .first()
+        .is_some_and(|word| word.eq_ignore_ascii_case("services"))
+    {
+        return None;
+    }
+    let Some(sub) = tokens.get(1) else {
+        return Some(Err(
+            "usage: services check-sync|re-deploy|get-modifications <service-point> <key>"
+                .to_owned(),
+        ));
+    };
+    let args = &tokens[2..];
+    if sub.eq_ignore_ascii_case("check-sync") {
+        return Some(match args {
+            [point, key] if !point.is_empty() && !key.is_empty() => {
+                Ok(crate::tls::ServiceRequest::CheckSync {
+                    point: point.clone(),
+                    key: key.clone(),
+                })
+            }
+            _ => Err("usage: services check-sync <service-point> <key>".to_owned()),
+        });
+    }
+    if sub.eq_ignore_ascii_case("get-modifications") {
+        return Some(match args {
+            [point, key] if !point.is_empty() && !key.is_empty() => {
+                Ok(crate::tls::ServiceRequest::GetModifications {
+                    point: point.clone(),
+                    key: key.clone(),
+                })
+            }
+            _ => Err("usage: services get-modifications <service-point> <key>".to_owned()),
+        });
+    }
+    if sub.eq_ignore_ascii_case("re-deploy") {
+        return Some(match args {
+            [point, key] if !point.is_empty() && !key.is_empty() => {
+                Ok(crate::tls::ServiceRequest::Redeploy {
+                    point: point.clone(),
+                    key: key.clone(),
+                    dry_run: false,
+                })
+            }
+            [point, key, flag]
+                if !point.is_empty() && !key.is_empty() && flag.eq_ignore_ascii_case("dry-run") =>
+            {
+                Ok(crate::tls::ServiceRequest::Redeploy {
+                    point: point.clone(),
+                    key: key.clone(),
+                    dry_run: true,
+                })
+            }
+            _ => Err("usage: services re-deploy <service-point> <key> [dry-run]".to_owned()),
+        });
+    }
+    None
+}
+
 impl SessionCli {
     async fn complete_line(&self, line: &str) -> Vec<super::analysis::Proposal> {
         if !super::analysis::has_unquoted_pipe(line) {
             if let Some(props) = self.package_proposals(line).await {
+                return props;
+            }
+            if let Some(props) = self.service_proposals(line) {
                 return props;
             }
             if let Some(props) = self.equipment_proposals(line).await {
@@ -641,6 +957,97 @@ impl SessionCli {
             _ => None,
         };
         complete_now(line, &self.context, &schema, schema_device.as_deref())
+    }
+
+    fn service_proposals(&self, line: &str) -> Option<Vec<super::analysis::Proposal>> {
+        let help = line.trim_end().ends_with('?');
+        let trailing_space = help || line.ends_with(char::is_whitespace);
+        let clean = line.trim_end_matches('?');
+        let words = clean.split_whitespace().collect::<Vec<_>>();
+        let had_do = self.context.mode == ModeCli::Configuration
+            && words
+                .first()
+                .is_some_and(|word| word.eq_ignore_ascii_case("do"));
+        if self.context.mode == ModeCli::Configuration && !had_do {
+            return None;
+        }
+        let start = usize::from(had_do);
+        if !words
+            .get(start)
+            .is_some_and(|word| word.eq_ignore_ascii_case("services"))
+        {
+            return None;
+        }
+        if words.len() == start + 1 && !trailing_space {
+            return None;
+        }
+        let services_target = crate::tls::NorthboundTarget::Server(
+            nos_data::path::DataPath::parse("/tailf-ncs:services")
+                .unwrap_or_else(|_| nos_data::path::DataPath::root()),
+        );
+        let may_write = self
+            .listeners_context
+            .core
+            .authorize_may_write(&self.info.identity, &services_target)
+            .is_ok();
+        let rest = &words[start + 1..];
+        if rest.is_empty() || (rest.len() == 1 && !trailing_space) {
+            let prefix = if trailing_space { "" } else { rest[0] };
+            let mut choices = vec!["check-sync", "get-modifications"];
+            if may_write {
+                choices.push("re-deploy");
+            }
+            choices.sort_unstable();
+            return Some(
+                choices
+                    .into_iter()
+                    .filter(|w| w.starts_with(prefix))
+                    .map(|text| super::analysis::Proposal {
+                        text: text.to_owned(),
+                        help: Some("Service Day-2 operation".to_owned()),
+                        kind: super::analysis::ProposalKind::Command,
+                    })
+                    .collect(),
+            );
+        }
+        let action = rest[0].to_ascii_lowercase();
+        if !matches!(
+            action.as_str(),
+            "check-sync" | "get-modifications" | "re-deploy"
+        ) {
+            return None;
+        }
+        if rest.len() == 1 && trailing_space {
+            return Some(vec![super::analysis::Proposal {
+                text: "<service-point>".to_owned(),
+                help: Some("Service point name".to_owned()),
+                kind: super::analysis::ProposalKind::DataValue,
+            }]);
+        }
+        if rest.len() == 2 && trailing_space {
+            return Some(vec![super::analysis::Proposal {
+                text: "<key>".to_owned(),
+                help: Some("Service instance key".to_owned()),
+                kind: super::analysis::ProposalKind::DataValue,
+            }]);
+        }
+        if action == "re-deploy" {
+            if rest.len() == 3 && trailing_space {
+                return Some(vec![super::analysis::Proposal {
+                    text: "dry-run".to_owned(),
+                    help: Some("Preview modifications without committing".to_owned()),
+                    kind: super::analysis::ProposalKind::Command,
+                }]);
+            }
+            if rest.len() == 4 && !trailing_space && "dry-run".starts_with(rest[3]) {
+                return Some(vec![super::analysis::Proposal {
+                    text: "dry-run".to_owned(),
+                    help: Some("Preview modifications without committing".to_owned()),
+                    kind: super::analysis::ProposalKind::Command,
+                }]);
+            }
+        }
+        Some(Vec::new())
     }
 
     async fn package_proposals(&self, line: &str) -> Option<Vec<super::analysis::Proposal>> {
@@ -831,8 +1238,9 @@ impl SessionCli {
     /// # }
     /// ```
     pub fn prompt(&self) -> String {
+        let host = self.listeners_context.core.cli_host_name().unwrap_or("nos");
         if self.context.mode == ModeCli::Operational {
-            return "nos# ".to_owned();
+            return format!("{host}# ");
         }
         // The prompt names the node the user is in: the last step of the current path.
         let node = self
@@ -841,14 +1249,19 @@ impl SessionCli {
             .as_ref()
             .and_then(|p| p.path().last_step().map(|step| step.name.clone()));
         match node {
-            Some(name) => format!("nos(config-{name})# "),
+            Some(name) => format!("{host}(config-{name})# "),
             None => match self.context.position.as_ref() {
                 Some(crate::tls::NorthboundTarget::Device { id, .. }) => {
-                    format!("nos(config-device-{id})# ")
+                    format!("{host}(config-device-{id})# ")
                 }
-                _ => "nos(config)# ".to_owned(),
+                _ => format!("{host}(config)# "),
             },
         }
+    }
+
+    fn load_prompt(&self) -> String {
+        let host = self.listeners_context.core.cli_host_name().unwrap_or("nos");
+        format!("{host}(config-load)# ")
     }
 
     /// Bytes to write at opening: banner and prompt. Body: WP419.
@@ -1224,7 +1637,7 @@ impl SessionCli {
                         }
                         content.push_str(&line);
                         if !self.paste_in_progress {
-                            out.extend_from_slice(b"nos(config-load)# ");
+                            out.extend_from_slice(self.load_prompt().as_bytes());
                             self.set_rendered_prompt();
                         }
                         i += 1;
@@ -1527,7 +1940,7 @@ impl SessionCli {
 
     fn active_prompt(&self) -> String {
         if self.terminal_load.is_some() {
-            "nos(config-load)# ".to_owned()
+            self.load_prompt()
         } else if self.block_input.is_some() {
             "> ".to_owned()
         } else {
@@ -2027,22 +2440,12 @@ impl SessionCli {
             server_schema = self.listeners_context.core.schema_server();
             &server_schema
         };
-        let mut names = schema
+        let names = schema
             .roots()
             .into_iter()
             .map(|node| node.name().to_owned())
             .collect::<Vec<_>>();
-        names.sort();
-        let truncated = names.len() > 10;
-        names.truncate(10);
-        let mut rendered = names.join(", ");
-        if truncated {
-            if !rendered.is_empty() {
-                rendered.push_str(", ");
-            }
-            rendered.push('…');
-        }
-        rendered
+        format_known_names(names)
     }
 
     fn block_statement_schema_node<'a>(
@@ -2280,23 +2683,107 @@ impl SessionCli {
                             .collect::<Vec<_>>()
                             .join(" ");
                         if statement.path.len() == 1 {
-                            let known = self.known_block_roots(schema_device.as_deref());
-                            let location = self
-                                .context
-                                .position
-                                .as_ref()
-                                .and_then(|target| target.device())
-                                .map_or_else(
-                                    || "at the configuration root".to_owned(),
-                                    |id| format!("at the root of devices device {id} config"),
-                                );
-                            return (
-                                format!(
-                                    "Error: line {}: unknown element '{element}' {location} (known: {known})\r\n",
-                                    statement.line
-                                ),
-                                false,
-                            );
+                            match &self.context.position {
+                                Some(crate::tls::NorthboundTarget::Server(pos_path))
+                                    if !pos_path.is_root() =>
+                                {
+                                    let server_schema = self.listeners_context.core.schema_server();
+                                    let known = schema_node_at(&server_schema, pos_path)
+                                        .map(|node| {
+                                            format_known_names(
+                                                node.children_data()
+                                                    .into_iter()
+                                                    .filter(|n| n.is_config())
+                                                    .map(|n| n.name().to_owned())
+                                                    .collect(),
+                                            )
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| "none".to_owned());
+                                    let is_root_name = element == "devices"
+                                        || server_schema
+                                            .roots()
+                                            .iter()
+                                            .any(|r| r.name() == element);
+                                    let hint = if is_root_name {
+                                        " (use 'top' to return to root)"
+                                    } else {
+                                        ""
+                                    };
+                                    let location = format!("under {}", cli_path_display(pos_path));
+                                    return (
+                                        format!(
+                                            "Error: line {}: unknown element '{element}' {location} (known: {known}){hint}\r\n",
+                                            statement.line
+                                        ),
+                                        false,
+                                    );
+                                }
+                                Some(crate::tls::NorthboundTarget::Device {
+                                    id,
+                                    path: pos_path,
+                                }) if !pos_path.is_root() => {
+                                    let dev_schema =
+                                        schema_device.as_deref().map(Ok).unwrap_or_else(|| Err(()));
+                                    let known = dev_schema
+                                        .ok()
+                                        .and_then(|s| schema_node_at(s, pos_path))
+                                        .map(|node| {
+                                            format_known_names(
+                                                node.children_data()
+                                                    .into_iter()
+                                                    .filter(|n| n.is_config())
+                                                    .map(|n| n.name().to_owned())
+                                                    .collect(),
+                                            )
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| {
+                                            self.known_block_roots(schema_device.as_deref())
+                                        });
+                                    let is_root_name = element == "devices"
+                                        || schema_device.as_deref().is_some_and(|s| {
+                                            s.roots().iter().any(|r| r.name() == element)
+                                        });
+                                    let hint = if is_root_name {
+                                        " (use 'top' to return to root)"
+                                    } else {
+                                        ""
+                                    };
+                                    let location = format!(
+                                        "under devices device {id} config {}",
+                                        cli_path_display(pos_path)
+                                    );
+                                    return (
+                                        format!(
+                                            "Error: line {}: unknown element '{element}' {location} (known: {known}){hint}\r\n",
+                                            statement.line
+                                        ),
+                                        false,
+                                    );
+                                }
+                                _ => {
+                                    let known = self.known_block_roots(schema_device.as_deref());
+                                    let location = self
+                                        .context
+                                        .position
+                                        .as_ref()
+                                        .and_then(|target| target.device())
+                                        .map_or_else(
+                                            || "at the configuration root".to_owned(),
+                                            |id| {
+                                                format!("at the root of devices device {id} config")
+                                            },
+                                        );
+                                    return (
+                                        format!(
+                                            "Error: line {}: unknown element '{element}' {location} (known: {known})\r\n",
+                                            statement.line
+                                        ),
+                                        false,
+                                    );
+                                }
+                            }
                         }
                         return (
                             format!(
@@ -2596,17 +3083,50 @@ impl SessionCli {
         }
     }
 
+    fn enter_configuration(&mut self) -> (String, bool) {
+        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if self
+            .listeners_context
+            .core
+            .authorize_may_write(&self.info.identity, &root)
+            .is_err()
+        {
+            return ("Error: access denied\r\n".to_owned(), false);
+        }
+        self.context.mode = ModeCli::Configuration;
+        self.context.position = None;
+        (String::new(), false)
+    }
+
     async fn execute(&mut self, raw: &str) -> (String, bool) {
         let line = raw.trim();
         if line.is_empty() {
             return (String::new(), false);
         }
         let lower = line.to_ascii_lowercase();
-        if let Some(operation) = parse_commit_queue_command(line) {
-            return (self.run_commit_queue_command(operation).await, false);
+        let had_do = self.context.mode == ModeCli::Configuration
+            && (lower == "do" || lower.starts_with("do ") || lower.starts_with("do\t"));
+        let effective_lower = if had_do {
+            lower.get(2..).map(str::trim_start).unwrap_or("")
+        } else {
+            lower.as_str()
+        };
+        let effective_line = if had_do {
+            line.get(2..).map(str::trim_start).unwrap_or("")
+        } else {
+            line
+        };
+        if let Some(operation) = parse_commit_queue_command(effective_line) {
+            return (
+                self.run_commit_queue_command(operation, had_do).await,
+                false,
+            );
         }
         if let Some(package) = package_show_command(line, self.context.mode) {
             return (self.show_packages(package).await, false);
+        }
+        if let Some(service_req) = parse_service_command(line, self.context.mode) {
+            return (self.run_service_command(service_req).await, false);
         }
         if self.context.mode == ModeCli::Configuration
             && matches!(
@@ -2620,7 +3140,7 @@ impl SessionCli {
                 false,
             );
         }
-        if self.context.mode == ModeCli::Configuration {
+        if self.context.mode == ModeCli::Configuration && !had_do {
             let words = line.split_whitespace().collect::<Vec<_>>();
             if words.len() == 4
                 && words[0].eq_ignore_ascii_case("devices")
@@ -2669,16 +3189,25 @@ impl SessionCli {
         if let Some(analysis) = devices::parse(line) {
             return (self.line_device(analysis).await, false);
         }
-        if lower == "logout" || lower == "exit" && self.context.mode == ModeCli::Operational {
+        if had_do
+            && let Some(analysis) = devices::parse(effective_line)
+            && !matches!(
+                analysis,
+                Ok(DeviceLine::Field { .. } | DeviceLine::Removal(_))
+            )
+        {
+            return (self.line_device(analysis).await, false);
+        }
+        if lower == "logout"
+            || ((lower == "exit" || lower == "quit") && self.context.mode == ModeCli::Operational)
+        {
             let message = self.close().await;
             return (format!("{message}Session closed.\r\n"), true);
         }
         if lower == "configure" && self.context.mode == ModeCli::Operational {
-            self.context.mode = ModeCli::Configuration;
-            self.context.position = None;
-            return (String::new(), false);
+            return self.enter_configuration();
         }
-        if lower == "show cli" {
+        if effective_lower == "show cli" {
             return (
                 format!(
                     "Screen width: {}\r\nScreen length: {}\r\nHistory: {}\r\nIdle timeout: {:?}\r\nPagination: more\r\nCompletion: space\r\n",
@@ -2690,7 +3219,7 @@ impl SessionCli {
                 false,
             );
         }
-        if lower == "who" {
+        if effective_lower == "who" {
             let s = self
                 .listeners_context
                 .sessions
@@ -2749,6 +3278,19 @@ impl SessionCli {
                 "Error: command reserved for configuration mode\r\n".to_owned(),
                 false,
             );
+        }
+        if self.context.mode == ModeCli::Operational
+            && (lower == "commit" || lower.starts_with("commit "))
+            && self
+                .listeners_context
+                .core
+                .authorize_may_write(
+                    &self.info.identity,
+                    &crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
+                )
+                .is_err()
+        {
+            return ("Error: access denied\r\n".to_owned(), false);
         }
         if lower == "commit and-quit" {
             let (s, _) = self.commit(None, None, None, false, None).await;
@@ -2843,17 +3385,17 @@ impl SessionCli {
             self.context.position = None;
             return (String::new(), false);
         }
-        if let Some(count) = commit_list::parse(&lower) {
+        if let Some(count) = commit_list::parse(effective_lower) {
             return (self.commit_list(count).await, false);
         }
-        if lower.starts_with("show history") {
-            let limit = lower
+        if effective_lower == "show history" || effective_lower.starts_with("show history ") {
+            let limit = effective_lower
                 .split_whitespace()
                 .nth(2)
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(20)
                 .min(1000);
-            let history_log = if self.context.mode == ModeCli::Operational {
+            let history_log = if self.context.mode == ModeCli::Operational || had_do {
                 &self.history_operational
             } else {
                 &self.history_configuration
@@ -2916,15 +3458,15 @@ impl SessionCli {
         }
         let parsed = self.parse(line).await;
         match parsed {
-            Ok(CliCommand::Configure) => {
-                self.context.mode = ModeCli::Configuration;
-                self.context.position = None;
-                (String::new(), false)
+            Ok(CliCommand::Configure) => self.enter_configuration(),
+            Ok(CliCommand::Help) => {
+                let mode = if had_do {
+                    ModeCli::Operational
+                } else {
+                    self.context.mode
+                };
+                (help_text_for_mode(mode), false)
             }
-            Ok(CliCommand::Help) => (
-                "Commands: show, configure, load merge terminal, load replace terminal, commit, abort, exit\r\n".to_owned(),
-                false,
-            ),
             Ok(CliCommand::Root) => {
                 self.context.position = None;
                 self.previous_positions.clear();
@@ -2937,9 +3479,14 @@ impl SessionCli {
                 (String::new(), false)
             }
             Ok(CliCommand::Exit) => {
-                self.context.mode = ModeCli::Operational;
-                self.context.position = None;
-                (String::new(), false)
+                if self.context.mode == ModeCli::Operational {
+                    let message = self.close().await;
+                    (format!("{message}Session closed.\r\n"), true)
+                } else {
+                    self.context.mode = ModeCli::Operational;
+                    self.context.position = None;
+                    (String::new(), false)
+                }
             }
             Ok(CliCommand::Define { target, value })
                 if self.context.mode == ModeCli::Configuration =>
@@ -3601,8 +4148,9 @@ impl SessionCli {
     async fn run_commit_queue_command(
         &self,
         operation: Result<(crate::tls::CommitQueueOperation, crate::tls::AccessAction), String>,
+        had_do: bool,
     ) -> String {
-        if self.context.mode == ModeCli::Configuration {
+        if self.context.mode == ModeCli::Configuration && !had_do {
             return "Error: commit queue commands are available in operational mode\r\n".to_owned();
         }
         let (operation, access) = match operation {
@@ -3622,6 +4170,39 @@ impl SessionCli {
             .await
         {
             Ok(text) => text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            Err(error) => format!("Error: {}\r\n", rendered_error(&error)),
+        }
+    }
+
+    async fn run_service_command(
+        &self,
+        parsed: Result<crate::tls::ServiceRequest, String>,
+    ) -> String {
+        let request = match parsed {
+            Ok(request) => request,
+            Err(message) => return format!("Error: {message}\r\n"),
+        };
+        let path = nos_data::path::DataPath::parse("/tailf-ncs:services")
+            .unwrap_or_else(|_| nos_data::path::DataPath::root());
+        let target = crate::tls::NorthboundTarget::Server(path);
+        let core = &self.listeners_context.core;
+        let authorized = match request.action() {
+            crate::tls::AccessAction::Write => {
+                core.authorize_may_write(&self.info.identity, &target)
+            }
+            action => core.authorize(&self.info.identity, action, &target),
+        };
+        if authorized.is_err() {
+            return "Error: access denied\r\n".to_owned();
+        }
+        match core.manage_service(&self.info.identity, request).await {
+            Ok(outcome) => {
+                let mut text = outcome.text.replace("\r\n", "\n").replace('\n', "\r\n");
+                if !text.is_empty() && !text.ends_with("\r\n") {
+                    text.push_str("\r\n");
+                }
+                text
+            }
             Err(error) => format!("Error: {}\r\n", rendered_error(&error)),
         }
     }
@@ -3724,7 +4305,14 @@ impl SessionCli {
     ) -> (String, bool) {
         if self.waiting().is_empty() {
             return self
-                .commit_candidate(confirmed, comment, label, without_effect, commit_queue)
+                .commit_candidate(
+                    confirmed,
+                    comment,
+                    label,
+                    without_effect,
+                    commit_queue,
+                    false,
+                )
                 .await;
         }
         let candidate_modified = self
@@ -3745,7 +4333,14 @@ impl SessionCli {
             return (output, false);
         }
         let (sequence, close) = self
-            .commit_candidate(confirmed, comment, label, without_effect, commit_queue)
+            .commit_candidate(
+                confirmed,
+                comment,
+                label,
+                without_effect,
+                commit_queue,
+                true,
+            )
             .await;
         output.push_str(&sequence);
         (output, close)
@@ -3758,13 +4353,18 @@ impl SessionCli {
             Ok(count) => count,
             Err(usage) => return format!("{usage}\r\n"),
         };
+        let fetch_limit = count.saturating_mul(8).max(256);
         match self
             .listeners_context
             .core
-            .history_log(&self.info.identity, count)
+            .history_log(&self.info.identity, fetch_limit)
             .await
         {
-            Ok(log) => commit_list::render(&log),
+            Ok(log) => {
+                let mut commits = commit_list::filter_user_commits(log);
+                commits.truncate(count);
+                commit_list::render(&commits)
+            }
             Err(e) => format!("Error: {}\r\n", rendered_error(&e)),
         }
     }
@@ -3778,15 +4378,12 @@ impl SessionCli {
         };
         let core = &self.listeners_context.core;
         let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
-        if let Err(e) = core.authorize(&self.info.identity, crate::tls::AccessAction::Write, &root)
-        {
+        if let Err(e) = core.authorize_may_write(&self.info.identity, &root) {
             return (format!("Error: {}\r\n", rendered_error(&e)), false);
         }
-        let log = match core
-            .history_log(&self.info.identity, count.saturating_add(1))
-            .await
-        {
-            Ok(log) => log,
+        let fetch_limit = count.saturating_add(1).saturating_mul(8).max(256);
+        let log = match core.history_log(&self.info.identity, fetch_limit).await {
+            Ok(log) => commit_list::filter_user_commits(log),
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
         let Some(commit) = log.get(count) else {
@@ -3981,14 +4578,13 @@ impl SessionCli {
         label: Option<String>,
         without_effect: bool,
         commit_queue: Option<crate::tls::NorthCommitQueueOptions>,
+        had_inventory: bool,
     ) -> (String, bool) {
-        if confirmed.is_none()
-            && !without_effect
-            && matches!(
-                self.listeners_context.core.confirmation_state().await,
-                Ok(Some(_))
-            )
-        {
+        let ongoing_confirmation = matches!(
+            self.listeners_context.core.confirmation_state().await,
+            Ok(Some(_))
+        );
+        if confirmed.is_none() && !without_effect && ongoing_confirmation {
             return match self
                 .listeners_context
                 .core
@@ -3999,6 +4595,17 @@ impl SessionCli {
                 Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
             };
         }
+        let empty_notice = || {
+            if !without_effect {
+                self.candidate_modified
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+            if had_inventory && !without_effect {
+                ("Commit finished.\r\n".to_owned(), false)
+            } else {
+                ("% No modifications to commit.\r\n".to_owned(), false)
+            }
+        };
         let plan = match self
             .listeners_context
             .core
@@ -4006,8 +4613,14 @@ impl SessionCli {
             .await
         {
             Ok(p) => p,
+            Err(e) if !ongoing_confirmation && is_empty_commit_error(&e) => {
+                return empty_notice();
+            }
             Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
         };
+        if plan.empty && !without_effect && !ongoing_confirmation {
+            return empty_notice();
+        }
         let mut options = NorthCommitOptions::new_items("cli commit");
         options.comment = comment;
         options.label = label;
@@ -4033,20 +4646,73 @@ impl SessionCli {
                     .unwrap_or_else(|| "Commit finished.\r\n".to_owned());
                 (output, false)
             }
+            Err(e) if !ongoing_confirmation && is_empty_commit_error(&e) => empty_notice(),
             Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
         }
     }
 
     async fn display(&mut self, line: &str) -> (String, bool) {
+        fn extract_scope_tree(
+            tree: nos_data::tree::DataTree,
+            scope: Option<&crate::tls::NorthboundTarget>,
+        ) -> nos_data::tree::DataTree {
+            let Some(path) = scope.map(crate::tls::NorthboundTarget::path) else {
+                return tree;
+            };
+            if path.is_root() {
+                tree
+            } else if tree.obtain(path).is_some() {
+                tree.extract(std::slice::from_ref(path))
+            } else if let Some(nos_data::path::Predicate::Keys(wanted_keys)) =
+                path.steps().last().map(|step| &step.predicate)
+            {
+                let steps = path.steps();
+                let entries = steps
+                    .last()
+                    .map(|wanted| {
+                        tree.browse()
+                            .filter_map(|(candidate, _)| {
+                                let candidate_steps = candidate.steps();
+                                (candidate_steps.len() == steps.len()
+                                    && candidate_steps[..steps.len() - 1]
+                                        == steps[..steps.len() - 1]
+                                    && candidate_steps.last().is_some_and(|last| {
+                                        last.module == wanted.module
+                                            && last.name == wanted.name
+                                            && matches!(
+                                                &last.predicate,
+                                                nos_data::path::Predicate::Keys(actual_keys)
+                                                    if actual_keys.starts_with(wanted_keys)
+                                            )
+                                    }))
+                                .then_some(candidate)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                tree.extract(&entries)
+            } else {
+                nos_data::tree::DataTree::new(tree.schema().clone())
+            }
+        }
+
         let lower = line.to_ascii_lowercase();
+        let had_do = self.context.mode == ModeCli::Configuration
+            && (lower == "do" || lower.starts_with("do ") || lower.starts_with("do\t"));
+        let effective_lower = if had_do {
+            lower.get(2..).map(str::trim_start).unwrap_or("")
+        } else {
+            lower.as_str()
+        };
         let command = self.parse(line).await;
-        let (source, target, filters) = match &command {
+        let (source_kind, source, target, filters) = match &command {
             Ok(CliCommand::Show {
                 source,
                 target,
                 filters,
                 ..
             }) => (
+                *source,
                 match source {
                     SourceShow::Candidate | SourceShow::Differences => Datastore::Candidate,
                     SourceShow::Running | SourceShow::History => Datastore::Running,
@@ -4054,24 +4720,21 @@ impl SessionCli {
                 target.clone(),
                 filters.clone(),
             ),
-            _ => (
-                if self.context.mode == ModeCli::Configuration {
-                    Datastore::Candidate
-                } else {
-                    Datastore::Running
-                },
-                None,
-                Vec::new(),
-            ),
+            Ok(_) => return ("Error: unknown show command\r\n".to_owned(), false),
+            Err(err) => return (format!("Error: {}\r\n", err.message), false),
         };
-        let source = if lower.starts_with("show running-config")
-            || lower.starts_with("show configuration running")
+        let source = if effective_lower.starts_with("show running-config")
+            || effective_lower.starts_with("show configuration running")
         {
             Datastore::Running
         } else {
             source
         };
-        let scope = target.as_ref().or(self.context.position.as_ref());
+        let scope = target.as_ref().or_else(|| {
+            (!had_do)
+                .then_some(self.context.position.as_ref())
+                .flatten()
+        });
         let root = match scope {
             Some(crate::tls::NorthboundTarget::Device { id, .. }) => {
                 crate::tls::NorthboundTarget::Device {
@@ -4117,117 +4780,284 @@ impl SessionCli {
             || lower.ends_with(" plan")
             || lower.contains("side-effect-queue")
             || lower.contains("zombies");
-        let tree = match if reading_state {
-            self.listeners_context
-                .core
-                .read_state(&self.info.identity, read_target)
-                .await
-        } else {
-            self.listeners_context
+        let is_diff = !reading_state
+            && ((!had_do
+                && self.context.mode == ModeCli::Configuration
+                && target.is_none()
+                && (lower == "show configuration" || lower.starts_with("show configuration |")))
+                || matches!(source_kind, SourceShow::Differences));
+        let device = scope.and_then(crate::tls::NorthboundTarget::device);
+
+        let mut text = if is_diff {
+            let cand_tree = match self
+                .listeners_context
                 .core
                 .read_config(
                     &self.info.identity,
-                    source,
+                    Datastore::Candidate,
                     read_target,
                     ReadVersion::Current,
                 )
                 .await
-        } {
-            Ok(Some(a)) => a,
-            Ok(None) => return ("% No entries found.\r\n".to_owned(), false),
-            Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
-        };
-        let scoped_tree = if let Some(path) = scope.map(|target| target.path()) {
-            if path.is_root() {
-                tree
-            } else if tree.obtain(path).is_some() {
-                tree.extract(std::slice::from_ref(path))
-            } else if let Some(nos_data::path::Predicate::Keys(wanted_keys)) =
-                path.steps().last().map(|step| &step.predicate)
             {
-                let steps = path.steps();
-                let entries = steps
-                    .last()
-                    .map(|wanted| {
-                        tree.browse()
-                            .filter_map(|(candidate, _)| {
-                                let candidate_steps = candidate.steps();
-                                (candidate_steps.len() == steps.len()
-                                    && candidate_steps[..steps.len() - 1]
-                                        == steps[..steps.len() - 1]
-                                    && candidate_steps.last().is_some_and(|last| {
-                                        last.module == wanted.module
-                                            && last.name == wanted.name
-                                            && matches!(
-                                                &last.predicate,
-                                                nos_data::path::Predicate::Keys(actual_keys)
-                                                    if actual_keys.starts_with(wanted_keys)
-                                            )
-                                    }))
-                                .then_some(candidate)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                tree.extract(&entries)
-            } else {
-                nos_data::tree::DataTree::new(tree.schema().clone())
-            }
-        } else {
-            tree
-        };
-        if scoped_tree.roots().is_empty() {
-            return ("% No entries found.\r\n".to_owned(), false);
-        }
-        let device = scope.and_then(crate::tls::NorthboundTarget::device);
-        let mut text = if lower.contains("display curly-braces") {
-            rendered_curly(&scoped_tree)
-        } else if lower.contains("display xml") {
-            encoder_xml(
-                &scoped_tree,
-                &EncodingOptions {
-                    indentation: Some(2),
-                    ..EncodingOptions::default()
-                },
-            )
-        } else if lower.contains("display json") {
-            encoder_json(
-                &scoped_tree,
-                &JsonEncodingOptions {
-                    scope: if reading_state {
-                        nos_data::validation::Scope::All
-                    } else {
-                        nos_data::validation::Scope::Config
-                    },
-                    ..JsonEncodingOptions::default()
-                },
-            )
-        } else {
-            let mut lines = rendered_cli(&scoped_tree, device);
-            if (lower == "show configuration" && self.context.mode == ModeCli::Configuration)
-                || matches!(
-                    &command,
-                    Ok(CliCommand::Show {
-                        source: SourceShow::Differences,
-                        ..
-                    })
+                Ok(Some(t)) => Some(extract_scope_tree(t, scope)),
+                Ok(None) => None,
+                Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+            };
+            let run_tree = match self
+                .listeners_context
+                .core
+                .read_config(
+                    &self.info.identity,
+                    Datastore::Running,
+                    read_target,
+                    ReadVersion::Current,
                 )
+                .await
             {
-                let running = self
-                    .listeners_context
+                Ok(Some(t)) => Some(extract_scope_tree(t, scope)),
+                Ok(None) => None,
+                Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+            };
+            let cand_str = cand_tree
+                .as_ref()
+                .filter(|t| !t.roots().is_empty())
+                .map_or_else(String::new, |t| rendered_cli(t, device));
+            let run_str = run_tree
+                .as_ref()
+                .filter(|t| !t.roots().is_empty())
+                .map_or_else(String::new, |t| rendered_cli(t, device));
+            let mut blocks = Vec::new();
+            let main_diff = rendered_cli_changes(&cand_str, &run_str);
+            if !main_diff.is_empty() {
+                blocks.push(main_diff);
+            }
+            if scope.is_none()
+                && let Ok(ids) = self.listeners_context.core.list_devices().await
+            {
+                for id in ids {
+                    let dev_root = crate::tls::NorthboundTarget::Device {
+                        id: id.clone(),
+                        path: nos_data::path::DataPath::root(),
+                    };
+                    let dev_cand = match self
+                        .listeners_context
+                        .core
+                        .read_config(
+                            &self.info.identity,
+                            Datastore::Candidate,
+                            &dev_root,
+                            ReadVersion::Current,
+                        )
+                        .await
+                    {
+                        Ok(Some(t)) if !t.roots().is_empty() => rendered_cli(&t, Some(&id)),
+                        Ok(_) => String::new(),
+                        Err(_) => continue,
+                    };
+                    let dev_run = match self
+                        .listeners_context
+                        .core
+                        .read_config(
+                            &self.info.identity,
+                            Datastore::Running,
+                            &dev_root,
+                            ReadVersion::Current,
+                        )
+                        .await
+                    {
+                        Ok(Some(t)) if !t.roots().is_empty() => rendered_cli(&t, Some(&id)),
+                        Ok(_) => String::new(),
+                        Err(_) => continue,
+                    };
+                    if dev_cand.is_empty() && dev_run.is_empty() {
+                        continue;
+                    }
+                    let dev_diff = rendered_cli_changes(&dev_cand, &dev_run);
+                    if !dev_diff.is_empty() {
+                        blocks.push(dev_diff);
+                    }
+                }
+            }
+            blocks.join("\r\n")
+        } else {
+            let tree_opt = match if reading_state {
+                self.listeners_context
+                    .core
+                    .read_state(&self.info.identity, read_target)
+                    .await
+            } else {
+                self.listeners_context
                     .core
                     .read_config(
                         &self.info.identity,
-                        Datastore::Running,
-                        &root,
+                        source,
+                        read_target,
                         ReadVersion::Current,
                     )
-                    .await;
-                if let Ok(Some(running)) = running {
-                    lines = rendered_cli_changes(&lines, &rendered_cli(&running, device));
+                    .await
+            } {
+                Ok(Some(a)) => Some(extract_scope_tree(a, scope)),
+                Ok(None) => None,
+                Err(e) => return (format!("Error: {}\r\n", rendered_error(&e)), false),
+            };
+            let scoped_tree = tree_opt.filter(|t| !t.roots().is_empty());
+
+            if scope.is_some() || reading_state {
+                let Some(scoped_tree) = scoped_tree else {
+                    return ("% No entries found.\r\n".to_owned(), false);
+                };
+                if lower.contains("display curly-braces") {
+                    rendered_curly(&scoped_tree)
+                } else if lower.contains("display xml") {
+                    encoder_xml(
+                        &scoped_tree,
+                        &EncodingOptions {
+                            indentation: Some(2),
+                            ..EncodingOptions::default()
+                        },
+                    )
+                } else if lower.contains("display json") {
+                    encoder_json(
+                        &scoped_tree,
+                        &JsonEncodingOptions {
+                            scope: if reading_state {
+                                nos_data::validation::Scope::All
+                            } else {
+                                nos_data::validation::Scope::Config
+                            },
+                            ..JsonEncodingOptions::default()
+                        },
+                    )
+                } else {
+                    rendered_cli(&scoped_tree, device)
+                }
+            } else {
+                let mut device_trees = Vec::new();
+                if let Ok(ids) = self.listeners_context.core.list_devices().await {
+                    for id in ids {
+                        let dev_root = crate::tls::NorthboundTarget::Device {
+                            id: id.clone(),
+                            path: nos_data::path::DataPath::root(),
+                        };
+                        match self
+                            .listeners_context
+                            .core
+                            .read_config(
+                                &self.info.identity,
+                                source,
+                                &dev_root,
+                                ReadVersion::Current,
+                            )
+                            .await
+                        {
+                            Ok(Some(dev_tree)) if !dev_tree.roots().is_empty() => {
+                                device_trees.push((id, dev_tree));
+                            }
+                            Ok(_) => {}
+                            Err(err) if is_access_denied(&err) => {}
+                            Err(_) => {}
+                        }
+                    }
+                }
+                if scoped_tree.is_none() && device_trees.is_empty() {
+                    return ("% No entries found.\r\n".to_owned(), false);
+                }
+                if lower.contains("display curly-braces") {
+                    let mut parts = Vec::new();
+                    if let Some(server_tree) = &scoped_tree {
+                        parts.push(rendered_curly(server_tree));
+                    }
+                    for (id, dev_tree) in &device_trees {
+                        let inner = rendered_curly(dev_tree)
+                            .lines()
+                            .map(|l| format!("    {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\r\n");
+                        parts.push(format!("devices device {id} config {{\r\n{inner}\r\n}}"));
+                    }
+                    parts.join("\r\n")
+                } else if lower.contains("display xml") {
+                    let xml_opts = EncodingOptions {
+                        indentation: Some(2),
+                        ..EncodingOptions::default()
+                    };
+                    if device_trees.is_empty()
+                        && let Some(server_tree) = &scoped_tree
+                    {
+                        encoder_xml(server_tree, &xml_opts)
+                    } else {
+                        let mut parts = Vec::new();
+                        if let Some(server_tree) = &scoped_tree {
+                            parts.push(encoder_xml(server_tree, &xml_opts).trim_end().to_owned());
+                        }
+                        for (id, dev_tree) in &device_trees {
+                            let inner = encoder_xml(dev_tree, &xml_opts)
+                                .lines()
+                                .map(|l| format!("      {l}"))
+                                .collect::<Vec<_>>()
+                                .join("\r\n");
+                            parts.push(format!(
+                                "<devices xmlns=\"http://tail-f.com/ns/ncs\">\r\n  <device>\r\n    <name>{id}</name>\r\n    <config>\r\n{inner}\r\n    </config>\r\n  </device>\r\n</devices>"
+                            ));
+                        }
+                        parts.join("\r\n")
+                    }
+                } else if lower.contains("display json") {
+                    let json_opts = JsonEncodingOptions {
+                        scope: nos_data::validation::Scope::Config,
+                        ..JsonEncodingOptions::default()
+                    };
+                    if device_trees.is_empty()
+                        && let Some(server_tree) = &scoped_tree
+                    {
+                        encoder_json(server_tree, &json_opts)
+                    } else {
+                        let mut root_map = scoped_tree
+                            .as_ref()
+                            .and_then(|t| {
+                                serde_json::from_str::<serde_json::Value>(&encoder_json(
+                                    t, &json_opts,
+                                ))
+                                .ok()
+                            })
+                            .and_then(|v| match v {
+                                serde_json::Value::Object(m) => Some(m),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        let dev_items = device_trees
+                            .iter()
+                            .map(|(id, dev_tree)| {
+                                let cfg_val = serde_json::from_str::<serde_json::Value>(
+                                    &encoder_json(dev_tree, &JsonEncodingOptions::default()),
+                                )
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                                serde_json::json!({
+                                    "name": id.to_string(),
+                                    "config": cfg_val,
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        root_map.insert(
+                            "tailf-ncs:devices".to_owned(),
+                            serde_json::json!({ "device": dev_items }),
+                        );
+                        serde_json::to_string_pretty(&serde_json::Value::Object(root_map))
+                            .unwrap_or_default()
+                            .replace('\n', "\r\n")
+                    }
+                } else {
+                    let mut parts = Vec::new();
+                    if let Some(server_tree) = &scoped_tree {
+                        parts.push(rendered_cli(server_tree, None));
+                    }
+                    for (id, dev_tree) in &device_trees {
+                        parts.push(rendered_cli(dev_tree, Some(id)));
+                    }
+                    parts.join("\r\n!\r\n")
                 }
             }
-            lines
         };
         let device_entry = target.as_ref().and_then(|target| {
             let crate::tls::NorthboundTarget::Server(path) = target else {
@@ -6534,6 +7364,844 @@ module ex-cli {
                 );
                 assert!(elapsed < std::time::Duration::from_secs(5));
             }
+        }
+    }
+
+    mod lot4_fixes {
+        use super::*;
+        use crate::errors::{ErrorLabel, ErrorType, NorthError};
+        use crate::tls::{
+            AccessAction, Authenticator, Core, DeviceResult, FutureCore, Identity, Listener,
+            ListenerLimits, Method, NorthConfirmationState, NorthPlan, NorthboundCommitResult,
+            NorthboundTarget, ServiceRequest,
+        };
+        use nos_data::codec_json::OperationTree;
+        use nos_data::defaults::DefaultMode;
+        use nos_data::merge::{DefaultOperation, Deletion, apply_edition};
+        use nos_data::path::DataPath;
+        use nos_data::tree::{DataTree, IdDatastore};
+        use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
+        use nos_store::history_log::CommitSummary;
+        use nos_txn::errors::EffectOnDevice;
+        use nos_txn::plan::{ModificationTarget, Plan, PlanFingerprint};
+        use nos_txn::tracked::{IdTransaction, commit_message, start_message};
+        use nos_txn::transaction::device_failure_message;
+        use nos_yang::context::{ContextBuilder, FormatSource, YangContext};
+        use std::collections::BTreeMap;
+        use std::net::IpAddr;
+        use std::sync::{Mutex, OnceLock};
+
+        const SERVER_YANG_A: &str = r#"
+module tailf-ncs {
+  yang-version 1.1;
+  namespace "http://tail-f.com/ns/ncs";
+  prefix ncs;
+  container services {
+    list l3vpn {
+      key "name";
+      leaf name { type string; }
+      leaf asn { type uint32; }
+    }
+  }
+  container kickers {
+    leaf enabled { type boolean; }
+  }
+}
+"#;
+
+        const SERVER_YANG_B: &str = r#"
+module nos-kicker-ext {
+  yang-version 1.1;
+  namespace "urn:nos:kicker-ext";
+  prefix nke;
+  container kickers {
+    leaf interval { type uint16; }
+  }
+}
+"#;
+
+        const DEV_YANG: &str = r#"
+module dev-cfg {
+  yang-version 1.1;
+  namespace "urn:nos:dev-cfg";
+  prefix dc;
+  container system {
+    leaf hostname { type string; }
+    leaf domain { type string; }
+  }
+  container interfaces {
+    list interface {
+      key "name";
+      leaf name { type string; }
+      leaf mtu { type uint16; }
+    }
+  }
+}
+"#;
+
+        fn server_schema() -> Arc<YangContext> {
+            static S: OnceLock<Arc<YangContext>> = OnceLock::new();
+            S.get_or_init(|| {
+                Arc::new(
+                    ContextBuilder::new()
+                        .add_module_text(SERVER_YANG_A, FormatSource::Yang)
+                        .and_then(|b| b.add_module_text(SERVER_YANG_B, FormatSource::Yang))
+                        .and_then(ContextBuilder::compile)
+                        .expect("valid server schema"),
+                )
+            })
+            .clone()
+        }
+
+        fn dev_schema() -> Arc<YangContext> {
+            static S: OnceLock<Arc<YangContext>> = OnceLock::new();
+            S.get_or_init(|| {
+                Arc::new(
+                    ContextBuilder::new()
+                        .add_module_text(DEV_YANG, FormatSource::Yang)
+                        .and_then(ContextBuilder::compile)
+                        .expect("valid device schema"),
+                )
+            })
+            .clone()
+        }
+
+        struct DummyAuth;
+        impl Authenticator for DummyAuth {
+            fn verify_password(
+                &self,
+                _: &str,
+                _: &str,
+                _: IpAddr,
+                _: Listener,
+            ) -> Result<Identity, NorthError> {
+                Err(NorthError::Usage {
+                    message: "unused".into(),
+                })
+            }
+            fn verify_public_key(
+                &self,
+                _: &str,
+                _: &str,
+                _: IpAddr,
+                _: Listener,
+            ) -> Result<Identity, NorthError> {
+                Err(NorthError::Usage {
+                    message: "unused".into(),
+                })
+            }
+            fn identity_from_certificate(
+                &self,
+                _: &[u8],
+                _: IpAddr,
+                _: Listener,
+            ) -> Result<Identity, NorthError> {
+                Err(NorthError::Usage {
+                    message: "unused".into(),
+                })
+            }
+        }
+
+        #[derive(Default)]
+        struct Lot4State {
+            server_running: Option<DataTree>,
+            server_candidate: Option<DataTree>,
+            dev_running: BTreeMap<DeviceId, DataTree>,
+            dev_candidate: BTreeMap<DeviceId, DataTree>,
+            denied_devices: Vec<DeviceId>,
+            service_requests: Vec<ServiceRequest>,
+            plan_empty: bool,
+            empty_txn_error: bool,
+            confirmation: Option<NorthConfirmationState>,
+            confirmed_calls: usize,
+            history: Vec<CommitSummary>,
+            rolled_back_to: Option<CommitNumber>,
+        }
+
+        struct Lot4Core {
+            host_name: Option<String>,
+            state: Mutex<Lot4State>,
+        }
+
+        impl Lot4Core {
+            fn new(host_name: Option<&str>) -> Arc<Self> {
+                Arc::new(Self {
+                    host_name: host_name.map(str::to_owned),
+                    state: Mutex::new(Lot4State {
+                        server_running: Some(DataTree::new(server_schema())),
+                        server_candidate: Some(DataTree::new(server_schema())),
+                        ..Lot4State::default()
+                    }),
+                })
+            }
+
+            fn g(&self) -> std::sync::MutexGuard<'_, Lot4State> {
+                self.state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            }
+
+            fn access_denied() -> NorthError {
+                NorthError::Protocol {
+                    error_type: ErrorType::Application,
+                    label: ErrorLabel::AccessDenied,
+                    path: None,
+                    message: "access denied".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                }
+            }
+        }
+
+        impl Core for Lot4Core {
+            fn cli_host_name(&self) -> Option<&str> {
+                self.host_name.as_deref()
+            }
+
+            fn schema_server(&self) -> Arc<YangContext> {
+                server_schema()
+            }
+
+            fn schema_device(&self, _: &DeviceId) -> FutureCore<'_, Arc<YangContext>> {
+                Box::pin(std::future::ready(Ok(dev_schema())))
+            }
+
+            fn list_devices(&self) -> FutureCore<'_, Vec<DeviceId>> {
+                let mut ids: Vec<DeviceId> = {
+                    let e = self.g();
+                    e.dev_running
+                        .keys()
+                        .chain(e.dev_candidate.keys())
+                        .cloned()
+                        .collect()
+                };
+                ids.sort();
+                ids.dedup();
+                Box::pin(std::future::ready(Ok(ids)))
+            }
+
+            fn read_config(
+                &self,
+                identity: &Identity,
+                datastore: Datastore,
+                target: &NorthboundTarget,
+                _: ReadVersion,
+            ) -> FutureCore<'_, Option<DataTree>> {
+                if self
+                    .authorize(identity, AccessAction::Read, target)
+                    .is_err()
+                {
+                    return Box::pin(std::future::ready(Err(Self::access_denied())));
+                }
+                let e = self.g();
+                let tree = match target {
+                    NorthboundTarget::Server(_) => match datastore {
+                        Datastore::Running => e.server_running.clone(),
+                        Datastore::Candidate => e.server_candidate.clone(),
+                    },
+                    NorthboundTarget::Device { id, .. } => {
+                        if e.denied_devices.contains(id) {
+                            return Box::pin(std::future::ready(Err(Self::access_denied())));
+                        }
+                        match datastore {
+                            Datastore::Running => e.dev_running.get(id).cloned(),
+                            Datastore::Candidate => e.dev_candidate.get(id).cloned(),
+                        }
+                    }
+                };
+                Box::pin(std::future::ready(Ok(tree)))
+            }
+
+            fn read_state(
+                &self,
+                _: &Identity,
+                _: &NorthboundTarget,
+            ) -> FutureCore<'_, Option<DataTree>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+
+            fn prepare_plan(
+                &self,
+                _: &Identity,
+                _: Vec<NorthboundModification>,
+            ) -> FutureCore<'_, NorthPlan> {
+                Box::pin(std::future::ready(Err(NorthError::Usage {
+                    message: "unused".into(),
+                })))
+            }
+
+            fn prepare_candidate_plan(&self, _: &Identity) -> FutureCore<'_, NorthPlan> {
+                let e = self.g();
+                if e.empty_txn_error {
+                    return Box::pin(std::future::ready(Err(NorthError::Transaction(Box::new(
+                        nos_txn::errors::TxnError::EmptyTransaction,
+                    )))));
+                }
+                let desired = e
+                    .server_candidate
+                    .clone()
+                    .unwrap_or_else(|| DataTree::new(server_schema()));
+                let difference = nos_data::diff::diff(&desired, &desired).expect("diff");
+                let dev = DeviceId::new("r1").expect("id");
+                let plan = Plan {
+                    id: IdTransaction::from_value(1),
+                    device: dev.clone(),
+                    version_base: CommitNumber(1),
+                    target: IdDatastore::Running,
+                    revision_sent: difference.in_revision(Deletion::Delete),
+                    difference,
+                    desired,
+                    load: Vec::new(),
+                    steps: Vec::new(),
+                    fingerprint: PlanFingerprint::from_bytes([0; 32]),
+                    default_operation: DefaultOperation::Merge,
+                    fingerprint_schema: server_schema().fingerprint(),
+                    defaults_mode: DefaultMode::Explicit,
+                };
+                Box::pin(std::future::ready(Ok(NorthPlan {
+                    fingerprint: plan.fingerprint,
+                    devices: vec![dev],
+                    empty: e.plan_empty,
+                    plan,
+                })))
+            }
+
+            fn apply_plan(
+                &self,
+                _: &Identity,
+                plan: &NorthPlan,
+                _: &NorthCommitOptions,
+            ) -> FutureCore<'_, NorthboundCommitResult> {
+                Box::pin(std::future::ready(Ok(NorthboundCommitResult {
+                    transaction: plan.plan.id,
+                    version: Some(CommitNumber(2)),
+                    plan_text: Some("ok".to_owned()),
+                    queue_id: None,
+                })))
+            }
+
+            fn modify_candidate(
+                &self,
+                _: &Identity,
+                modifications: Vec<NorthboundModification>,
+            ) -> FutureCore<'_, ()> {
+                let mut e = self.g();
+                for m in modifications {
+                    match m.device {
+                        None => {
+                            let tree = e
+                                .server_candidate
+                                .get_or_insert_with(|| DataTree::new(server_schema()));
+                            if let ModificationTarget::Edition(ed) = m.target {
+                                apply_edition(tree, &ed, DefaultOperation::Merge).expect("merge");
+                            }
+                        }
+                        Some(id) => {
+                            let tree = e
+                                .dev_candidate
+                                .entry(id)
+                                .or_insert_with(|| DataTree::new(dev_schema()));
+                            if let ModificationTarget::Edition(ed) = m.target {
+                                apply_edition(tree, &ed, DefaultOperation::Merge).expect("merge");
+                            }
+                        }
+                    }
+                }
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn validate(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn cancel_candidate(&self, _: &Identity) -> FutureCore<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn set_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn release_lock(&self, _: &Identity, _: Datastore) -> FutureCore<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn session_terminated(&self, _: u32) -> FutureCore<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn holding_lock(
+                &self,
+                _: Datastore,
+            ) -> FutureCore<'_, Option<crate::tls::NorthboundLock>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+
+            fn confirmation_state(&self) -> FutureCore<'_, Option<NorthConfirmationState>> {
+                Box::pin(std::future::ready(Ok(self.g().confirmation.clone())))
+            }
+
+            fn confirm(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
+                let mut e = self.g();
+                e.confirmed_calls += 1;
+                e.confirmation = None;
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn cancel_confirmation(&self, _: &Identity, _: Option<&str>) -> FutureCore<'_, ()> {
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn execute_operation(
+                &self,
+                _: &Identity,
+                _: Option<&DeviceId>,
+                _: OperationTree,
+            ) -> FutureCore<'_, Option<OperationTree>> {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+
+            fn source_module(&self, _: &str, _: Option<&str>) -> FutureCore<'_, String> {
+                Box::pin(std::future::ready(Ok(String::new())))
+            }
+
+            fn history_log(
+                &self,
+                _: &Identity,
+                limit: usize,
+            ) -> FutureCore<'_, Vec<CommitSummary>> {
+                let items = self.g().history.iter().take(limit).cloned().collect();
+                Box::pin(std::future::ready(Ok(items)))
+            }
+
+            fn rollback_candidate(&self, _: &Identity, target: CommitNumber) -> FutureCore<'_, ()> {
+                self.g().rolled_back_to = Some(target);
+                Box::pin(std::future::ready(Ok(())))
+            }
+
+            fn authorize(
+                &self,
+                identity: &Identity,
+                action: AccessAction,
+                target: &NorthboundTarget,
+            ) -> Result<(), NorthError> {
+                match identity.name.as_str() {
+                    "noc-n1" if action == AccessAction::Write => Err(Self::access_denied()),
+                    // `ing-reseau`: `write-default: deny`, only permitted on `/tailf-ncs:services`.
+                    "ing-reseau" if action == AccessAction::Write => match target {
+                        NorthboundTarget::Server(p)
+                            if p.to_string().starts_with("/tailf-ncs:services") =>
+                        {
+                            Ok(())
+                        }
+                        _ => Err(Self::access_denied()),
+                    },
+                    _ => Ok(()),
+                }
+            }
+
+            fn authorize_may_write(
+                &self,
+                identity: &Identity,
+                target: &NorthboundTarget,
+            ) -> Result<(), NorthError> {
+                match identity.name.as_str() {
+                    "noc-n1" => Err(Self::access_denied()),
+                    "ing-reseau" => match target {
+                        NorthboundTarget::Server(p)
+                            if p.is_root() || p.to_string().starts_with("/tailf-ncs:services") =>
+                        {
+                            Ok(())
+                        }
+                        _ => Err(Self::access_denied()),
+                    },
+                    _ => Ok(()),
+                }
+            }
+
+            fn manage_service(
+                &self,
+                _: &Identity,
+                request: ServiceRequest,
+            ) -> FutureCore<'_, DeviceResult> {
+                self.g().service_requests.push(request.clone());
+                let text = match request {
+                    ServiceRequest::CheckSync { point, key } => {
+                        format!("service {point} {key}: in-sync\n")
+                    }
+                    ServiceRequest::Redeploy {
+                        point,
+                        key,
+                        dry_run,
+                    } => {
+                        format!("re-deploy {point} {key} dry_run={dry_run}\ndone\n")
+                    }
+                    ServiceRequest::GetModifications { point, key } => {
+                        format!("modifications for {point} {key}:\n  + asn 65001\n")
+                    }
+                };
+                Box::pin(std::future::ready(Ok(DeviceResult {
+                    succeeded: true,
+                    text,
+                })))
+            }
+        }
+
+        fn make_session(core: Arc<Lot4Core>, user: &str) -> SessionCli {
+            let ctx = Arc::new(ListenersContext::new(
+                core,
+                Arc::new(DummyAuth),
+                ListenerLimits::default(),
+            ));
+            let identity = Identity::new_value(
+                user,
+                Method::Password,
+                IpAddr::from([127, 0, 0, 1]),
+                Listener::Cli,
+            )
+            .with_session(1);
+            let info = InfoSession {
+                id: 1,
+                identity,
+                opened_at: Timestamp(0),
+                rpc_received: 0,
+                rpc_in_error: 0,
+            };
+            let mut terminal = TerminalParameters::by_default();
+            terminal.lines = 0;
+            SessionCli::new_value(ctx, info, terminal)
+        }
+
+        async fn run_cmd(session: &mut SessionCli, line: &str) -> (String, bool) {
+            let out = session.receive_bytes(format!("{line}\r").as_bytes()).await;
+            (String::from_utf8_lossy(&out.bytes).into_owned(), out.close)
+        }
+
+        #[tokio::test]
+        async fn services_day2_commands_execute_with_nacm_and_crlf() {
+            let core = Lot4Core::new(None);
+            let mut admin = make_session(core.clone(), "admin");
+            let _ = admin.opening_bytes();
+
+            let (out, _) = run_cmd(&mut admin, "services check-sync l3vpn ACME").await;
+            assert!(out.contains("service l3vpn ACME: in-sync\r\n"), "{out:?}");
+
+            let (out, _) = run_cmd(&mut admin, "services re-deploy l3vpn ACME dry-run").await;
+            assert!(
+                out.contains("re-deploy l3vpn ACME dry_run=true\r\ndone\r\n"),
+                "{out:?}"
+            );
+
+            let (out, _) = run_cmd(&mut admin, "services get-modifications l3vpn ACME").await;
+            assert!(
+                out.contains("modifications for l3vpn ACME:\r\n  + asn 65001\r\n"),
+                "{out:?}"
+            );
+
+            // `do services ...` from configuration mode
+            run_cmd(&mut admin, "configure").await;
+            let (out, _) = run_cmd(&mut admin, "do services re-deploy l3vpn ACME").await;
+            assert!(
+                out.contains("re-deploy l3vpn ACME dry_run=false\r\n"),
+                "{out:?}"
+            );
+            assert_eq!(core.g().service_requests.len(), 4);
+
+            // Read-only `noc-n1`: allowed on check-sync/get-modifications, denied on re-deploy
+            let mut noc = make_session(core, "noc-n1");
+            let _ = noc.opening_bytes();
+            let (ok_read, _) = run_cmd(&mut noc, "services check-sync l3vpn ACME").await;
+            assert!(ok_read.contains("in-sync"), "{ok_read:?}");
+            let (denied_write, _) = run_cmd(&mut noc, "services re-deploy l3vpn ACME").await;
+            assert!(
+                denied_write.contains("Error: access denied"),
+                "{denied_write:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn configure_uses_authorize_may_write_and_empty_commit_prints_notice() {
+            let core = Lot4Core::new(None);
+
+            // `noc-n1` (strictly read-only) is refused on `configure` and `conf`
+            let mut noc = make_session(core.clone(), "noc-n1");
+            let _ = noc.opening_bytes();
+            let (out, _) = run_cmd(&mut noc, "configure").await;
+            assert!(out.contains("Error: access denied"), "{out:?}");
+            assert_eq!(noc.prompt(), "nos# ");
+            let (out2, _) = run_cmd(&mut noc, "conf").await;
+            assert!(out2.contains("Error: access denied"), "{out2:?}");
+            assert_eq!(noc.prompt(), "nos# ");
+
+            // `ing-reseau` (`write-default: deny`, permit only on `/tailf-ncs:services`) enters `configure`
+            let mut ing = make_session(core.clone(), "ing-reseau");
+            let _ = ing.opening_bytes();
+            let (out_ing, _) = run_cmd(&mut ing, "configure").await;
+            assert!(!out_ing.contains("Error:"), "{out_ing:?}");
+            assert_eq!(ing.prompt(), "nos(config)# ");
+
+            // Empty commit prints `% No modifications to commit.` instead of `Commit finished.`
+            core.g().plan_empty = true;
+            let (empty1, _) = run_cmd(&mut ing, "commit").await;
+            assert!(
+                empty1.contains("% No modifications to commit."),
+                "{empty1:?}"
+            );
+            assert!(!empty1.contains("Commit finished."), "{empty1:?}");
+
+            core.g().plan_empty = false;
+            core.g().empty_txn_error = true;
+            let (empty2, _) = run_cmd(&mut ing, "commit").await;
+            assert!(
+                empty2.contains("% No modifications to commit."),
+                "{empty2:?}"
+            );
+
+            // Ongoing `commit confirmed` MUST still call `confirm` and succeed!
+            core.g().empty_txn_error = false;
+            core.g().plan_empty = true;
+            core.g().confirmation = Some(NorthConfirmationState {
+                persist: None,
+                seconds_remaining: 60,
+                user: "ing-reseau".to_owned(),
+            });
+            let (confirmed, _) = run_cmd(&mut ing, "commit").await;
+            assert!(confirmed.contains("Commit confirmed."), "{confirmed:?}");
+            assert_eq!(core.g().confirmed_calls, 1);
+        }
+
+        #[tokio::test]
+        async fn show_device_config_multi_device_running_and_commit_changes_with_deletions() {
+            let core = Lot4Core::new(None);
+            let r1 = DeviceId::new("r1").expect("id");
+            let r2 = DeviceId::new("r2").expect("id");
+            let secret_dev = DeviceId::new("r3-denied").expect("id");
+
+            let mut t_r1_run = DataTree::new(dev_schema());
+            t_r1_run
+                .define_text(&DataPath::parse("/dev-cfg:system/hostname").unwrap(), "pe1")
+                .unwrap();
+            t_r1_run
+                .define_text(
+                    &DataPath::parse("/dev-cfg:system/domain").unwrap(),
+                    "corp.net",
+                )
+                .unwrap();
+
+            // In candidate on r1: `domain` is deleted (`no domain`), `hostname` unchanged
+            let mut t_r1_cand = DataTree::new(dev_schema());
+            t_r1_cand
+                .define_text(&DataPath::parse("/dev-cfg:system/hostname").unwrap(), "pe1")
+                .unwrap();
+
+            let mut t_r2_run = DataTree::new(dev_schema());
+            t_r2_run
+                .define_text(&DataPath::parse("/dev-cfg:system/hostname").unwrap(), "pe2")
+                .unwrap();
+            let mut t_r2_cand = t_r2_run.clone();
+            t_r2_cand
+                .define_text(
+                    &DataPath::parse("/dev-cfg:interfaces/interface[name='eth0']/mtu").unwrap(),
+                    "9000",
+                )
+                .unwrap();
+
+            let mut t_denied = DataTree::new(dev_schema());
+            t_denied
+                .define_text(
+                    &DataPath::parse("/dev-cfg:system/hostname").unwrap(),
+                    "hidden",
+                )
+                .unwrap();
+
+            {
+                let mut g = core.g();
+                g.dev_running.insert(r1.clone(), t_r1_run);
+                g.dev_candidate.insert(r1.clone(), t_r1_cand);
+                g.dev_running.insert(r2.clone(), t_r2_run);
+                g.dev_candidate.insert(r2.clone(), t_r2_cand);
+                g.dev_running.insert(secret_dev.clone(), t_denied.clone());
+                g.dev_candidate.insert(secret_dev.clone(), t_denied);
+                g.denied_devices.push(secret_dev);
+            }
+
+            let mut s = make_session(core, "admin");
+            let _ = s.opening_bytes();
+
+            // 13.a: syntax/unknown target error in `show running-config` is NOT swallowed
+            let (bad_show, _) = run_cmd(&mut s, "show running-config bogus-root").await;
+            assert!(
+                bad_show.contains("Error:"),
+                "must report parse error: {bad_show:?}"
+            );
+            assert!(!bad_show.contains("pe1"), "{bad_show:?}");
+
+            // 13.b: `show devices device r1 config` without subpath works
+            let (dev_show, _) = run_cmd(&mut s, "show devices device r1 config").await;
+            assert!(
+                dev_show.contains("devices device r1 config"),
+                "{dev_show:?}"
+            );
+            assert!(dev_show.contains("hostname pe1"), "{dev_show:?}");
+            assert!(!dev_show.contains("pe2"), "{dev_show:?}");
+
+            // 13.b: `show running-config` at root (even with empty server tree) renders r1 & r2, skips NACM-denied r3
+            let (global_run, _) = run_cmd(&mut s, "show running-config").await;
+            assert!(
+                global_run.contains("devices device r1 config"),
+                "{global_run:?}"
+            );
+            assert!(global_run.contains("hostname pe1"), "{global_run:?}");
+            assert!(
+                global_run.contains("devices device r2 config"),
+                "{global_run:?}"
+            );
+            assert!(global_run.contains("hostname pe2"), "{global_run:?}");
+            assert!(!global_run.contains("hidden"), "{global_run:?}");
+
+            let (global_curly, _) =
+                run_cmd(&mut s, "show running-config | display curly-braces").await;
+            assert!(
+                global_curly.contains("devices device r1 config {"),
+                "{global_curly:?}"
+            );
+
+            // 13.c: `show configuration commit changes` includes r1 deletion (`no domain corp.net`) and r2 addition
+            let (changes, _) = run_cmd(&mut s, "show configuration commit changes").await;
+            assert!(changes.contains("devices device r1 config"), "{changes:?}");
+            assert!(
+                changes.contains("no domain corp.net"),
+                "deletion must be visible: {changes:?}"
+            );
+            assert!(changes.contains("devices device r2 config"), "{changes:?}");
+            assert!(changes.contains("mtu 9000"), "{changes:?}");
+        }
+
+        #[tokio::test]
+        async fn commit_list_rollback_and_ergonomics_work_end_to_end() {
+            let core = Lot4Core::new(Some("nos-demo"));
+            let tx1 = IdTransaction::from_value(10);
+            let tx2 = IdTransaction::from_value(11);
+            let r1 = DeviceId::new("r1").expect("id");
+            let fp = PlanFingerprint::from_bytes([1; 32]);
+            {
+                let mut g = core.g();
+                // Interleave internal markers and per-device sub-commits between two user commits
+                g.history = vec![
+                    CommitSummary {
+                        number_value: CommitNumber(6),
+                        author: "nos-txn".to_owned(),
+                        timestamp: Timestamp(6_000),
+                        message: start_message(tx2, &r1, &fp),
+                        devices: Vec::new(),
+                    },
+                    CommitSummary {
+                        number_value: CommitNumber(5),
+                        author: "admin".to_owned(),
+                        timestamp: Timestamp(5_000),
+                        message: commit_message("cli commit comment add bgp label chg-2", tx2),
+                        devices: vec![r1.clone()],
+                    },
+                    CommitSummary {
+                        number_value: CommitNumber(4),
+                        author: "nos-txn".to_owned(),
+                        timestamp: Timestamp(4_000),
+                        message: device_failure_message(tx2, &r1, EffectOnDevice::Unchanged),
+                        devices: vec![r1.clone()],
+                    },
+                    CommitSummary {
+                        number_value: CommitNumber(3),
+                        author: "nos-txn".to_owned(),
+                        timestamp: Timestamp(3_000),
+                        message: start_message(tx1, &r1, &fp),
+                        devices: Vec::new(),
+                    },
+                    CommitSummary {
+                        number_value: CommitNumber(2),
+                        author: "admin".to_owned(),
+                        timestamp: Timestamp(2_000),
+                        message: commit_message("cli commit comment init core label chg-1", tx1),
+                        devices: vec![r1],
+                    },
+                ];
+            }
+
+            let mut s = make_session(core.clone(), "admin");
+            let opening = String::from_utf8_lossy(&s.opening_bytes()).into_owned();
+            // 20.a: custom host_name prompt
+            assert!(opening.ends_with("nos-demo# "), "{opening:?}");
+            assert_eq!(s.prompt(), "nos-demo# ");
+
+            // 20.d: operational help
+            let (op_help, _) = run_cmd(&mut s, "help").await;
+            assert!(
+                op_help.contains("services check-sync|re-deploy|get-modifications")
+                    && op_help.contains("quit")
+                    && op_help.contains("show commit list"),
+                "{op_help:?}"
+            );
+
+            // Enter configuration mode: prompt, config-load prompt, config help
+            run_cmd(&mut s, "configure").await;
+            assert_eq!(s.prompt(), "nos-demo(config)# ");
+            let (cfg_help, _) = run_cmd(&mut s, "help").await;
+            assert!(
+                cfg_help.contains("rollback configuration <n>")
+                    && cfg_help.contains("do <operational-command>")
+                    && cfg_help.contains("load merge terminal"),
+                "{cfg_help:?}"
+            );
+
+            // 20.c & 14.a/b/c: `do show commit list` and `do show history` in configuration mode
+            let (clist, _) = run_cmd(&mut s, "do show commit list").await;
+            assert!(
+                clist.contains("chg-2") && clist.contains("add bgp"),
+                "{clist:?}"
+            );
+            assert!(
+                clist.contains("chg-1") && clist.contains("init core"),
+                "{clist:?}"
+            );
+            assert!(
+                !clist.contains("??"),
+                "no transaction footer control chars: {clist:?}"
+            );
+            assert!(
+                !clist.contains("nos-txn"),
+                "markers filtered out: {clist:?}"
+            );
+
+            let (dohist, _) = run_cmd(&mut s, "do show history").await;
+            assert!(dohist.contains("configure"), "{dohist:?}");
+
+            // 14.c: `rollback configuration 1` skips markers (6, 4, 3) and rolls back to user commit #2!
+            let (rb, _) = run_cmd(&mut s, "rollback configuration 1").await;
+            assert!(rb.contains("Rollback to commit 2 prepared"), "{rb:?}");
+            assert_eq!(core.g().rolled_back_to, Some(CommitNumber(2)));
+
+            // 20.e: deduplicated `kickers` in `known_block_roots` at root + submode `config-services` error
+            let (root_err, _) = run_cmd(&mut s, "bof {}").await;
+            assert!(
+                root_err.contains(
+                    "unknown element 'bof' at the configuration root (known: kickers, services)"
+                ),
+                "{root_err:?}"
+            );
+            run_cmd(&mut s, "services").await;
+            assert_eq!(s.prompt(), "nos-demo(config-services)# ");
+            let (sub_err, _) = run_cmd(&mut s, "services {}").await;
+            assert!(
+                sub_err.contains("unknown element 'services' under services (known: l3vpn) (use 'top' to return to root)"),
+                "{sub_err:?}"
+            );
+
+            // 20.b: `quit` in configuration mode returns to operational; `quit` in operational closes session
+            let (_, closed_cfg) = run_cmd(&mut s, "quit").await;
+            assert!(!closed_cfg);
+            assert_eq!(s.prompt(), "nos-demo# ");
+            let (bye, closed_op) = run_cmd(&mut s, "quit").await;
+            assert!(closed_op, "{bye:?}");
+            assert!(bye.contains("Session closed."), "{bye:?}");
         }
     }
 }

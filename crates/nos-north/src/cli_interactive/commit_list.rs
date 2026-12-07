@@ -4,7 +4,7 @@
 //!
 //! The list is read from the history of the store (`Core::history_log`), not from the history of the
 //! CLI session. The comment and the label of a commit made by the CLI are kept in its message
-//! (`cli commit commentaire <comment> etiquette <label>`, see `NorthCommitOptions`); other commits
+//! (`cli commit comment <comment> label <label>`, see `NorthCommitOptions`); other commits
 //! (NETCONF, queue, services) show their message as the comment and have no label.
 
 use nos_store::history_log::CommitSummary;
@@ -14,8 +14,10 @@ pub const COUNT_DEFAULT: usize = 20;
 /// Largest number of commits listed.
 pub const COUNT_MAX: usize = 1000;
 
-const COMMENT_MARK: &str = " commentaire ";
-const LABEL_MARK: &str = " etiquette ";
+const COMMENT_MARK: &str = " comment ";
+const COMMENT_MARK_FR: &str = " commentaire ";
+const LABEL_MARK: &str = " label ";
+const LABEL_MARK_FR: &str = " etiquette ";
 
 /// Recognizes a `show commit list [<n>]` line (words compared without case, already lowered).
 ///
@@ -54,21 +56,48 @@ pub fn parse(lower: &str) -> Option<Result<usize, String>> {
 /// use nos_north::cli_interactive::commit_list::split_message;
 ///
 /// assert_eq!(
-///     split_message("cli commit commentaire add vlan etiquette ticket-42"),
+///     split_message("cli commit comment add vlan label ticket-42"),
 ///     ("add vlan".to_owned(), "ticket-42".to_owned())
 /// );
 /// assert_eq!(split_message("cli commit"), ("cli commit".to_owned(), String::new()));
 /// ```
 pub fn split_message(message: &str) -> (String, String) {
-    let (rest, label) = match message.rfind(LABEL_MARK) {
-        Some(at) => (&message[..at], &message[at + LABEL_MARK.len()..]),
-        None => (message, ""),
-    };
-    let comment = match rest.find(COMMENT_MARK) {
-        Some(at) => &rest[at + COMMENT_MARK.len()..],
-        None => rest,
-    };
+    let body = message
+        .split("\n\ntransaction ")
+        .next()
+        .unwrap_or(message)
+        .trim_end();
+    fn split_label(body: &str) -> (&str, &str) {
+        for mark in [LABEL_MARK, LABEL_MARK_FR] {
+            if let Some(at) = body.rfind(mark) {
+                let candidate = &body[at + mark.len()..];
+                if !candidate.is_empty() && !candidate.contains(char::is_whitespace) {
+                    return (&body[..at], candidate);
+                }
+            }
+        }
+        (body, "")
+    }
+    let (rest, label) = split_label(body);
+    let comment = rest
+        .find(COMMENT_MARK)
+        .map(|at| &rest[at + COMMENT_MARK.len()..])
+        .or_else(|| {
+            rest.find(COMMENT_MARK_FR)
+                .map(|at| &rest[at + COMMENT_MARK_FR.len()..])
+        })
+        .unwrap_or(rest);
     (comment.to_owned(), label.to_owned())
+}
+
+/// Keeps only user-facing commits, discarding internal transaction markers and per-device sub-commits.
+pub fn filter_user_commits(log: Vec<CommitSummary>) -> Vec<CommitSummary> {
+    log.into_iter()
+        .filter(|c| {
+            !crate::commands::is_commit_marker(&c.message)
+                && nos_txn::transaction::parse_device_message(&c.message).is_none()
+        })
+        .collect()
 }
 
 /// `YYYY-MM-DD HH:MM:SS` (UTC) of a time in milliseconds since the Unix epoch.
@@ -161,4 +190,92 @@ pub fn render(commits: &[CommitSummary]) -> String {
         out.push_str(&line(row));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_store::engine::{CommitNumber, DeviceId, Timestamp};
+    use nos_txn::errors::EffectOnDevice;
+    use nos_txn::plan::PlanFingerprint;
+    use nos_txn::tracked::{IdTransaction, commit_message, start_message};
+    use nos_txn::transaction::device_failure_message;
+
+    #[test]
+    fn split_message_handles_english_french_and_transaction_footer() {
+        let tx = IdTransaction::from_value(42);
+        let stored = commit_message("cli commit comment add vlan label ticket-42", tx);
+        assert_eq!(
+            split_message(&stored),
+            ("add vlan".to_owned(), "ticket-42".to_owned())
+        );
+        let plain = commit_message("cli commit", tx);
+        assert_eq!(
+            split_message(&plain),
+            ("cli commit".to_owned(), String::new())
+        );
+        assert_eq!(
+            split_message("cli commit commentaire add vlan etiquette ticket-42"),
+            ("add vlan".to_owned(), "ticket-42".to_owned())
+        );
+        assert_eq!(
+            split_message("cli commit comment fix label on uplink"),
+            ("fix label on uplink".to_owned(), String::new())
+        );
+
+        let rendered = render(&[CommitSummary {
+            number_value: CommitNumber(3),
+            author: "admin".to_owned(),
+            timestamp: Timestamp(1_700_000_000_000),
+            message: stored,
+            devices: Vec::new(),
+        }]);
+        assert!(
+            !rendered.contains("??"),
+            "no control artifacts: {rendered:?}"
+        );
+        assert!(rendered.contains("ticket-42"), "{rendered:?}");
+        assert!(rendered.contains("add vlan"), "{rendered:?}");
+    }
+
+    #[test]
+    fn filter_user_commits_strips_markers_and_device_subcommits() {
+        let tx = IdTransaction::from_value(7);
+        let dev = DeviceId::new("r1").expect("device id");
+        let fp = PlanFingerprint::from_bytes([0xab; 32]);
+        let log = vec![
+            CommitSummary {
+                number_value: CommitNumber(4),
+                author: "nos-txn".to_owned(),
+                timestamp: Timestamp(4000),
+                message: start_message(tx, &dev, &fp),
+                devices: Vec::new(),
+            },
+            CommitSummary {
+                number_value: CommitNumber(3),
+                author: "admin".to_owned(),
+                timestamp: Timestamp(3000),
+                message: commit_message("cli commit comment second label v2", tx),
+                devices: vec![dev.clone()],
+            },
+            CommitSummary {
+                number_value: CommitNumber(2),
+                author: "nos-txn".to_owned(),
+                timestamp: Timestamp(2000),
+                message: device_failure_message(tx, &dev, EffectOnDevice::Unchanged),
+                devices: vec![dev.clone()],
+            },
+            CommitSummary {
+                number_value: CommitNumber(1),
+                author: "admin".to_owned(),
+                timestamp: Timestamp(1000),
+                message: commit_message("cli commit comment first label v1", tx),
+                devices: vec![dev],
+            },
+        ];
+        let filtered = filter_user_commits(log);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].number_value, CommitNumber(3));
+        assert_eq!(filtered[1].number_value, CommitNumber(1));
+    }
 }
