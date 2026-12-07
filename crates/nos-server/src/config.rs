@@ -366,6 +366,10 @@ struct DocumentJ4 {
     #[serde(default)]
     profiles: Option<PathBuf>,
     #[serde(default)]
+    local_models_roots: Vec<PathBuf>,
+    #[serde(default)]
+    yang_file_max_mib: Option<u64>,
+    #[serde(default)]
     profile_registry: Option<PathBuf>,
     #[serde(default)]
     compat: Option<CompatYaml>,
@@ -739,6 +743,8 @@ struct YamlLimits {
     sessions_max: usize,
     #[serde(default = "default_requests")]
     jsonrpc_requests_per_session: u64,
+    #[serde(default)]
+    yang_file_max_mib: Option<u64>,
 }
 impl Default for YamlLimits {
     fn default() -> Self {
@@ -746,6 +752,7 @@ impl Default for YamlLimits {
             max_size_mib: default_size(),
             sessions_max: sessions_default(),
             jsonrpc_requests_per_session: default_requests(),
+            yang_file_max_mib: None,
         }
     }
 }
@@ -1689,6 +1696,14 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .profiles
         .or_else(|| env::var_os("NOS_PROFILS").map(PathBuf::from))
         .unwrap_or(base.profiles);
+    validate_local_models_roots(&raw.local_models_roots)?;
+    base.local_models_roots = raw.local_models_roots;
+    if let Some(max_mib) = raw.yang_file_max_mib.or(raw.limits.yang_file_max_mib) {
+        if max_mib == 0 || max_mib > 256 {
+            bail!("yang_file_max_mib must be between 1 and 256");
+        }
+        base.yang_file_max_mib = max_mib;
+    }
     let profile_registry_explicit = raw.profile_registry.is_some();
     let profile_registry = raw
         .profile_registry
@@ -1786,6 +1801,9 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
             })
         })
         .transpose()?;
+    if let Some(ref compat_cfg) = compat {
+        base.yang_file_max_mib = compat_cfg.yang_file_max_mib;
+    }
     base.control_socket = raw.server.control_socket.clone();
     base.cache_schemas = raw
         .cache_schemas
@@ -1980,6 +1998,8 @@ pub struct Configuration {
     pub packages: Option<PathBuf>,
     /// Additional package directories or archives configured via `compat.package_paths`.
     pub package_paths: Vec<PathBuf>,
+    /// Allowed shared filesystem roots for `modules.source: local-dir` profiles.
+    pub local_models_roots: Vec<PathBuf>,
     /// Maximum size of a source YANG file in MiB (default 256).
     pub yang_file_max_mib: u64,
     /// Declarative stand-in file loaded at startup.
@@ -2257,6 +2277,7 @@ impl Default for Configuration {
             file_metrics: None,
             packages: None,
             package_paths: Vec::new(),
+            local_models_roots: Vec::new(),
             yang_file_max_mib: 256,
             substitute: None,
             adapters: None,
@@ -2397,6 +2418,16 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
         if let Some(adapters) = raw.adapters {
             configuration.adapters = Some(adapters_checked(adapters, &configuration.data)?);
         }
+        if !raw.local_models_roots.is_empty() {
+            validate_local_models_roots(&raw.local_models_roots)?;
+            configuration.local_models_roots = raw.local_models_roots;
+        }
+        if let Some(max_mib) = raw.yang_file_max_mib.or(raw.limits.yang_file_max_mib) {
+            if max_mib == 0 || max_mib > 256 {
+                bail!("yang_file_max_mib must be between 1 and 256");
+            }
+            configuration.yang_file_max_mib = max_mib;
+        }
         if let Some(compat) = raw.compat {
             if compat.yang_file_max_mib == 0 || compat.yang_file_max_mib > 256 {
                 bail!("compat.yang_file_max_mib must be between 1 and 256");
@@ -2439,6 +2470,24 @@ pub fn load_j2(args: &[String]) -> Result<(Configuration, Vec<String>)> {
         })
     });
     Ok((configuration, remains.to_vec()))
+}
+
+fn validate_local_models_roots(roots: &[PathBuf]) -> Result<()> {
+    for root in roots {
+        if root.as_os_str().is_empty() {
+            bail!("local_models_roots cannot contain an empty path");
+        }
+        if root
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            bail!(
+                "local_models_roots cannot contain '..' segments : {}",
+                root.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn from_globals<F>(globals: &GlobalOptionsJ2, mut variable: F) -> Result<Configuration>
@@ -2513,6 +2562,7 @@ where
         file_metrics,
         packages: None,
         package_paths: Vec::new(),
+        local_models_roots: Vec::new(),
         yang_file_max_mib: 256,
         substitute: find_substitute_example(),
         adapters: None,

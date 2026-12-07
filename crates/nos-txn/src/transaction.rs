@@ -653,9 +653,9 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         self
     }
 
-    /// SSH target of a device, honouring the master key of the context: encrypted credentials
-    /// work on every path (apply, crash resume, confirmed-commit follow-up), not only on the
-    /// nominal one.
+    /// SSH target of a device, honouring the master key and authgroups of the context: encrypted
+    /// credentials and authgroups work on every path (apply, crash resume, confirmed-commit
+    /// follow-up), not only on the nominal one.
     ///
     /// # Errors
     ///
@@ -664,7 +664,21 @@ impl<'a, C: Connector> TransactionContext<'a, C> {
         &self,
         device: &Device,
     ) -> Result<nos_connect::netconf_transport::SshTarget, TxnError> {
-        Inventory::ssh_target_opt(device, self.master_key)
+        self.ssh_target_for_user(device, None)
+    }
+
+    /// SSH target of a device resolved for an optional northbound user (`umap` -> `default-map`).
+    ///
+    /// # Errors
+    ///
+    /// `TxnError::Device` wrapping the credentials error.
+    pub fn ssh_target_for_user(
+        &self,
+        device: &Device,
+        northbound_user: Option<&str>,
+    ) -> Result<nos_connect::netconf_transport::SshTarget, TxnError> {
+        self.inventory
+            .resolve_ssh_target(device, self.master_key, northbound_user)
             .map_err(|e| TxnError::Device(Box::new(e)))
     }
 }
@@ -1911,7 +1925,10 @@ impl Transaction {
                 });
                 continue;
             }
-            let target = ctx.ssh_target(&eq)?;
+            let target = ctx.ssh_target_for_user(
+                &eq,
+                (!options.author.is_empty()).then_some(options.author.as_str()),
+            )?;
             ids.insert(id.clone());
             lines.push((pe.clone(), eq, target, copy, schema, settings));
         }

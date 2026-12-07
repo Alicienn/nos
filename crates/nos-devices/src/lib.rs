@@ -1,6 +1,7 @@
 //! Inventory, encrypted credentials, synchronization, drift detection, alarms, fleet.
 
 pub mod alarms;
+pub mod authgroups;
 pub mod direct_drifts;
 pub mod drifts;
 pub mod errors;

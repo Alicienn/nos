@@ -96,6 +96,114 @@ const NOS_KICKERS_MODULE: &str = r#"module nos-kickers {
   }
 }"#;
 
+/// Project-owned model for industrial southbound onboarding (`fetch-host-keys`, `authgroups`).
+pub const NOS_ONBOARDING_MODULE: &str = r#"module nos-onboarding {
+  yang-version 1.1;
+  namespace "urn:nos:onboarding";
+  prefix nob;
+
+  rpc device-fetch-host-keys {
+    input {
+      leaf device { type string; mandatory true; }
+      leaf replace { type boolean; default false; }
+    }
+    output {
+      leaf result {
+        type enumeration {
+          enum updated;
+          enum unchanged;
+          enum changed-refused;
+          enum failed;
+        }
+      }
+      leaf fingerprint { type string; }
+      leaf previous-fingerprint { type string; }
+      leaf info { type string; }
+    }
+  }
+
+  rpc devices-fetch-host-keys {
+    input {
+      leaf-list device { type string; }
+      leaf replace { type boolean; default false; }
+      leaf max-parallel {
+        type uint16 { range "1..64"; }
+        default 16;
+      }
+    }
+    output {
+      list fetch-result {
+        key device;
+        leaf device { type string; }
+        leaf result {
+          type enumeration {
+            enum updated;
+            enum unchanged;
+            enum changed-refused;
+            enum failed;
+          }
+        }
+        leaf fingerprint { type string; }
+        leaf previous-fingerprint { type string; }
+        leaf info { type string; }
+      }
+    }
+  }
+
+  rpc authgroup-upsert {
+    input {
+      leaf name { type string; mandatory true; }
+      leaf umap-user { type string; }
+      leaf remote-name { type string; mandatory true; }
+      leaf remote-password { type string; }
+      leaf remote-secondary-password { type string; }
+      leaf ssh-private-key { type string; }
+      leaf ssh-passphrase { type string; }
+    }
+    output {
+      leaf name { type string; }
+      leaf commit { type uint64; }
+      leaf ssh-key-fingerprint { type string; }
+    }
+  }
+
+  rpc authgroup-delete {
+    input {
+      leaf name { type string; mandatory true; }
+      leaf force { type boolean; default false; }
+    }
+    output {
+      leaf deleted { type boolean; }
+      leaf commit { type uint64; }
+    }
+  }
+
+  rpc authgroup-list {
+    output {
+      list group {
+        key name;
+        leaf name { type string; }
+        leaf default-remote-name { type string; }
+        leaf default-has-password { type boolean; }
+        leaf default-has-ssh-key { type boolean; }
+        leaf default-ssh-key-algorithm { type string; }
+        leaf default-ssh-key-fingerprint { type string; }
+        leaf-list umap-users { type string; }
+      }
+    }
+  }
+
+  rpc device-set-authgroup {
+    input {
+      leaf device { type string; mandatory true; }
+      leaf authgroup { type string; mandatory true; }
+    }
+    output {
+      leaf commit { type uint64; }
+    }
+  }
+}"#;
+
 /// The YANG files of one loaded package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageYang {
@@ -135,6 +243,7 @@ fn compile(
     Ok(builder
         .add_module_text(NOS_KICKERS_MODULE, FormatSource::Yang)?
         .add_module_text(NOS_SERVER_MODULE, FormatSource::Yang)?
+        .add_module_text(NOS_ONBOARDING_MODULE, FormatSource::Yang)?
         .compile()?)
 }
 

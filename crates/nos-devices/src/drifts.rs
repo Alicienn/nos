@@ -595,6 +595,20 @@ pub async fn verify_drifts_with_key<C: Connector>(
     store: &Store,
     key: Option<&MasterKey>,
 ) -> Result<DriftReport, DeviceError> {
+    verify_drifts_with_key_and_user(connector, eq, settings, schema, store, key, None).await
+}
+
+/// Checks the drift of `eq` while resolving any `authgroup` `umap` override for
+/// `northbound_user` (falling back to `default-map` when `northbound_user` has no override).
+pub async fn verify_drifts_with_key_and_user<C: Connector>(
+    connector: &C,
+    eq: &Device,
+    settings: Option<&EffectiveSettings>,
+    schema: &Arc<YangContext>,
+    store: &Store,
+    key: Option<&MasterKey>,
+    northbound_user: Option<&str>,
+) -> Result<DriftReport, DeviceError> {
     // 1 and 2. Record and copy read in a single snapshot before the connection
     let copy = match load_reference_copy(store, &eq.id, schema)? {
         Some(c) => c,
@@ -607,7 +621,7 @@ pub async fn verify_drifts_with_key<C: Connector>(
         }
     };
 
-    let target = Inventory::ssh_target_opt(eq, key)?;
+    let target = Inventory::on(store).resolve_ssh_target(eq, key, northbound_user)?;
     let mut session = connector
         .open(&target, None)
         .await

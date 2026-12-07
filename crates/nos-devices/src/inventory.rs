@@ -105,6 +105,8 @@ const VERSION_RECORD_NED_ID: u8 = 2;
 const TAG_SOURCE_ENVIRONMENT: u8 = 1;
 /// Encrypted credentials record tag (J2, WP203): `2 | n u32 LE | n bytes` (nonce, ciphertext, tag).
 const TAG_SOURCE_DIGITS: u8 = 2;
+/// Named encrypted authgroup reference tag (F2, WP-F2-3): `3 | authgroup_name: text`.
+const TAG_SOURCE_AUTHGROUP: u8 = 3;
 
 /// Checks the validity of an environment variable name: `[A-Za-z_][A-Za-z0-9_]*`.
 fn is_valid_variable_name(name: &str) -> bool {
@@ -143,6 +145,9 @@ pub enum CredentialsSource {
     /// **J2**: encrypted user and password (AES-256-GCM, see `identifiers`),
     /// stored in the record (tag 2). `Debug` writes only a size.
     Digits(EncryptedCredentials),
+    /// **F2**: reference to a named southbound authentication group stored in
+    /// `authgroup/<name>` annex (tag 3). Carries only the group name, never a secret.
+    Authgroup(String),
 }
 
 impl fmt::Display for CredentialsSource {
@@ -155,6 +160,7 @@ impl fmt::Display for CredentialsSource {
                 "environment variables {user} (user) and {password} (password)"
             ),
             CredentialsSource::Digits(_) => f.write_str("encrypted credentials"),
+            CredentialsSource::Authgroup(name) => write!(f, "authgroup {name}"),
         }
     }
 }
@@ -357,6 +363,13 @@ impl Device {
             }
             // J2: an encrypted value has no format to check here (checked at decryption).
             CredentialsSource::Digits(_) => {}
+            CredentialsSource::Authgroup(name) => {
+                if !crate::authgroups::is_valid_authgroup_name(name) {
+                    return Err(DeviceError::InventoryInvalid {
+                        reason: format!("device {} : invalid authgroup name « {name} »", self.id),
+                    });
+                }
+            }
         }
 
         if self.fingerprint_host.is_empty() || self.fingerprint_host.chars().any(|c| c.is_control())
@@ -525,12 +538,14 @@ pub(crate) fn encode_record_with_ned_id(device: &Device, ned_id: Option<&str>) -
             write_text(&mut buf, user);
             write_text(&mut buf, password);
         }
-        CredentialsSource::Digits(_) => {
-            if let CredentialsSource::Digits(digits) = &device.identifiers {
-                buf.push(TAG_SOURCE_DIGITS);
-                buf.extend_from_slice(&(digits.bytes().len() as u32).to_le_bytes());
-                buf.extend_from_slice(digits.bytes());
-            }
+        CredentialsSource::Digits(digits) => {
+            buf.push(TAG_SOURCE_DIGITS);
+            buf.extend_from_slice(&(digits.bytes().len() as u32).to_le_bytes());
+            buf.extend_from_slice(digits.bytes());
+        }
+        CredentialsSource::Authgroup(name) => {
+            buf.push(TAG_SOURCE_AUTHGROUP);
+            write_text(&mut buf, name);
         }
     }
     write_text(&mut buf, &device.fingerprint_host);
@@ -663,6 +678,13 @@ pub(crate) fn decode_record_with_ned_id(
             let n = reader.read_u32()? as usize;
             let value = reader.read_bytes(n)?.to_vec();
             CredentialsSource::Digits(EncryptedCredentials::from_bytes(value))
+        }
+        TAG_SOURCE_AUTHGROUP => {
+            let name = reader.read_text()?;
+            if !crate::authgroups::is_valid_authgroup_name(&name) {
+                return Err(reader.error(format!("invalid authgroup name: '{name}'")));
+            }
+            CredentialsSource::Authgroup(name)
         }
         other => {
             return Err(reader.error(format!("unknown credentials source tag: {other}")));
@@ -1322,10 +1344,12 @@ impl<'m> Inventory<'m> {
                 target.port = device.port;
                 Ok(target)
             }
-            CredentialsSource::Digits(_) => Err(DeviceError::AbsentMasterKey {
-                device: Some(device.id.clone()),
-                variable: crate::identifiers::MASTER_KEY_VARIABLE.to_owned(),
-            }),
+            CredentialsSource::Digits(_) | CredentialsSource::Authgroup(_) => {
+                Err(DeviceError::AbsentMasterKey {
+                    device: Some(device.id.clone()),
+                    variable: crate::identifiers::MASTER_KEY_VARIABLE.to_owned(),
+                })
+            }
         }
     }
 
@@ -1462,6 +1486,11 @@ impl<'m> Inventory<'m> {
             {
                 return Err(invalid("identifiants", "empty or invalid variable name"));
             }
+            if let CredentialsSource::Authgroup(name) = &ids
+                && !crate::authgroups::is_valid_authgroup_name(name)
+            {
+                return Err(invalid("identifiants", "empty or invalid authgroup name"));
+            }
             eq.identifiers = ids;
         }
         if !known_profiles.contains(&eq.profile) {
@@ -1562,6 +1591,12 @@ impl<'m> Inventory<'m> {
                 let plain = crate::identifiers::decrypt(digits, key, &device.id)?;
                 (plain.user().to_owned(), plain.password().to_owned())
             }
+            CredentialsSource::Authgroup(name) => {
+                return Err(DeviceError::UnknownAuthgroup {
+                    authgroup: name.clone(),
+                    device: Some(device.id.clone()),
+                });
+            }
         };
         let mut target = SshTarget::new_value(
             &device.host,
@@ -1571,6 +1606,46 @@ impl<'m> Inventory<'m> {
         );
         target.port = device.port;
         Ok(target)
+    }
+
+    /// Resolves the [`SshTarget`] of `device` using this inventory's store, supporting
+    /// environment variables (tag 1), per-device encrypted credentials (tag 2), and dynamic
+    /// encrypted `authgroups` (tag 3, resolving `umap[northbound_user]` before `default-map`).
+    pub fn resolve_ssh_target(
+        &self,
+        device: &Device,
+        key: Option<&MasterKey>,
+        northbound_user: Option<&str>,
+    ) -> Result<SshTarget, DeviceError> {
+        match &device.identifiers {
+            CredentialsSource::Environment { .. } | CredentialsSource::Digits(_) => {
+                Self::ssh_target_opt(device, key)
+            }
+            CredentialsSource::Authgroup(raw_name) => {
+                let Some(key) = key else {
+                    return Err(DeviceError::AbsentMasterKey {
+                        device: Some(device.id.clone()),
+                        variable: crate::identifiers::MASTER_KEY_VARIABLE.to_owned(),
+                    });
+                };
+                let ag_name = crate::authgroups::AuthgroupName::new(raw_name)?;
+                let resolved = crate::authgroups::AuthgroupStore::on(self.store).resolve_for_user(
+                    &ag_name,
+                    northbound_user,
+                    key,
+                    Some(&device.id),
+                )?;
+                let auth = resolved.to_ssh_authentication(ag_name.as_str())?;
+                let mut target = SshTarget::new_value(
+                    &device.host,
+                    &resolved.remote_name,
+                    auth,
+                    HostVerification::Fingerprint(device.fingerprint_host.clone()),
+                );
+                target.port = device.port;
+                Ok(target)
+            }
+        }
     }
 }
 

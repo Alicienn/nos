@@ -190,6 +190,9 @@ pub enum ModelSource {
     /// Models shipped in the `yang/` folder of the adapter package; YAML `adapter`. Only the
     /// `adapter` transport admits it, and the `adapter` transport requires it.
     Adapter,
+    /// Local directory of `.yang` / `.yin` files (offline / air-gapped); YAML `local-dir`.
+    /// Requires [`ProfileExtensions::local_models`].
+    LocalDir,
 }
 
 /// Module selection (patterns with `*`, see [`matches_pattern`]).
@@ -676,6 +679,35 @@ pub struct KitConformance {
     pub fragments: Vec<String>,
 }
 
+/// Configuration of a local YANG model source (`modules.source: local-dir`).
+///
+/// ```
+/// use nos_connect::profile::LocalModelsDir;
+/// let local = LocalModelsDir {
+///     paths: vec!["yang".to_owned()],
+///     recursive: true,
+///     fallback_get_schema: false,
+///     checksums_file: None,
+///     allow_missing_submodules: false,
+/// };
+/// assert_eq!(local.paths.len(), 1);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalModelsDir {
+    /// Ordered search paths (1 to 16 entries, without `..` or control characters).
+    /// A relative path is resolved from the profile folder; an absolute path must
+    /// belong to `local_models_roots` configured on the server.
+    pub paths: Vec<String>,
+    /// Recursive traversal of subdirectories (maximum depth 16). Default: `false`.
+    pub recursive: bool,
+    /// Allow `<get-schema>` fallback only for modules absent locally. Default: `false`.
+    pub fallback_get_schema: bool,
+    /// Optional relative path to a SHA-256 manifest (`<hex64>  <relpath>`).
+    pub checksums_file: Option<String>,
+    /// Tolerate a missing included submodule when not required by the selected subtree. Default: `false`.
+    pub allow_missing_submodules: bool,
+}
+
 /// Profile format extensions introduced in J5. Everything is optional for a J1-format profile.
 ///
 /// ```
@@ -692,6 +724,8 @@ pub struct ProfileExtensions {
     pub write_strategy: Option<WriteStrategy>,
     /// Model repository (source `repository-git`).
     pub model_repository: Option<ModelsRepository>,
+    /// Local directory of YANG models (`modules.source: local-dir`).
+    pub local_models: Option<LocalModelsDir>,
     /// Quirks.
     pub quirks: Quirks,
     /// `openconfig` section, or `None`.
@@ -713,6 +747,7 @@ impl ProfileExtensions {
             transports: vec![ProfileTransport::Netconf(NetconfParameters::by_default())],
             write_strategy: None,
             model_repository: None,
+            local_models: None,
             quirks: Quirks::default(),
             openconfig: None,
             conformance_kit: None,
@@ -1046,6 +1081,44 @@ impl DeviceProfile {
                 "depot_git is only allowed with modules.source: depot-git",
             ));
         }
+        if self.modules.source == ModelSource::LocalDir {
+            let d = self.extensions.local_models.as_ref().ok_or_else(|| {
+                invalid(
+                    &self.name,
+                    None,
+                    Some("modules.local_dir"),
+                    "local_dir configuration missing",
+                )
+            })?;
+            if d.paths.is_empty()
+                || d.paths.len() > 16
+                || d.paths.iter().any(|p| !local_dir_path_valid(p))
+            {
+                return Err(invalid(
+                    &self.name,
+                    None,
+                    Some("modules.local_dir.paths"),
+                    "1 to 16 valid paths without '..' or control characters are required",
+                ));
+            }
+            if let Some(checksums) = &d.checksums_file
+                && (!relative_path_valid(checksums) || checksums.chars().any(char::is_control))
+            {
+                return Err(invalid(
+                    &self.name,
+                    None,
+                    Some("modules.local_dir.checksums_file"),
+                    "checksums_file must be a valid relative path without '..'",
+                ));
+            }
+        } else if self.extensions.local_models.is_some() {
+            return Err(invalid(
+                &self.name,
+                None,
+                Some("modules.local_dir"),
+                "local_dir is only allowed with modules.source: local-dir",
+            ));
+        }
         for path in self
             .extensions
             .conformance_kit
@@ -1335,13 +1408,14 @@ impl DeviceProfile {
                 "depot-git" => ModelSource::GitRepository,
                 "capacites-gnmi" => ModelSource::GnmiCapabilities,
                 "adapter" => ModelSource::Adapter,
+                "local-dir" => ModelSource::LocalDir,
                 v => {
                     return Err(invalid(
                         "(text)",
                         None,
                         Some("modules.source"),
                         format!(
-                            "value '{v}' is invalid; allowed values: get-schema, depot-git, capacites-gnmi, adapter"
+                            "value '{v}' is invalid; allowed values: get-schema, depot-git, capacites-gnmi, adapter, local-dir"
                         ),
                     ));
                 }
@@ -1585,6 +1659,38 @@ impl DeviceProfile {
             revision: d.revision,
             search_paths: d.search_paths,
         });
+        let local_models = modules_yaml
+            .local_dir
+            .map(|d| -> Result<LocalModelsDir, ConnectionError> {
+                let paths = match (d.path, d.paths) {
+                    (Some(_), Some(_)) => {
+                        return Err(invalid(
+                            "(text)",
+                            None,
+                            Some("modules.local_dir"),
+                            "path and paths cannot be declared together",
+                        ));
+                    }
+                    (Some(single), None) => vec![single],
+                    (None, Some(many)) => many,
+                    (None, None) => {
+                        return Err(invalid(
+                            "(text)",
+                            None,
+                            Some("modules.local_dir"),
+                            "either path or paths must be specified",
+                        ));
+                    }
+                };
+                Ok(LocalModelsDir {
+                    paths,
+                    recursive: d.recursive,
+                    fallback_get_schema: d.fallback_get_schema,
+                    checksums_file: d.checksums_file,
+                    allow_missing_submodules: d.allow_missing_submodules,
+                })
+            })
+            .transpose()?;
         let quirks = convert_quirks(raw.quirks)?;
         let openconfig = convert_openconfig(raw.openconfig)?;
         let conformance_kit = raw.conformance_kit.map(|k| KitConformance {
@@ -1616,6 +1722,7 @@ impl DeviceProfile {
                 transports,
                 write_strategy,
                 model_repository,
+                local_models,
                 quirks,
                 openconfig,
                 conformance_kit,
@@ -2223,6 +2330,23 @@ struct ModulesYaml {
     #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
     exclude: Option<Vec<String>>,
     git_repository: Option<YamlRepository>,
+    local_dir: Option<LocalDirYaml>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalDirYaml {
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
+    path: Option<String>,
+    #[serde(default, deserialize_with = "yaml_budget_option_vec_string")]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    recursive: bool,
+    #[serde(default)]
+    fallback_get_schema: bool,
+    #[serde(default, deserialize_with = "yaml_budget_option_string")]
+    checksums_file: Option<String>,
+    #[serde(default)]
+    allow_missing_submodules: bool,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2334,6 +2458,30 @@ fn relative_path_valid(text: &str) -> bool {
         && !p.is_absolute()
         && p.components()
             .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+fn local_dir_path_valid(text: &str) -> bool {
+    if text.trim().is_empty() || text.chars().any(char::is_control) {
+        return false;
+    }
+    let p = Path::new(text);
+    let mut has_normal_or_cur = false;
+    for component in p.components() {
+        match component {
+            std::path::Component::ParentDir => return false,
+            std::path::Component::Normal(seg) => {
+                if seg.is_empty() {
+                    return false;
+                }
+                has_normal_or_cur = true;
+            }
+            std::path::Component::CurDir => {
+                has_normal_or_cur = true;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
+        }
+    }
+    has_normal_or_cur
 }
 
 #[derive(Debug, Default, Deserialize)]

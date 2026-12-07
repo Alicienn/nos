@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use nos_north::commands::{
-    execute_j2, execute_packages, execute_services, execute_users, help_j2, help_packages,
-    help_services, is_packages_command, is_service_command, is_user_command,
+    execute_j2, execute_onboarding, execute_onboarding_resolved, execute_packages,
+    execute_services, execute_users, help_j2, help_onboarding, help_packages, help_services,
+    is_onboarding_command, is_packages_command, is_service_command, is_user_command,
+    pre_resolve_onboarding_secrets,
 };
 use nos_north::tls::ConfigTls;
 use nos_server::{assembly::Server, config, observability};
@@ -1244,16 +1246,51 @@ fn subcommand_requests_help(command: &[String]) -> Option<String> {
     let mut iter = command.iter().map(String::as_str);
     while let Some(argument) = iter.next() {
         match argument {
-            "--message" | "--reason" | "--author" | "--set" | "--delete" | "--file"
-            | "--format" | "--fingerprint" | "--host" | "--port" | "--profile" | "--ned-id"
-            | "--host-fingerprint" | "--var-user" | "--var-password" | "--device" | "--limit"
-            | "--password-file" | "--brand" | "--model" | "--family" | "--version"
-            | "--persist" | "--persist-id" | "--path" | "--since" | "--until" => {
+            "--message"
+            | "--reason"
+            | "--author"
+            | "--set"
+            | "--delete"
+            | "--file"
+            | "--format"
+            | "--fingerprint"
+            | "--host"
+            | "--port"
+            | "--profile"
+            | "--ned-id"
+            | "--host-fingerprint"
+            | "--var-user"
+            | "--var-password"
+            | "--device"
+            | "--limit"
+            | "--password-file"
+            | "--brand"
+            | "--model"
+            | "--family"
+            | "--version"
+            | "--persist"
+            | "--persist-id"
+            | "--path"
+            | "--since"
+            | "--until"
+            | "--remote-user"
+            | "--umap"
+            | "--password-env"
+            | "--secondary-password-env"
+            | "--secondary-password-file"
+            | "--ssh-key-env"
+            | "--ssh-key-file"
+            | "--passphrase-env"
+            | "--passphrase-file"
+            | "--authgroup"
+            | "--max-parallel" => {
                 let _ = iter.next();
             }
             "--help" | "-h" => {
                 let text = if is_generate_profile_command(command) {
                     format!("{GENERATE_PROFILE_USAGE}\n")
+                } else if is_onboarding_command(command) {
+                    help_onboarding()
                 } else if is_service_command(command) {
                     help_services()
                 } else if is_packages_command(command) {
@@ -1273,8 +1310,9 @@ fn help_cli() -> String {
     let _ = help_j2;
     let _ = help_j3;
     format!(
-        "{}\nAdditional global options :\n  --config <file.yaml>  Read paths and control socket from a J4-J8 YAML configuration\n  --packages <folder>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\nDaemon and validation commands :\n  nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>]\n  nos-server --verify-config <file.yaml>\n  nos-server --version\n",
-        help_packages()
+        "{}\n{}\nAdditional global options :\n  --config <file.yaml>  Read paths and control socket from a J4-J8 YAML configuration\n  --packages <folder>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\nDaemon and validation commands :\n  nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>]\n  nos-server --verify-config <file.yaml>\n  nos-server --version\n",
+        help_packages(),
+        help_onboarding()
     )
 }
 
@@ -1284,6 +1322,8 @@ struct ControlRequest {
     command: Vec<String>,
     #[serde(default)]
     stdin: Option<String>,
+    #[serde(default)]
+    onboarding_secrets: std::collections::BTreeMap<String, String>,
 }
 
 #[cfg(unix)]
@@ -1386,6 +1426,16 @@ fn spawn_control_socket_server(
                     )
                     .await
                     .value()
+                } else if is_onboarding_command(&request.command) {
+                    execute_onboarding_resolved(
+                        &request.command,
+                        srv.as_ref(),
+                        &request.onboarding_secrets,
+                        &mut stdout_buf,
+                        &mut stderr_buf,
+                    )
+                    .await
+                    .value()
                 } else {
                     execute_command_with_input(
                         &request.command,
@@ -1426,6 +1476,21 @@ async fn try_execute_via_control_socket(
     let Some(mut stream) = connected else {
         return Ok(None);
     };
+    let onboarding_secrets = if is_onboarding_command(command) {
+        let stdin = std::io::stdin();
+        let mut entry = stdin.lock();
+        match pre_resolve_onboarding_secrets(command, &mut entry) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "error: {error}");
+                let _ = err.flush();
+                return Ok(Some(error.exit_code().value()));
+            }
+        }
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let stdin_line =
         if is_user_command(command) && command.iter().any(|arg| arg == "--password-stdin") {
             use std::io::BufRead;
@@ -1440,6 +1505,7 @@ async fn try_execute_via_control_socket(
     let request = ControlRequest {
         command: command.to_vec(),
         stdin: stdin_line,
+        onboarding_secrets,
     };
     let encoded = yaml_serde::to_string(&request)?;
     write_control_frame(&mut stream, encoded.as_bytes()).await?;
@@ -1518,6 +1584,10 @@ async fn execute_command_with_input(
 ) -> u8 {
     if is_generate_profile_command(command) {
         execute_generate_profile(command, server, output, errors).await
+    } else if is_onboarding_command(command) {
+        execute_onboarding(command, server, entry, output, errors)
+            .await
+            .value()
     } else if is_user_command(command) {
         execute_users(command, server, entry, output, errors)
             .await
