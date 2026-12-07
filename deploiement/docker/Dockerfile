@@ -32,15 +32,20 @@ RUN groupadd --system nos \
     && install -d -o nos -g nos /var/lib/nos /etc/nos /run/nos-tls /opt/nos/python
 
 COPY --from=construction /src/target/release/nos-server /usr/local/bin/nos-server
+COPY --chmod=0755 deploiement/docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY crates/nos-compat/python/ncs /opt/nos/python/ncs
+
+WORKDIR /var/lib/nos
+ENV NOS_DONNEES=/var/lib/nos
 
 VOLUME ["/var/lib/nos"]
 EXPOSE 830 2024 8888 9464 9333
 USER nos:nos
 
-# The Prometheus exporter is local to the container. The configuration and
-# certificates needed at startup are provided by mounting.
+# Probe the mandatory RESTCONF HTTPS listener first (with fallback to the
+# optional Prometheus exporter) so containers without `metrics` still become healthy.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
-  CMD ["python", "-c", "import socket,sys; s=socket.socket(); s.settimeout(2); sys.exit(0 if s.connect_ex(('127.0.0.1',9464)) == 0 else 1)"]
+  CMD ["python", "-c", "import socket,sys; probe=lambda p: (s:=socket.socket(), s.settimeout(1.5), r:=s.connect_ex(('127.0.0.1',p)), s.close(), r==0)[-1]; sys.exit(0 if probe(8888) or probe(9464) else 1)"]
 
-ENTRYPOINT ["nos-server", "serve", "--config", "/etc/nos/config.yaml", "--data", "/var/lib/nos"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD []

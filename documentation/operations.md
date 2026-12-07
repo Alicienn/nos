@@ -108,8 +108,8 @@ Each change is a commit of the store, with its author, its message and its trans
 ```sh
 nos-server history --device r1 --since 2026-03-01T00:00:00Z
 nos-server device r1 show-config --to 2026-03-03T14:00:00Z
-nos-server retour 12 --plan      # see what the restoration would change
-nos-server retour 12             # restore
+nos-server rollback 12 --plan    # see what the restoration would change
+nos-server rollback 12           # restore
 ```
 
 ## Configuration in Git
@@ -163,12 +163,18 @@ A rule blocks a dangerous plan, for example "never shut down the management inte
 request of the user.
 
 A pattern follows the shape of a path (`/module:node/list[key='v']/leaf`), with `*` (any step or any key), `**`
-(zero or more steps) and `$variable` (a value bound by the context, such as `$management`). Code:
+(zero or more steps) and `$variable` (a value bound by the context, such as `$management`). On a list step, key
+predicates may be omitted: `/interfaces/interface/enabled` (or `/*:interfaces/interface/enabled`) matches every
+entry of `interface`, whereas `/interfaces/interface[name='mgmt']/enabled` or
+`/interfaces/interface[name='$management']/enabled` targets only matching keys. Code:
 `crates/nos-txn/src/rules.rs`.
 
-The `rules` section turns the rules on. The standard rules (management interface, default route, AAA, mass
-deletion above 30 %, more than 50 devices without waves) are always part of the set; `file` adds the rules of
-a file to them. A blocked plan is refused before any message is sent to a device, and the refusal names the rules.
+The `rules` section turns the rules on. The standard rules (`management-intouchable`, `route-management`,
+`aaa-protege`, `mass-deletion` above 30 %, and `fleet-without-waves` above 50 devices) are included by default;
+`file` adds custom rules and can selectively disable built-in standard rules via `disabled:`. A blocked plan is
+refused before any message is sent to a device, and the refusal names the blocking rules (never configuration
+values). Over RESTCONF, a blocked plan returns HTTP `409 Conflict` with YANG error-tag `resource-denied` and
+`error-app-tag` `blocked-by-rules`, listing the blocking rule names in `error-message`.
 
 ```yaml
 rules:
@@ -180,8 +186,10 @@ The file is a UTF-8 document of 1 MiB at most:
 
 ```yaml
 version: 1
+disabled:
+  - mass-deletion                  # optional: selectively disable built-in standard rules by name
 rules:
-  - name: no-vlan-1                 # a-z, 0-9 and '-'; unique, also against the standard rules
+  - name: no-vlan-1                # a-z, 0-9 and '-'; unique, also against the remaining standard rules
     description: VLAN 1 is reserved
     severity: block                # warn | block
     condition:                     # type: touch | forbidden_value | mass_deletion | fleet_without_waves
@@ -227,8 +235,9 @@ end to end: prepare, decision, apply, check.
 
 ### Prometheus metrics
 
-The exporter answers on `GET /metrics`, at the address of the `metrics` section (loopback only in this
-binary). The metric names are written as the binary exports them.
+The exporter answers on `GET /metrics`, at the address of the `metrics` section (loopback by default; non-loopback
+addresses require `metrics.tls: true` or `metrics.allow_non_loopback: true`). The metric names are written as the
+binary exports them.
 
 | Family | Metrics |
 |---|---|
@@ -247,7 +256,7 @@ binary). The metric names are written as the binary exports them.
 At start, the daemon concludes the transactions left open. For an interrupted one-shot command:
 
 ```sh
-nos-server transaction etat
+nos-server transaction state
 nos-server transaction resume
 ```
 

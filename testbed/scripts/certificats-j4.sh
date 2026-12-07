@@ -11,6 +11,8 @@ mkdir -p "$dossier"
 chmod 700 "$dossier"
 openssl req -x509 -newkey rsa:3072 -nodes -days 2 \
   -subj '/CN=NOS J4 test CA' \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
   -keyout "$dossier/ca.cle" -out "$dossier/ca.pem" >/dev/null 2>&1
 openssl req -new -newkey rsa:3072 -nodes -subj '/CN=localhost' \
   -keyout "$dossier/serveur.cle" -out "$dossier/serveur.csr" >/dev/null 2>&1

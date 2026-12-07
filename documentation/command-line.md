@@ -45,7 +45,7 @@ They go **before** the command.
 
 | Option | Role |
 |---|---|
-| `--config <file>` | Server configuration file |
+| `--config <file>` | Server configuration file (also used by CLI commands to talk to a running daemon via `server.control_socket`) |
 | `--data <folder>` | Data folder (store) |
 | `--schema-cache <folder>` | Cache folder of the YANG schemas |
 | `--profiles <folder>` | Folder of the device profiles |
@@ -56,6 +56,11 @@ They go **before** the command.
 | `--lock-timeout <s>` | Maximum wait for a lock |
 | `--metrics-file <path>` | Write the metrics to a file at the end of the command |
 | `--otlp <destination>` | Send the OpenTelemetry traces |
+
+When `nos-server serve --config <file.yaml>` is running, passing `--config <file.yaml>` to a CLI command (for
+example `nos-server --config /etc/nos/config.yaml packages list`, `packages reload`, `python state`, `devices`, or
+`service list`) reads the paths and `server.control_socket` from `<file.yaml>` and routes live daemon operations
+automatically over that Unix control socket instead of opening a competing handle on the store.
 
 ## General commands
 
@@ -144,7 +149,7 @@ nos-server transaction plan \
 | `service list` | List the loaded service points |
 | `service create <point> --file <data.xml>` | Create an instance |
 | `service modify <point> <key> --file <data.xml>` | Change an instance |
-| `service supprimer <point> <key>` | Delete an instance and everything it created |
+| `service delete <point> <key>` | Delete an instance and everything it created |
 | `service re-deploy <point> <key>` | Restore what the service must have configured |
 | `service check-sync <point> <key>` | Tell whether the devices still hold what the service created |
 | `service get-modifications <point> <key> [--inverse] [--format cli\|xml]` | Show what the service created |
@@ -160,9 +165,9 @@ sending anything), `--meta-data`, `--message` and `--author`. `create`, `modify`
 | `user list` | List the users |
 | `user add <name> (--password-stdin \| --password-file <file>)` | Create a user |
 | `user password <name> (--password-stdin \| --password-file <file>)` | Change a password |
-| `user supprimer <name>` | Delete a user |
+| `user delete <name>` | Delete a user |
 | `user add-key <name> --file <public-key>` | Add a public SSH key |
-| `user supprimer-cle <name> --fingerprint <SHA256:...>` | Remove a key |
+| `user delete-key <name> --fingerprint <SHA256:...>` | Remove a key |
 | `user list-keys <name>` | List its keys |
 
 ## Packages and Python

@@ -26,13 +26,31 @@ nos-server --packages ./packages service modify <point> <key> --file vpn1-v2.xml
 nos-server --packages ./packages service check-sync <point> <key>
 nos-server --packages ./packages service re-deploy <point> <key>
 nos-server --packages ./packages service get-modifications <point> <key>
-nos-server --packages ./packages service supprimer <point> <key>
+nos-server --packages ./packages service delete <point> <key>
 ```
 
-`<point>` is the service point declared by the package. `<key>` is the key of the instance.
+`<point>` is the service point declared by the package. `<key>` is the key of the instance (`v` or `k1=v1,k2=v2`).
 
-The preview (`--plan`) has three formats: `natif`, `xml` and `diff`. The plan shown is exactly what would be
+The preview (`--plan`) has three formats: `native`, `xml` and `diff`. The plan shown is exactly what would be
 sent.
+
+### Live Day-2 operations (`serve` mode)
+
+When the `nos-server serve` daemon is running, Day-2 service checks, modification inspection and redeployment are
+available without stopping the server:
+
+- **Interactive SSH CLI** (operational mode):
+  - `services check-sync <point> <key>`
+  - `services re-deploy <point> <key> [dry-run]`
+  - `services get-modifications <point> <key>`
+- **RESTCONF operations** (`POST /restconf/operations/...`):
+  - `/restconf/operations/nos-server:service-check-sync`
+  - `/restconf/operations/nos-server:service-redeploy`
+  - `/restconf/operations/nos-server:service-get-modifications`
+- **One-shot CLI via control socket**:
+  - `nos-server --config /etc/nos/config.yaml service check-sync <point> <key>`
+  - `nos-server --config /etc/nos/config.yaml service re-deploy <point> <key>`
+  - `nos-server --config /etc/nos/config.yaml service get-modifications <point> <key>`
 
 ## Packages
 
@@ -46,18 +64,45 @@ my-package/
 └── python/                   # the Python code of the service (optional)
 ```
 
-Two trial packages, without Python, are in `tests/end-to-end/j3_services/paquets/`.
+End-to-end service scenarios and sample XML payloads are provided in `tests/end-to-end/j10_lsa/` (for example
+`tests/end-to-end/j10_lsa/02_service_dispatch.yaml` and `tests/end-to-end/j10_lsa/fichiers/vlan_cfs_creer.xml`).
 
 ### Templates
 
-The native template format is the XML template format of NSO: variables, loops, conditions and XPath functions.
+The native template format is the XML template format of NSO: variables, loops (`foreach`, `for`), conditions
+(`when`, `if-ned-id`), `tags` (`merge`, `replace`, `nocreate`, `delete`), `copy-tree`, macros and XPath functions.
 The evaluator is in `crates/nos-services/src/template/`.
+
+> **XPath context on list keys.** In an XML template, populating a target list key from a node-set XPath expression on
+> a descendant or sibling branch shifts the template's XPath context to that matched entry (`list-key` context switch),
+> so subsequent relative expressions resolve from there rather than from the current `foreach` item or service root.
+> When populating a key or leaf from a value outside the current list (such as a root service identifier), prefer
+> `{string(/vpn-id)}`: `string(...)` returns a scalar value without shifting the XPath context, and anchoring at `/`
+> unambiguously targets the service instance root:
+>
+> ```xml
+> <config-template xmlns="http://tail-f.com/ns/config/1.0" servicepoint="l3vpn">
+>   <devices xmlns="http://tail-f.com/ns/ncs">
+>     <device foreach="{/endpoint}">
+>       <name>{device}</name>
+>       <config>
+>         <vrfs xmlns="urn:example:net">
+>           <vrf>
+>             <name>{string(/vpn-id)}</name>
+>             <interface>{interface}</interface>
+>           </vrf>
+>         </vrfs>
+>       </config>
+>     </device>
+>   </devices>
+> </config-template>
+> ```
 
 ### Testing a service without a device
 
-The sandbox (`crates/nos-services/src/sandbox.rs`) computes the plan of a service without any connection. This is
-one of the commitments of the project: write and test a service in a few minutes, without a device. The scenario
-`tests/end-to-end/j3_services/bac_a_sable.yaml` checks it.
+The sandbox (`crates/nos-services/src/sandbox.rs`) and `service create ... --plan` compute the plan of a service
+without opening any network connection to a device. You can author a YANG model and an XML template in a local
+package folder and verify its exact per-device output in seconds before declaring real equipment.
 
 ## Loading packages in the daemon
 
@@ -81,11 +126,11 @@ for development. This lookup is required only when a loaded package has a Python
 
 - `packages list` shows the loaded packages and their state.
 - `packages reload` (or the `SIGHUP` signal) reads the folders again.
-- `ned_id_profiles` maps the NED identifier that a package expects to a device profile of the server. The
-  server loads no NED: the generic connector and a profile are enough.
+- `ned_id_profiles` maps the NED identifier that a package expects to a device profile of the server; NETCONF NED
+  packages can also be loaded directly from `package_paths` and bound to devices by `ned-id`.
 
-Project-authored compatibility YANG declarations are included in the repository. An additional model folder can be named by the `NOS_MODELES_NCS`
-variable.
+Project-authored compatibility YANG declarations are included in the repository. An additional model folder can be
+named by the `NOS_MODELES_NCS` variable.
 
 ## Services in the layered architecture
 
@@ -93,26 +138,30 @@ In a layered deployment, a service on the top node is turned into configuration 
 lower nodes own the services that reach the devices. The placement rules and the template variables
 (`LOWER_NODE`, `LOWER_DEVICES`, `LOWER_INSTANCE_KEY`) are described in [Layered architecture](lsa.md).
 
-## Python services
+## Python services, actions, and nano-services
 
 The Python code of a package runs in a **separate process**, linked to the server by gRPC. If the Python code
 crashes, the server does not: it restarts the VM, with a growing wait, then marks it failed after several
 attempts (`compat.python.relaunch`).
 
-The library `crates/nos-compat/python/ncs/` follows the way of writing a service of the NSO Python API:
+The library `crates/nos-compat/python/ncs/` implements the NSO Python API for services, nano-services, actions and
+validations:
 
 | Module | Role |
 |---|---|
-| `ncs.application` | Declare an application and its service callbacks |
-| `ncs.maapi` | Open sessions and transactions |
-| `ncs.maagic` | Navigate the data like Python objects |
-| `ncs.template` | Apply a template from code |
-| `ncs.cdb`, `ncs.dp`, `ncs.log` | Data access, callbacks, logs |
+| `ncs.application` | Declare an application, its `Service` callbacks and `NanoService` callbacks |
+| `ncs.maapi` | Open sessions and transactions (`apply_template`, `shared_create`, `shared_set_elem`, ...) |
+| `ncs.maagic` | Navigate the data tree as Python objects |
+| `ncs.template` | Apply XML templates with `Variables` from Python code |
+| `ncs.cdb`, `ncs.dp`, `ncs.log` | CDB reads, `Action` / validation callbacks, structured logs |
+
+Declarative and Python nano-services (component plans, states, back-tracking, kickers for reactive `re-deploy`, and
+post-actions) are supported alongside standard `fastmap` services.
 
 Requirements: Python 3.12, `grpcio` and `protobuf`.
 
 ```sh
-nos-server python etat --components     # state of the Python VMs
+nos-server python state --components    # state of the Python VMs
 ```
 
 ## Reload, properties and restarts
@@ -135,5 +184,6 @@ nos-server python etat --components     # state of the Python VMs
 
 ## Known limits
 
-- No Java, no Cisco NED, no nano-services, no Python actions, no data schema upgrade (see `CHANGELOG.md`, J6).
-- The server never reads a file generated by NSO (`ncsc-out`, `.fxs`, `.jar`).
+- Not covered: Java service packages, CLI and generic NEDs (Java code), `migrate` / data schema upgrades between
+  package or NED versions, CDB subscribers, and commit-queue interoperability between NSO and NOS stages.
+- The server never reads files generated by NSO (`ncsc-out`, `.fxs`, `.jar`); it compiles `.yang` sources directly.

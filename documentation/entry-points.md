@@ -10,14 +10,12 @@ gives the same result whichever entry point is used (scenario `05_quatre_portes_
 | NETCONF | SSH | 830 | `crates/nos-north/src/netconf_server/` |
 | Interactive CLI | SSH | 2024 | `crates/nos-north/src/cli_interactive/` |
 
-> These entry points are integrated (v0.5) and tested locally. Their validation on the testbed, against the
-> More device and service combinations can be added to the project scenarios.
-
 ## Authentication
 
-- **Password**: users are created with `nos-server user add`. HTTPS uses `Basic` authentication.
+- **Password**: users are created with `nos-server user add`. HTTPS uses `Basic` authentication (RESTCONF) or the
+  `login` method (JSON-RPC).
 - **SSH key**: `nos-server user add-key <name> --file <public-key>`.
-- **TLS client certificate**: `listeners.restconf.client_certificate: exiger` (or `accepter`), with
+- **TLS client certificate**: `listeners.restconf.client_certificate: require` (or `accept`), with
   `client_authority` and `certificate_rules` that map a certificate to a user.
 
 The rights of each user are set by NACM (see [Operations](operations.md#access-rights-nacm-rfc-8341)). NACM
@@ -41,7 +39,7 @@ applies to the commands and to the data on every entry point.
 | Resource | Use |
 |---|---|
 | `/restconf/data/...` | Read and write the data (`GET`, `PUT`, `POST`, `PATCH`, `DELETE`) |
-| `/restconf/operations/...` | Call an operation |
+| `/restconf/operations/...` | Invoke a YANG RPC or server operation (`POST`) |
 
 The configuration of a device is under `ncs:devices/device=<id>/config/`.
 
@@ -65,30 +63,124 @@ curl --cacert ca.pem -u admin -X PUT \
 - A creation answers `201` with the `Location` header. A change by `PATCH` answers `204`.
 - Every write returns the **`Nos-Transaction-Id`** header. That identifier is found again in the history and in
   the traces.
+- If a plan is blocked by declarative safety rules, RESTCONF returns HTTP `409 Conflict` (`resource-denied`,
+  `error-app-tag: blocked-by-rules`) naming the blocking rules.
 - The `with-defaults` parameter is supported (`report-all`, for example).
-- `?dry-run`, `?dry-run=native`, `?dry-run=cli` and `?dry-run=xml` are accepted on `POST`, `PUT`, `PATCH` and
-  `DELETE` of `/restconf/data`. The plan is computed and validated, nothing is applied, and the answer is `200`
-  with a `dry-run-result` (`native` lists the data of each device; `cli` gives the changes as text). Secret values
-  are masked. Any other format is refused. A request that mixes deletions and updates, or several replacements,
-  is refused: one RESTCONF request cannot carry them.
 - All the YANG modules that the server loaded (project, packages, compatibility) are served at
   `/restconf/yang/<module>`, as well as the `ietf-*` modules. The text of a vendor model is never served unless
   the server loaded it.
 
-## JSON-RPC
+### Dry-run preview modes (`?dry-run`)
 
-The entry point is `POST /jsonrpc`, on the same HTTPS listener as RESTCONF. Work happens inside a session and a
-transaction:
+`POST`, `PUT`, `PATCH` and `DELETE` on `/restconf/data` accept `?dry-run` to compute and validate the transaction
+plan without modifying storage or contacting devices (`200 OK` with `dry-run-result`, sensitive values masked as
+`********`):
 
-1. `login`, then `new_trans` to open a read or write transaction;
-2. `get_value`, `get_values`, `exists`, `show_config`, `get_schema` to read;
-3. `set_value` and the other edit methods to change;
-4. `validate_commit`, then `commit`;
-5. `delete_trans`, then `logout`.
+| Query parameter | Returned `dry-run-result` payload |
+|---|---|
+| `?dry-run` or `?dry-run=cli` | `cli`: human-readable text diff of the planned changes (sensitive leaves masked) |
+| `?dry-run=native` | `native`: per-device masked native payload (`device` list with `name` and `data`) |
+| `?dry-run=xml` | `result-xml`: per-device masked NETCONF `<config>` XML payload (`device` list with `name` and `data`) |
 
-The query methods (`query`, `start_query`, `run_query`, `stop_query`) and `run_action` exist too. The exact
-list is in `crates/nos-north/src/jsonrpc.rs`. An idle session is closed after `jsonrpc_session_timeout_s`
-seconds. The dry-run of a commit shows the plan with secret values masked.
+Any other `dry-run` value is rejected (`400 Bad Request`). A single RESTCONF request that mixes deletions and
+updates, or carries contradictory replacements, is refused.
+
+### Day-2 service operations (`/restconf/operations/nos-server:service-*`)
+
+In addition to YANG actions modelled by loaded packages, RESTCONF exposes three built-in Day-2 RPCs for service
+instances:
+
+| Operation URI (`POST`) | Input fields | Purpose |
+|---|---|---|
+| `/restconf/operations/nos-server:service-check-sync` | `point`, `key` | Check whether touched devices still hold the configuration created by the service instance (`in-sync` boolean and `output` report) |
+| `/restconf/operations/nos-server:service-redeploy` | `point`, `key`, optional `dry-run` (`bool`) | Recompute and reapply the service instance (or preview the plan when `dry-run` is `true`) |
+| `/restconf/operations/nos-server:service-get-modifications` | `point`, `key` | Return the masked configuration modifications owned by the service instance |
+
+```sh
+curl --cacert ca.pem -u admin -X POST \
+  -H "Content-Type: application/yang-data+json" \
+  --data '{"nos-server:input":{"point":"l3vpn","key":"VPN-1"}}' \
+  "https://127.0.0.1:8888/restconf/operations/nos-server:service-check-sync"
+```
+
+## JSON-RPC 2.0 (`/jsonrpc`)
+
+The JSON-RPC 2.0 endpoint is `POST /jsonrpc` on the HTTPS listener (`Content-Type: application/json` required;
+other media types return `415 Unsupported Media Type`). Both single requests and JSON-RPC batch arrays (`[...]`)
+are accepted.
+
+### Session cookie and error envelope
+
+1. Call `login` with `{"user": "<name>", "passwd": "<password>"}`. On success, the server opens a session and
+   returns `Set-Cookie: sessionid=<64-hex-token>; HttpOnly; Secure; SameSite=Strict; Path=/`.
+2. Send `Cookie: sessionid=<token>` on every subsequent call. An idle session expires after
+   `listeners.restconf.jsonrpc_session_timeout_s` seconds (default `1800`).
+3. Standard protocol errors use codes `-32700` to `-32603`. Application errors always use code `-32000` and carry a
+   stable string in `error.type` (`rpc.method.failed`, `rpc.method.access_denied`, `session.missing_sessionid`,
+   `session.invalid_sessionid`, `session.overload`, `data.not_found`, `data.already_exists`,
+   `trans.validation_failed`, `trans.conflict`, `rpc.request.too_big`).
+
+### Main JSON-RPC methods
+
+| Category | Method | Parameters (`params`) | Result (`result`) |
+|---|---|---|---|
+| Session | `login` | `{"user": "<str>", "passwd": "<str>"}` | `{}` + `Set-Cookie: sessionid=...` |
+| Session | `logout` | `{}` | `{}` (invalidates cookie and abandons open transactions) |
+| Session | `kick_user` | `{"user": "<name>" \| <session_id>}` | `{}` (requires `admins` or `nos:session-logout` for other users) |
+| Transaction | `new_trans` | `{"db": "running", "mode": "read" \| "read_write", "conf_mode": "private" \| "shared" \| "exclusive", "tag": "<opt>"}` | `{"th": <u64>}` |
+| Transaction | `get_trans` | `{}` to list open transactions, or `{"th": <u64>}` to list accumulated edits | `{"trans": [...]}` or `{"changes": [{"op": ..., "keypath": ..., "value": ...}]}` |
+| Transaction | `set_trans_comment` / `set_trans_label` | `{"th": <u64>, "comment": "<str>"}` / `{"th": <u64>, "label": "<str>"}` | `{}` |
+| Transaction | `delete_trans` | `{"th": <u64>}` | `{}` (discards uncommitted edits and releases lock if held) |
+| Transaction | `validate_commit` | `{"th": <u64>, "no_networking": <bool opt>}` | `{"valid": true, "plan": "<fingerprint>"}` |
+| Transaction | `clear_validate_lock` | `{"th": <u64>}` | `{}` |
+| Transaction | `commit` | `{"th": <u64>, "dryrun": <bool opt>, "no_networking": <bool opt>, "timeout": <secs opt>, "commit_queue": {...}}` | `{"transaction_id": "<id>", "commit_queue_id": <u64\|null>}` (or masked `plan` when `dryrun: true`) |
+| Transaction | `confirm_commit` / `abort_commit` | `{}` | `{}` |
+| Read | `get_value` | `{"th": <u64>, "path": "<keypath>"}` | `{"value": "<canonical>"}` |
+| Read | `get_values` | `{"th": <u64>, "path": "<keypath>", "leafs": ["<leaf>", ...]}` | `{"values": [{"value": ...}, ...]}` |
+| Read | `exists` | `{"th": <u64>, "path": "<keypath>"}` | `{"exists": true \| false}` |
+| Read | `get_list_keys` / `count_list_keys` | `{"th": <u64>, "path": "<list-path>"}` | `{"keys": [[...], ...], "total_count": <n>}` / `{"count": <n>}` |
+| Read | `show_config` | `{"th": <u64>, "path": "<keypath>"}` | `{"config": "<json-string>"}` |
+| Query | `query` | `{"th": <u64>, "xpath_expr": "<expr>", "selection": [...], "limit": <n opt>}` | `{"results": [...], "truncated": <bool>}` |
+| Query | `start_query` / `run_query` / `reset_query` / `stop_query` | `start_query`: `{"th": <u64>, "xpath_expr": "<expr>", "chunk_size": <n>}`; others: `{"qh": <u64>}` | `{"qh": <u64>}` / `{"results": [...], "truncated": <bool>}` / `{}` |
+| Edit | `create` | `{"th": <u64>, "path": "<keypath>", "dryrun": <bool opt>}` | `{}` |
+| Edit | `set_value` | `{"th": <u64>, "path": "<keypath>", "value": <json>, "dryrun": <bool opt>}` | `{}` |
+| Edit | `delete` | `{"th": <u64>, "path": "<keypath>", "dryrun": <bool opt>}` | `{}` |
+| Schema | `get_schema` | `{"path": "<keypath>"}` or `{"namespace": "<module-or-uri>"}` | `{"meta": {...}, "data": [...]}` |
+| Action | `run_action` | `{"path": "<action-keypath>", "params": {...}}` | `{"result": {...}}` |
+| System | `get_system_setting` | `{"operation": "all" \| "user" \| "models" \| "version" \| "capabilities"}` | Requested setting object |
+
+### End-to-end `curl` example
+
+```sh
+# 1. Authenticate and save the session cookie
+curl -sS --cacert ca.pem -c cookies.txt \
+  -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"login","params":{"user":"admin","passwd":"secret"}}' \
+  "https://127.0.0.1:8888/jsonrpc"
+
+# 2. Open a read-write transaction (returns {"jsonrpc":"2.0","id":2,"result":{"th":1}})
+curl -sS --cacert ca.pem -b cookies.txt \
+  -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","id":2,"method":"new_trans","params":{"db":"running","mode":"read_write"}}' \
+  "https://127.0.0.1:8888/jsonrpc"
+
+# 3. Edit a device leaf, inspect accumulated changes, validate, and commit
+curl -sS --cacert ca.pem -b cookies.txt \
+  -H "Content-Type: application/json" \
+  --data '[
+    {"jsonrpc":"2.0","id":3,"method":"set_value","params":{"th":1,"path":"/ncs:devices/device{sros}/config/nokia-conf:configure/system/name","value":"edge-1"}},
+    {"jsonrpc":"2.0","id":4,"method":"get_trans","params":{"th":1}},
+    {"jsonrpc":"2.0","id":5,"method":"validate_commit","params":{"th":1}},
+    {"jsonrpc":"2.0","id":6,"method":"commit","params":{"th":1}}
+  ]' \
+  "https://127.0.0.1:8888/jsonrpc"
+
+# 4. Close the session
+curl -sS --cacert ca.pem -b cookies.txt \
+  -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","id":7,"method":"logout","params":{}}' \
+  "https://127.0.0.1:8888/jsonrpc"
+```
 
 ## NETCONF server (RFC 6241)
 
@@ -104,8 +196,9 @@ the `admins` group.
 Announced capabilities: `candidate`, `confirmed-commit`, `rollback-on-error`, `validate`, `with-defaults`,
 `writable-running`, `xpath`, `yang-library`.
 
-The server announces `candidate` and `confirmed-commit` even where some compatible implementations do not: being compatible means doing at
-least as much, never less. Each deliberate difference of this kind is noted in `agentwork/state/DECISIONS.md`.
+The server announces `candidate` and `confirmed-commit` even where some compatible implementations do not: being
+compatible means doing at least as much, never less. Each deliberate difference of this kind is noted in
+`agentwork/state/DECISIONS.md`.
 
 A node that runs with `lsa.role: lower` also serves the `nos-lsa` module over NETCONF, which its top node uses
 (see [Layered architecture](lsa.md)).
@@ -120,15 +213,16 @@ The CLI has two modes.
 
 | Mode | Commands |
 |---|---|
-| Operational | `show`, `configure`, `help`, `exit`, `quit` |
-| Configuration | edit by path (`devices device <id> config ...`), `no ...` to delete, `show`, `do show`, `top`, `validate`, `commit`, `abort`, `revert`, `rollback configuration <n>`, `end`, `exit` |
+| Operational | `show`, `services` (`check-sync`, `re-deploy`, `get-modifications`), `configure`, `logout`, `help`, `exit`, `quit` |
+| Configuration | edit by path (`devices device <id> config ...`) or curly-brace blocks, `no ...` to delete, `load merge\|replace terminal`, `show`, `do show`, `top`, `validate`, `commit`, `abort`, `revert`, `rollback configuration <n>`, `end`, `exit` |
 
-The prompt shows the node being edited: `nos(config-<last node name>)# `.
+The prompt shows the configured `listeners.cli.host_name` (default `nos`) and the node being edited:
+`nos(config-<last node name>)# `.
 
-`commit` accepts `dry-run` to see the plan without applying it, and `confirmed` for a confirmed commit. A direct
-edit of several devices in one candidate gives one plan and one transaction over all of them. Two edits of the
-same device, or a mix of a server-tree edit and device edits, are refused. A single edit of the server tree
-outside services has no device to apply to: the error says to address `/devices/device=<name>/config`.
+`commit` accepts `dry-run` (`cli`, `native`, or `xml`) to see the plan without applying it, and `confirmed` for a
+confirmed commit. A direct edit of several devices in one candidate gives one plan and one transaction over all of
+them. Two edits of the same device, or a mix of a server-tree edit and device edits, are refused. A single edit of
+the server tree outside services has no device to apply to: the error says to address `/devices/device=<name>/config`.
 
 `logout session <id>` closes a session. A user may close their own sessions; closing another session needs the
 `admins` group or the right `nos:session-logout`.

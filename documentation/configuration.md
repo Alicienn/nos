@@ -30,7 +30,7 @@ listeners:
     port: 8888
     certificate: /etc/nos/tls/server.pem
     key: /etc/nos/tls/server.key
-    client_certificate: non
+    client_certificate: none
   netconf:
     address: 127.0.0.1
     port: 830
@@ -66,7 +66,7 @@ The `--data`, `--schema-cache` and `--profiles` options of `serve` come before t
 | `address` | Listen address | required |
 | `port` | Port | `8888` |
 | `certificate`, `key` | TLS certificate and private key of the server | required |
-| `client_certificate` | Client certificate policy: `non`, `accepter` or `exiger` | `non` |
+| `client_certificate` | Client certificate policy: `none`, `accept`, or `require` (French aliases `non`, `accepter`, and `exiger` are also accepted) | `none` |
 | `client_authority` | Authority that signs the client certificates. Required when client certificates are enabled | none |
 | `certificate_rules` | Rules that map a certificate to a user (`fingerprint`, `user`, `common_name`, `san`) | empty |
 | `jsonrpc_session_timeout_s` | Idle time before a JSON-RPC session is closed | `1800` |
@@ -78,7 +78,7 @@ The `--data`, `--schema-cache` and `--profiles` options of `serve` come before t
 | `address` | Listen address | required |
 | `port` | Port | `830` (NETCONF), `2024` (CLI) |
 | `host_key` | SSH host key (ed25519). The file must exist | required |
-| `nom_hote` | Name shown by the CLI (`cli` only) | none |
+| `host_name` | Prompt host name shown by the interactive CLI (`cli` only; alias: `nom_hote`) | none |
 
 ### `limits`
 
@@ -102,9 +102,12 @@ Passwords are hashed with Argon2.
 | Key | Role | Default |
 |---|---|---|
 | `address` | `IP:port` address of the Prometheus exporter | none |
-| `tls` | Reserved for listening outside the loopback | `false` |
+| `tls` | Serve `/metrics` over HTTPS using the `listeners.restconf` certificate and private key | `false` |
+| `allow_non_loopback` | Allow plaintext HTTP on a non-loopback address (for isolated container networks) | `false` |
 
-In this binary the exporter listens only on the loopback (`127.0.0.1`). A remote address is refused.
+By default, the exporter listens on loopback (`127.0.0.1` or `::1`). Binding to a non-loopback address (such as
+`0.0.0.0:9464` in a container) is refused unless you set either `metrics.tls: true` (HTTPS) or
+`metrics.allow_non_loopback: true` (plaintext HTTP restricted to an isolated network).
 
 ### `compat` (NSO packages and Python services)
 
@@ -141,7 +144,7 @@ key (never the value). Reference example: `testbed/config/j7.yaml`. The function
 | `audit` | `record_values` (bool, `true`), `page_max` (1 to 1000, `1000`), `quota_bytes` (> 0, no limit) | Audit log: values kept or not, largest page, size limit of the attachments |
 | `alarms` | `history_max` (1 to 32, `32`), `deduplication_s` | Changes kept per alarm. `deduplication_s` is accepted and ignored (a warning is logged): the table deduplicates by alarm key without a time window |
 | `git` | `repository` (required), `branch` (`nos-config`), `flush_interval_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations and of the service instances to a local Git repository. The section enables the export |
-| `rules` | `file`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `file` adds rules; `active: false` turns them off. In a rule, `exemption_right` is checked against the `nacm` section; `derogation_right` has no effect yet |
+| `rules` | `file`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `file` adds custom rules and may list `disabled: [mass-deletion, ...]` to selectively turn off standard rules (see [Operations](operations.md#safety-rules)); `active: false` disables all rules. In a rule, `exemption_right` is checked against the `nacm` section; `derogation_right` has no effect yet |
 | `waves` | `strategy`, `automatic_rollback` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
 | `direct_drifts` | free | Accepted and not read |
 
@@ -153,12 +156,13 @@ default settings, and no Git export and no security rule is active.
 | Section | Keys | Defaults |
 |---|---|---|
 | `cluster` | `name`, `node_id`, `address`, `pairs` (`id`, `address`), `create`, `certificate`, `key`, `authority`, `timeouts` | `timeouts`: `heartbeat_ms` 500, `election_min_ms` 1500, `election_max_ms` 3000, `write_s` 10 |
-| `commit_queue` | `activated_by_default`, `retry_delay_s`, `parallelism`, `default_mode`, `default_error_option` | `false`, 30, 16, `atomique`, `continuer` |
+| `commit_queue` | `activated_by_default`, `retry_delay_s`, `parallelism`, `default_mode`, `default_error_option` | `false`, 30, 16, `atomic`, `continue` |
 | `fleet` | `max_memory_mib`, `max_connections`, `max_parallelism` | 512, 256, 64 |
 | `update` | `restart_command` | empty |
 | `server` | `control_socket` | `./nos-controle.sock` |
 
-`default_mode` is `atomique` or `non-atomique`. `default_error_option` is `continuer`, `rollback` or `arret`.
+`default_mode` is `atomic` or `non-atomic`. `default_error_option` is `continue`, `rollback`, or `stop` (French
+aliases `atomique`/`non-atomique` and `continuer`/`arret` are also accepted).
 
 Without a `cluster` section the server runs alone. With it, mutual TLS between nodes is required.
 

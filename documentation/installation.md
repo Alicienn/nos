@@ -40,11 +40,14 @@ cargo check --workspace --all-targets
 docker build -t nos-server:trial -f deploiement/docker/Dockerfile .
 ```
 
-The image contains the binary, Python 3.12, `grpcio`, `protobuf` and the local Python package `ncs`. It contains
-no device package, configuration file, certificate, key or credential. The process runs as the `nos` user.
+The image contains the binary, `docker-entrypoint.sh`, Python 3.12, `grpcio`, `protobuf` and the local Python
+package `ncs`. It contains no device package, configuration file, certificate, key or credential. The process runs
+as the `nos` user with `WORKDIR /var/lib/nos` and `NOS_DONNEES=/var/lib/nos`.
+
+Without arguments, `docker-entrypoint.sh` starts `nos-server serve --config /etc/nos/config.yaml --data /var/lib/nos`:
 
 ```sh
-docker run --rm \
+docker run -d --name nos \
   -v "$PWD/config.yaml:/etc/nos/config.yaml:ro" \
   -v "$PWD/tls:/run/nos-tls:ro" \
   -v nos-data:/var/lib/nos \
@@ -54,10 +57,19 @@ docker run --rm \
 
 | Port | Use |
 |---|---|
-| 8888 | RESTCONF and JSON-RPC (HTTPS) |
+| 8888 | RESTCONF and JSON-RPC (HTTPS, probed by container `HEALTHCHECK`) |
 | 830 | NETCONF (SSH) |
 | 2024 | Interactive CLI (SSH) |
-| 9464 | Prometheus metrics |
+| 9464 | Prometheus metrics (optional) |
+
+- The container `HEALTHCHECK` probes TCP `127.0.0.1:8888` (with fallback to `9464`), so the container becomes
+  `healthy` even when `metrics` is omitted from `config.yaml`.
+- If you publish `-p 9464:9464` and bind `metrics.address: 0.0.0.0:9464`, set either `metrics.tls: true` (HTTPS
+  using the RESTCONF certificate and key) or `metrics.allow_non_loopback: true` (plaintext HTTP on an isolated
+  container network).
+- CLI flags and subcommands can be run directly (`docker run --rm nos-server:trial --version`) or against the
+  running daemon (`docker exec nos nos-server --config /etc/nos/config.yaml packages list`, routed via
+  `server.control_socket`).
 
 The `/var/lib/nos` volume keeps the data. More details: `deploiement/docker/README.md`.
 
