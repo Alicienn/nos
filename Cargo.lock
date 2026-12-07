@@ -3365,6 +3365,7 @@ dependencies = [
  "proptest",
  "quick-xml",
  "rcgen",
+ "regex",
  "russh",
  "rustls",
  "serde_json",

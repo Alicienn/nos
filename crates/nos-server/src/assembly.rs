@@ -211,6 +211,7 @@ fn current_traceparent() -> Option<String> {
 mod devices_projection;
 mod multi_device_plan;
 mod preview_mask;
+mod private_candidate;
 mod service_north;
 
 use crate::config::{AdaptersConfig, Configuration};
@@ -265,6 +266,8 @@ pub struct ServerCore {
     /// Planned inventory `ned-id` updates keyed by synthetic northbound plan id.
     inventory_ned_plans:
         Mutex<HashMap<nos_txn::tracked::IdTransaction, devices_projection::InventoryNedPlan>>,
+    /// Per-session private candidate datastores and CLI exclusive candidate tracking (F1).
+    private_candidates: private_candidate::PrivateCandidateManager,
 }
 
 /// Reads back, from the service properties annexes, what the callbacks kept with their instances.
@@ -578,6 +581,7 @@ impl ServerCore {
             rollback_annexes: Mutex::new(Vec::new()),
             inventory_ned_candidate: Mutex::new(BTreeMap::new()),
             inventory_ned_plans: Mutex::new(HashMap::new()),
+            private_candidates: private_candidate::PrivateCandidateManager::default(),
         }
     }
 
@@ -809,7 +813,12 @@ impl ServerCore {
                 None => nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root()),
             };
             let base_tree = match self
-                .read_config_unmasked(datastore, &target, nos_north::tls::ReadVersion::Current)
+                .read_config_unmasked(
+                    identity.session,
+                    datastore,
+                    &target,
+                    nos_north::tls::ReadVersion::Current,
+                )
                 .await
             {
                 Ok(tree) => tree,
@@ -1570,11 +1579,17 @@ impl ServerCore {
 
     async fn read_config_unmasked(
         &self,
+        session: Option<u32>,
         datastore: nos_north::tls::Datastore,
         target: &nos_north::tls::NorthboundTarget,
         version: nos_north::tls::ReadVersion,
     ) -> Result<Option<DataTree>, NorthError> {
         if datastore == nos_north::tls::Datastore::Candidate {
+            if let Some(sid) = session
+                && self.is_private_session(Some(sid))
+            {
+                return self.read_private_candidate_unmasked(sid, target).await;
+            }
             match target {
                 nos_north::tls::NorthboundTarget::Device { id, .. } => {
                     let state = self.load_candidate(id).await?;
@@ -1619,6 +1634,12 @@ impl ServerCore {
             }
         }
         let nos_north::tls::NorthboundTarget::Device { id, .. } = target else {
+            if let nos_north::tls::ReadVersion::Commit(number_value) = version {
+                return self
+                    .read_server_tree_at_commit(target, number_value)
+                    .await
+                    .map(Some);
+            }
             let mut tree = self.read_server_tree().await?;
             if devices_projection::asks_for_devices(target) {
                 self.add_devices_container(&mut tree, target, false).await?;
@@ -3094,7 +3115,7 @@ impl nos_north::tls::Core for ServerCore {
         let target = target.clone();
         Box::pin(async move {
             let outcome = self
-                .read_config_unmasked(datastore, &target, version)
+                .read_config_unmasked(author.session, datastore, &target, version)
                 .await
                 .map(|tree| tree.map(|tree| self.guard_read(&author, &target, tree)));
             observe_listener_call(&author, &outcome, start, None);
@@ -3104,13 +3125,17 @@ impl nos_north::tls::Core for ServerCore {
 
     fn read_config_for_write(
         &self,
-        _identity: &nos_north::tls::Identity,
+        identity: &nos_north::tls::Identity,
         datastore: nos_north::tls::Datastore,
         target: &nos_north::tls::NorthboundTarget,
         version: nos_north::tls::ReadVersion,
     ) -> nos_north::tls::FutureCore<'_, Option<DataTree>> {
+        let session = identity.session;
         let target = target.clone();
-        Box::pin(async move { self.read_config_unmasked(datastore, &target, version).await })
+        Box::pin(async move {
+            self.read_config_unmasked(session, datastore, &target, version)
+                .await
+        })
     }
 
     fn read_state(
@@ -3175,6 +3200,7 @@ impl nos_north::tls::Core for ServerCore {
         Box::pin(async move {
             let outcome = async {
                 self.keep_cluster_write()?;
+                self.verify_not_exclusively_locked(&identity)?;
                 if modifications.is_empty() {
                     return Err(NorthError::Usage {
                         message: "missing modification".to_owned(),
@@ -3314,8 +3340,12 @@ impl nos_north::tls::Core for ServerCore {
         let start = std::time::Instant::now();
         Box::pin(async move {
             let outcome = async {
+                if self.is_private_session(identity.session) {
+                    return self.prepare_private_candidate_plan(&identity).await;
+                }
                 self.keep_cluster_write()?;
                 let _cycle = self.candidate_cycle.lock().await;
+                self.verify_not_exclusively_locked(&identity)?;
                 self.verify_candidate_lock(&identity)?;
                 self.authorize_candidate_commit(&identity).await?;
                 let candidates = self
@@ -3444,7 +3474,11 @@ impl nos_north::tls::Core for ServerCore {
         let start = std::time::Instant::now();
         Box::pin(async move {
             let outcome = async {
+                if self.is_private_plan(&plan.plan.id) {
+                    return self.apply_private_plan(&identity, &plan, &options).await;
+                }
                 self.keep_cluster_write()?;
+                self.verify_not_exclusively_locked(&identity)?;
                 if let Some(queue_request) = options.commit_queue.clone()
                     && queue_request.dispatch != nos_txn::commit_queue::Dispatch::Bypass
                     && self.server.lsa_top().is_some()
@@ -4031,8 +4065,12 @@ impl nos_north::tls::Core for ServerCore {
         let start = std::time::Instant::now();
         Box::pin(async move {
             let outcome = async {
+                if self.is_private_session(identity.session) {
+                    return self.modify_private_candidate(&identity, modifications).await;
+                }
                 self.keep_cluster_write()?;
                 let _cycle = self.candidate_cycle.lock().await;
+                self.verify_not_exclusively_locked(&identity)?;
                 self.verify_candidate_lock(&identity)?;
                 if modifications.is_empty() {
                     return Ok(());
@@ -4201,7 +4239,11 @@ impl nos_north::tls::Core for ServerCore {
             if datastore != nos_north::tls::Datastore::Candidate {
                 self.keep_cluster_write()?;
             }
-            let outcome = if datastore == nos_north::tls::Datastore::Candidate {
+            let outcome = if datastore == nos_north::tls::Datastore::Candidate
+                && self.is_private_session(identity.session)
+            {
+                self.validate_private_candidate(&identity).await
+            } else if datastore == nos_north::tls::Datastore::Candidate {
                 let candidates = self
                     .candidate
                     .lock()
@@ -4281,6 +4323,9 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, ()> {
         let identity = identity.clone();
         Box::pin(async move {
+            if self.is_private_session(identity.session) {
+                return self.reset_private_candidate(&identity).await;
+            }
             let _cycle = self.candidate_cycle.lock().await;
             self.verify_candidate_lock(&identity)?;
             self.candidate
@@ -4394,6 +4439,7 @@ impl nos_north::tls::Core for ServerCore {
 
     fn session_terminated(&self, session: u32) -> nos_north::tls::FutureCore<'_, ()> {
         Box::pin(async move {
+            self.cleanup_session_f1(session).await?;
             self.northbound_locks
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -4878,8 +4924,12 @@ impl nos_north::tls::Core for ServerCore {
     ) -> nos_north::tls::FutureCore<'_, ()> {
         let identity = identity.clone();
         Box::pin(async move {
+            if self.is_private_session(identity.session) {
+                return self.rollback_private_candidate(&identity, target).await;
+            }
             self.keep_cluster_write()?;
             let _cycle = self.candidate_cycle.lock().await;
+            self.verify_not_exclusively_locked(&identity)?;
             self.verify_candidate_lock(&identity)?;
             let prepared = self
                 .server
@@ -5162,6 +5212,55 @@ impl nos_north::tls::Core for ServerCore {
             let outcome = self.manage_internal_service(&identity, request).await;
             observe_listener_call(&identity, &outcome, start, None);
             outcome
+        })
+    }
+
+    fn open_private_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.open_private_candidate_internal(&identity).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn close_private_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            self.close_private_candidate_internal(&identity);
+            Ok(())
+        })
+    }
+
+    fn rebase_private_candidate(
+        &self,
+        identity: &nos_north::tls::Identity,
+    ) -> nos_north::tls::FutureCore<'_, nos_north::tls::RebaseReport> {
+        let identity = identity.clone();
+        let start = std::time::Instant::now();
+        Box::pin(async move {
+            let outcome = self.rebase_private_candidate_internal(&identity).await;
+            observe_listener_call(&identity, &outcome, start, None);
+            outcome
+        })
+    }
+
+    fn register_exclusive_cli(
+        &self,
+        identity: &nos_north::tls::Identity,
+        active: bool,
+    ) -> nos_north::tls::FutureCore<'_, ()> {
+        let identity = identity.clone();
+        Box::pin(async move {
+            self.register_exclusive_cli_internal(&identity, active);
+            Ok(())
         })
     }
 }

@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod commit_list;
 pub mod config_blocks;
 pub mod devices;
+pub mod pipes;
 pub mod session;
 
 use std::sync::Arc;

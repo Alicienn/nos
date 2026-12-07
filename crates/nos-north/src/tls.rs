@@ -1630,22 +1630,63 @@ pub struct OptionsProfilNord {
     pub overwrite: bool,
 }
 
-/// Format requested for a structured per-device dry-run preview (`?dry-run=native` or `xml`).
+/// Format requested for a structured per-device dry-run preview (`?dry-run=native` or `xml`,
+/// or interactive CLI `commit dry-run outformat cli|native|xml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DryRunPreviewFormat {
-    /// Masked native payload per touched device (`?dry-run=native`).
+    /// Masked native payload per touched device (`?dry-run=native` / `outformat native`).
     Native,
-    /// Masked NETCONF `<config>` XML payload per touched device (`?dry-run=xml`).
+    /// Masked NETCONF `<config>` XML payload per touched device (`?dry-run=xml` / `outformat xml`).
     Xml,
+    /// Masked CLI diff (`+/-`) per touched scope (`outformat cli`).
+    Cli,
 }
 
 /// Per-device dry-run payload returned by [`Core::preview_plan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceDryRun {
-    /// Device identifier.
+    /// Device identifier (or `"local-node"` for server-level changes).
     pub name: String,
     /// Masked configuration payload for this device.
     pub data: String,
+}
+
+/// One conflicting path detected when rebasing or committing a private candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateCandidateConflict {
+    /// Target scope (`"server"`, `"services"`, `"inventory"`, or `"device <id>"`).
+    pub scope: String,
+    /// Canonical YANG data path where both `running` and the private candidate diverged.
+    pub path: String,
+    /// Masked value at the session's snapshot base (`None` if absent).
+    pub base_value: Option<String>,
+    /// Masked value currently in `running` (`None` if absent).
+    pub running_value: Option<String>,
+    /// Masked value wanted by the private candidate (`None` if deleted/absent).
+    pub candidate_value: Option<String>,
+}
+
+/// Outcome of an explicit `rebase` operation on a session's private candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseReport {
+    /// Target commit number after rebase (if any).
+    pub new_base: Option<nos_store::engine::CommitNumber>,
+    /// Number of targets cleanly rebased onto newer `running` commits.
+    pub rebased_targets: usize,
+    /// Conflicts preventing automatic rebase (empty when rebase succeeded).
+    pub conflicts: Vec<PrivateCandidateConflict>,
+}
+
+/// Denial returned by default [`Core`] implementations without private candidate support.
+fn private_candidate_not_supported() -> NorthError {
+    NorthError::Protocol {
+        error_type: ErrorType::Application,
+        label: ErrorLabel::OperationNotSupported,
+        path: None,
+        message: "private candidate datastores are not supported by this core".to_owned(),
+        app_tag: None,
+        info: Vec::new(),
+    }
 }
 
 /// Day-2 service operation from the interactive CLI (`services check-sync`, `services re-deploy`,
@@ -2196,6 +2237,33 @@ pub trait Core: Send + Sync {
                 info: Vec::new(),
             })
         })
+    }
+
+    /// Opens an isolated private candidate datastore bound to `identity.session`.
+    ///
+    /// Default body: denial `operation-not-supported`.
+    fn open_private_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
+        Box::pin(async { Err(private_candidate_not_supported()) })
+    }
+
+    /// Closes and discards the private candidate bound to `identity.session`. Idempotent.
+    fn close_private_candidate(&self, _identity: &Identity) -> FutureCore<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Rebases the session's private candidate onto current `running` when edits are disjoint,
+    /// or returns the list of conflicting paths without mutating the private candidate.
+    ///
+    /// Default body: denial `operation-not-supported`.
+    fn rebase_private_candidate(&self, _identity: &Identity) -> FutureCore<'_, RebaseReport> {
+        Box::pin(async { Err(private_candidate_not_supported()) })
+    }
+
+    /// Marks or unmarks the caller's session as holding a CLI exclusive candidate guard so that
+    /// unexpected disconnect (`session_terminated`) discards uncommitted shared candidate edits
+    /// before releasing the [`Datastore::Candidate`] lock.
+    fn register_exclusive_cli(&self, _identity: &Identity, _active: bool) -> FutureCore<'_, ()> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -3166,6 +3234,93 @@ mod tests {
                 .expect("preview_plan default"),
             None
         );
+        assert_eq!(
+            core.preview_plan(&id, &dummy_plan, DryRunPreviewFormat::Cli)
+                .await
+                .expect("preview_plan cli default"),
+            None
+        );
+        assert_ne!(DryRunPreviewFormat::Cli, DryRunPreviewFormat::Native);
+        assert_ne!(DryRunPreviewFormat::Cli, DryRunPreviewFormat::Xml);
+
+        let open_err = core
+            .open_private_candidate(&id)
+            .await
+            .expect_err("default open_private_candidate refused");
+        match open_err {
+            NorthError::Protocol {
+                error_type,
+                label,
+                path,
+                message,
+                app_tag,
+                info,
+            } => {
+                assert_eq!(error_type, crate::errors::ErrorType::Application);
+                assert_eq!(label, ErrorLabel::OperationNotSupported);
+                assert_eq!(path, None);
+                assert!(
+                    message.contains("private candidate"),
+                    "unexpected message: {message}"
+                );
+                assert_eq!(app_tag, None);
+                assert!(info.is_empty());
+            }
+            other => panic!("expected protocol error, got {other:?}"),
+        }
+
+        core.close_private_candidate(&id)
+            .await
+            .expect("default close_private_candidate is idempotent Ok");
+        core.register_exclusive_cli(&id, true)
+            .await
+            .expect("default register_exclusive_cli(true) is Ok");
+        core.register_exclusive_cli(&id, false)
+            .await
+            .expect("default register_exclusive_cli(false) is Ok");
+
+        let rebase_err = core
+            .rebase_private_candidate(&id)
+            .await
+            .expect_err("default rebase_private_candidate refused");
+        match rebase_err {
+            NorthError::Protocol {
+                error_type,
+                label,
+                path,
+                message,
+                app_tag,
+                info,
+            } => {
+                assert_eq!(error_type, crate::errors::ErrorType::Application);
+                assert_eq!(label, ErrorLabel::OperationNotSupported);
+                assert_eq!(path, None);
+                assert!(
+                    message.contains("private candidate"),
+                    "unexpected message: {message}"
+                );
+                assert_eq!(app_tag, None);
+                assert!(info.is_empty());
+            }
+            other => panic!("expected protocol error, got {other:?}"),
+        }
+
+        let conflict = super::PrivateCandidateConflict {
+            scope: "device r1".into(),
+            path: "/m:u/pw".into(),
+            base_value: Some("********".into()),
+            running_value: Some("********".into()),
+            candidate_value: None,
+        };
+        let report = super::RebaseReport {
+            new_base: Some(nos_store::engine::CommitNumber(3)),
+            rebased_targets: 1,
+            conflicts: vec![conflict.clone()],
+        };
+        assert_eq!(report.clone(), report);
+        assert_eq!(report.conflicts[0], conflict);
+        assert!(format!("{report:?}").contains("RebaseReport"));
+
         let err = core
             .manage_service(
                 &id,
