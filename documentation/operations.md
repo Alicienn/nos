@@ -247,7 +247,7 @@ binary exports them.
 | Services | `nos_services_active_instances`, `nos_services_devices_touched_total`, `nos_services_template_evaluation_seconds` |
 | Packages and Python | `nos_packages_state`, `nos_python_vm_restarts_total`, `nos_python_callback_duration_seconds` |
 | Operations | `nos_alarms_active`, `nos_subscriptions_active`, `nos_audit_lag_seconds`, `nos_git_lag_commits`, `nos_waves_in_progress` |
-| Scale | `nos_cluster_role`, `nos_cluster_lag_entries`, `nos_cluster_elections_total`, `nos_commit_queue_items`, `nos_fleet_connections`, `nos_fleet_memory_bytes` |
+| Scale | `nos_cluster_role`, `nos_cluster_term`, `nos_cluster_quorum`, `nos_cluster_peers_up`, `nos_cluster_lag_entries`, `nos_cluster_replication_lag`, `nos_cluster_elections_total`, `nos_commit_queue_items`, `nos_fleet_connections`, `nos_fleet_memory_bytes` |
 | Adapters | `nos_adapter_restarts_total`, `nos_adapter_lost_streams_total`, `nos_adapter_dropped_notifications_total` |
 | Process | `nos_startup_seconds`, `nos_memory_resident_bytes` |
 
@@ -263,30 +263,102 @@ nos-server transaction resume
 If the effect of a transaction on a device is uncertain (code 10), run `device <id> check-sync`, then
 `sync-from`, or close it by hand with `device <id> acknowledge --reason <text> --confirm`.
 
-## Several servers (J8)
+## High-Availability Raft Cluster (J8 / F5)
 
 ```yaml
 cluster:
   name: nos-cluster
   node_id: 1
-  address: 10.0.0.1:4570
-  pairs:
-    - {id: 2, address: "10.0.0.2:4570"}
-    - {id: 3, address: "10.0.0.3:4570"}
+  address: "10.0.0.1:9333"
   create: true
-  certificate: /etc/nos/tls/node.pem
-  key: /etc/nos/tls/node.key
-  authority: /etc/nos/tls/ca.pem
+  redirect_writes: false
+  advertise_restconf: "https://10.0.0.1:8888"
+  certificate: /etc/nos/tls/node.crt
+  key: /etc/nos/tls/node.sec
+  authority: /etc/nos/tls/ca.crt
+  timeouts:
+    heartbeat_ms: 500
+    election_min_ms: 1500
+    election_max_ms: 3000
+    write_s: 10
+  pairs:
+    - id: 2
+      address: "10.0.0.2:9333"
+      advertise_restconf: "https://10.0.0.2:8888"
+    - id: 3
+      address: "10.0.0.3:9333"
+      advertise_restconf: "https://10.0.0.3:8888"
 ```
 
-- Replication follows the Raft protocol (`openraft`). One node is the **leader**, the others are **followers**.
-- Writes go through the leader. A write on a follower is refused (code 20).
-- Nodes talk over mutual TLS: `certificate`, `key` and `authority` are required.
-- `create: true` creates the cluster at first start, when its log does not exist yet.
-- The Raft log is in the `raft` sub-folder of the data folder.
+### Architecture & Replication Guarantees
 
-`deploiement/docker/compose-grappe.yaml` describes three processes on a private network. The availability
-scenarios of J8 are not validated on the testbed yet: do not rely on the cluster in production.
+- **Consensus & Transport**: Replication runs multi-process Raft (`openraft` v0.9 `storage-v2`) over
+  bidirectional mutual-TLS gRPC (`AppendEntries`, `Vote`, `InstallSnapshotChunk`, `TransferLeadership`,
+  `Hello`). Both server and client verify X.509 peer certificates, SANs, and `cluster.name`.
+- **Replicated State**: Every committed store transaction (`NewCommit`, device configurations,
+  device YANG schema bundles, FASTMAP `ServiceMemory`, `server_configuration`, `CommitQueue` items,
+  audit chain entries, and the `"aaa/users_v1"` Argon2id/SSH-pubkey user database) is replicated to
+  a majority before acknowledgment and hydrated into in-memory caches on Followers.
+- **Southbound Fencing**: Only the elected Leader with an active quorum lease and completed journal
+  recovery (`ready_for_writes`) executes southbound device sessions, `CommitQueue` workers, or LSA
+  top dispatch. Every mutating southbound RPC (`open`, `lock`, `edit-config`, `validate`, `commit`,
+  `confirm-commit`) re-verifies the leader's Raft `term` and quorum lease so a deposed leader aborts
+  immediately before sending `<commit/>`.
+
+### Northbound Follower Behavior
+
+- **Reads**: Followers serve operational and configuration reads (`GET /restconf/data/...`, NETCONF
+  `<get>` / `<get-config>`, JSON-RPC read methods, CLI `show ...`), including
+  `/nos-cluster:cluster-state`.
+- **Writes & Mutating RPCs**:
+  - **RESTCONF**: By default (`redirect_writes: false`), Followers return `503 Service Unavailable`
+    with `Retry-After: 1`, `X-Nos-Leader: <leader>` (when known), and RFC 8040
+    `error-app-tag: "not-leader"`. When `redirect_writes: true` and the active leader has an
+    `advertise_restconf` HTTPS base URL, Followers return `307 Temporary Redirect` with
+    `Location: <leader_advertise_restconf><request_uri>` and `X-Nos-Leader`.
+  - **NETCONF**: Followers return `<rpc-error>` with `<error-tag>operation-failed</error-tag>`,
+    `<error-app-tag>step-leader</error-app-tag>`, and `<error-info><leader>...</leader></error-info>`.
+  - **JSON-RPC**: Followers return error code `-32010` (`cluster.not_leader`) with
+    `data: {"leader": "..."}`.
+
+### Cluster Administration (Daemon CLI, Interactive SSH CLI, YANG / RESTCONF)
+
+- **One-shot CLI** (routed over `server.control_socket` when the daemon is running):
+  ```sh
+  nos-server --config /etc/nos/config.yaml cluster status
+  nos-server --config /etc/nos/config.yaml cluster transfer [<node_id>]
+  nos-server --config /etc/nos/config.yaml cluster read-only <yes|no>
+  nos-server --config /etc/nos/config.yaml cluster add <node_id> <ip:port>
+  nos-server --config /etc/nos/config.yaml cluster remove <node_id>
+  ```
+- **Interactive SSH CLI** (operational mode, or prefixed with `do ` in configuration mode):
+  - `show cluster status`
+  - `cluster transfer-leadership [<node_id>]`
+  - `cluster read-only <true|false>`
+  - `cluster add-node <node_id> <ip:port>`
+  - `cluster remove-node <node_id>`
+- **YANG Module `nos-cluster` (`urn:nos:cluster`)**:
+  - Operational state container: `/nos-cluster:cluster-state`
+  - Administrative RPCs: `/nos-cluster:cluster-transfer-leadership`,
+    `/nos-cluster:cluster-set-read-only`, `/nos-cluster:cluster-add-node`,
+    `/nos-cluster:cluster-remove-node`.
+
+### Cluster Alarms & Prometheus Metrics
+
+- Live metrics updated continuously from Raft state transitions: `nos_cluster_role{node,role}`,
+  `nos_cluster_term`, `nos_cluster_quorum` (`1`/`0`), `nos_cluster_peers_up`,
+  `nos_cluster_lag_entries{pair}`, `nos_cluster_replication_lag{pair}`, and
+  `nos_cluster_elections_total`.
+- Cluster health events (`nos-grappe-quorum-perdu`, `nos-grappe-noeud-perdu`,
+  `nos-grappe-noeud-en-retard`, `nos-grappe-noeud-refuse`) are raised and cleared in the persistent
+  J7 `AlarmTable` under device `nos-cluster`.
+
+### Docker 3-Node HA Validation
+
+`deploiement/docker/docker-compose.cluster-ha.yml`, `deploiement/docker/gen-cluster-certs.sh`, and
+`deploiement/docker/test-cluster-failover.sh` automate a 3-node mTLS cluster bootstrap, Follower
+`503` verification, `SIGKILL` leader failover (`< 5 s`), AAA user replication check, and old-leader
+catch-up.
 
 ### Commit queue
 

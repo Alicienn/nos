@@ -7,6 +7,7 @@ service TransportRaft {
   rpc AppendEntries (AppendEntriesRequest) returns (AppendEntriesResponse);
   rpc Vote (VoteRequest) returns (VoteResponse);
   rpc InstallSnapshotChunk (InstallSnapshotChunkRequest) returns (InstallSnapshotChunkResponse);
+  rpc TransferLeadership (TransferLeadershipRequest) returns (TransferLeadershipResponse);
 }
 
 message BonjourRequest {
@@ -29,3 +30,12 @@ message VoteRequest { bytes donnees = 1; }
 message VoteResponse { bytes donnees = 1; }
 message InstallSnapshotChunkRequest { bytes donnees = 1; }
 message InstallSnapshotChunkResponse { bytes donnees = 1; }
+
+message TransferLeadershipRequest {
+  uint64 from_node_id = 1;
+  uint64 term = 2;
+}
+
+message TransferLeadershipResponse {
+  bool accepted = 1;
+}

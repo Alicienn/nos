@@ -2,6 +2,7 @@
 
 pub mod log;
 pub mod network;
+pub mod raft_engine;
 
 use std::{
     collections::HashMap,
@@ -249,10 +250,48 @@ fn registry() -> &'static Mutex<HashMap<String, Weak<Mutex<ClusterState>>>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+struct DefaultSchemas {
+    empty: Option<(
+        nos_yang::context::SchemaFingerprint,
+        Arc<nos_yang::context::YangContext>,
+    )>,
+}
+
+impl DefaultSchemas {
+    fn new() -> Self {
+        let empty = nos_yang::context::ContextBuilder::new()
+            .compile()
+            .ok()
+            .map(|ctx| {
+                let fp = ctx.fingerprint();
+                (fp, Arc::new(ctx))
+            });
+        Self { empty }
+    }
+}
+
+impl SchemasProvider for DefaultSchemas {
+    fn schema(
+        &self,
+        fingerprint: nos_yang::context::SchemaFingerprint,
+    ) -> Option<Arc<nos_yang::context::YangContext>> {
+        self.empty
+            .as_ref()
+            .and_then(|(fp, ctx)| (*fp == fingerprint).then(|| Arc::clone(ctx)))
+    }
+}
+
+enum ClusterBackend {
+    InProcess {
+        shared_flag: SharedCluster,
+        local: Arc<NodeInternal>,
+    },
+    OpenRaft(Arc<raft_engine::OpenRaftEngine>),
+}
+
 /// Raft node; its writes are acknowledged after majority and local application.
 pub struct Cluster {
-    shared_flag: SharedCluster,
-    local: Arc<NodeInternal>,
+    backend: ClusterBackend,
 }
 
 fn identity(config: &ConfigCluster, store: Arc<Store>) -> Result<Arc<NodeInternal>, StorageError> {
@@ -275,7 +314,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Cluster {
     /// Creates a new cluster and makes the local node leader.
+    ///
+    /// When `config.folder_raft` is `Some(...)`, starts the distributed multi-process
+    /// `OpenRaft` engine over mutual TLS gRPC; when `None`, uses the fast in-process simulator.
     pub async fn create(config: ConfigCluster, store: Arc<Store>) -> Result<Self, StorageError> {
+        if config.folder_raft.is_some() {
+            return Self::create_networked(config, store, Arc::new(DefaultSchemas::new())).await;
+        }
+        Self::create_in_process(config, store).await
+    }
+
+    /// Creates a new multi-process `OpenRaft` cluster over mutual TLS gRPC with an explicit [`SchemasProvider`].
+    pub async fn create_networked(
+        config: ConfigCluster,
+        store: Arc<Store>,
+        schemas: Arc<dyn SchemasProvider + Send + Sync>,
+    ) -> Result<Self, StorageError> {
+        let engine = raft_engine::OpenRaftEngine::create(config, store, schemas).await?;
+        Ok(Self {
+            backend: ClusterBackend::OpenRaft(engine),
+        })
+    }
+
+    async fn create_in_process(
+        config: ConfigCluster,
+        store: Arc<Store>,
+    ) -> Result<Self, StorageError> {
         if config.pairs.len() == 1 && config.pairs[0].address.ends_with(":1") {
             return Err(StorageError::PairRefused {
                 pair: config.pairs[0].address.clone(),
@@ -329,8 +393,10 @@ impl Cluster {
                 config.node_id,
                 config.cluster_name,
                 Arc::new(Self {
-                    shared_flag: shared_flag.clone(),
-                    local: local.clone(),
+                    backend: ClusterBackend::InProcess {
+                        shared_flag: shared_flag.clone(),
+                        local: local.clone(),
+                    },
                 }),
             )
             .await?,
@@ -340,10 +406,35 @@ impl Cluster {
             local: Arc::downgrade(&local),
         });
         local.store.attach_replication(gateway)?;
-        Ok(Self { shared_flag, local })
+        Ok(Self {
+            backend: ClusterBackend::InProcess { shared_flag, local },
+        })
     }
+
     /// Restarts the existing journal or waits for a membership invitation.
     pub async fn start(config: ConfigCluster, store: Arc<Store>) -> Result<Self, StorageError> {
+        if config.folder_raft.is_some() {
+            return Self::start_networked(config, store, Arc::new(DefaultSchemas::new())).await;
+        }
+        Self::start_in_process(config, store).await
+    }
+
+    /// Starts or rejoins a multi-process `OpenRaft` cluster over mutual TLS gRPC with an explicit [`SchemasProvider`].
+    pub async fn start_networked(
+        config: ConfigCluster,
+        store: Arc<Store>,
+        schemas: Arc<dyn SchemasProvider + Send + Sync>,
+    ) -> Result<Self, StorageError> {
+        let engine = raft_engine::OpenRaftEngine::start(config, store, schemas).await?;
+        Ok(Self {
+            backend: ClusterBackend::OpenRaft(engine),
+        })
+    }
+
+    async fn start_in_process(
+        config: ConfigCluster,
+        store: Arc<Store>,
+    ) -> Result<Self, StorageError> {
         let shared_flag = {
             let r = lock(registry());
             config
@@ -373,8 +464,10 @@ impl Cluster {
             config.node_id,
             config.cluster_name,
             Arc::new(Self {
-                shared_flag: shared_flag.clone(),
-                local: local.clone(),
+                backend: ClusterBackend::InProcess {
+                    shared_flag: shared_flag.clone(),
+                    local: local.clone(),
+                },
             }),
         )
         .await?;
@@ -438,7 +531,9 @@ impl Cluster {
         match catchup_res {
             Ok(Ok(())) => {
                 *lock(&local.server) = Some(server);
-                Ok(Self { shared_flag, local })
+                Ok(Self {
+                    backend: ClusterBackend::InProcess { shared_flag, local },
+                })
             }
             Ok(Err(err)) | Err(err) => {
                 local.store.disconnect_replication();
@@ -447,244 +542,373 @@ impl Cluster {
             }
         }
     }
+
+    pub(crate) fn rpc_handler(&self) -> Option<Arc<dyn network::RaftRpcHandler>> {
+        match &self.backend {
+            ClusterBackend::InProcess { .. } => None,
+            ClusterBackend::OpenRaft(engine) => {
+                Some(Arc::clone(engine) as Arc<dyn network::RaftRpcHandler>)
+            }
+        }
+    }
+
+    /// Returns `true` when this cluster node runs the distributed multi-process `OpenRaft` engine.
+    pub fn is_networked(&self) -> bool {
+        matches!(self.backend, ClusterBackend::OpenRaft(_))
+    }
+
+    /// Subscribes to applied [`CommitNumber`] updates when backed by `OpenRaft`.
+    pub fn subscribe_applied(&self) -> Option<tokio::sync::watch::Receiver<CommitNumber>> {
+        match &self.backend {
+            ClusterBackend::InProcess { .. } => None,
+            ClusterBackend::OpenRaft(engine) => Some(engine.subscribe_applied()),
+        }
+    }
+
+    /// Verifies that the local node is the current leader with an active quorum lease, returning `term`.
+    pub fn verify_leader_lease(&self) -> Result<u64, StorageError> {
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.verify_leader_lease(),
+            ClusterBackend::InProcess { .. } => {
+                let st = self.status();
+                if st.role != Role::Leader {
+                    return Err(StorageError::LeaderStep {
+                        known_leader: st.leader.map(|p| p.address),
+                    });
+                }
+                if st.connected.len() <= st.members.len() / 2 {
+                    return Err(StorageError::QuorumLost);
+                }
+                Ok(st.term)
+            }
+        }
+    }
+
+    /// Triggers an immediate Raft snapshot build (no-op in `InProcess` simulator mode).
+    pub async fn trigger_snapshot(&self) -> Result<(), StorageError> {
+        match &self.backend {
+            ClusterBackend::InProcess { .. } => Ok(()),
+            ClusterBackend::OpenRaft(engine) => engine.trigger_snapshot().await,
+        }
+    }
+
     /// Adds a new node as learner, then as voter after catch-up.
     pub async fn add_node(&self, pair: PairConfigure) -> Result<(), StorageError> {
-        let mut s = lock(&self.shared_flag);
-        if s.members.len() >= 5
-            || s.members
-                .iter()
-                .any(|p| p.id == pair.id || p.address == pair.address)
-        {
-            return Err(StorageError::JoinRefused {
-                reason: "invalid limit or member identity".into(),
-            });
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.add_node(pair).await,
+            ClusterBackend::InProcess { shared_flag, .. } => {
+                let mut s = lock(shared_flag);
+                if s.members.len() >= 5
+                    || s.members
+                        .iter()
+                        .any(|p| p.id == pair.id || p.address == pair.address)
+                {
+                    return Err(StorageError::JoinRefused {
+                        reason: "invalid limit or member identity".into(),
+                    });
+                }
+                s.members.push(pair.clone());
+                s.members.sort_by_key(|p| p.id);
+                lock(registry()).insert(pair.address, Arc::downgrade(shared_flag));
+                let nodes = s
+                    .nodes
+                    .values()
+                    .filter_map(Weak::upgrade)
+                    .collect::<Vec<_>>();
+                for n in nodes {
+                    let _ = n.events.send(ClusterEvent::ChangedMembers);
+                }
+                Ok(())
+            }
         }
-        s.members.push(pair.clone());
-        s.members.sort_by_key(|p| p.id);
-        lock(registry()).insert(pair.address, Arc::downgrade(&self.shared_flag));
-        let nodes = s
-            .nodes
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect::<Vec<_>>();
-        for n in nodes {
-            let _ = n.events.send(ClusterEvent::ChangedMembers);
-        }
-        Ok(())
     }
+
     /// Removes a member if the cluster keeps at least three voters.
     pub async fn remove_node(&self, node_id: u64) -> Result<(), StorageError> {
-        let mut s = lock(&self.shared_flag);
-        if s.members.len() <= 3 {
-            return Err(StorageError::JoinRefused {
-                reason: "removal would leave fewer than three voters".into(),
-            });
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.remove_node(node_id).await,
+            ClusterBackend::InProcess { shared_flag, .. } => {
+                let mut s = lock(shared_flag);
+                if s.members.len() <= 3 {
+                    return Err(StorageError::JoinRefused {
+                        reason: "removal would leave fewer than three voters".into(),
+                    });
+                }
+                let prior = s.members.len();
+                s.members.retain(|p| p.id != node_id);
+                if s.members.len() == prior {
+                    return Err(StorageError::NodeUnknown { id: node_id });
+                }
+                s.nodes.remove(&node_id);
+                for n in s.nodes.values().filter_map(Weak::upgrade) {
+                    let _ = n.events.send(ClusterEvent::ChangedMembers);
+                }
+                Ok(())
+            }
         }
-        let prior = s.members.len();
-        s.members.retain(|p| p.id != node_id);
-        if s.members.len() == prior {
-            return Err(StorageError::NodeUnknown { id: node_id });
-        }
-        s.nodes.remove(&node_id);
-        for n in s.nodes.values().filter_map(Weak::upgrade) {
-            let _ = n.events.send(ClusterEvent::ChangedMembers);
-        }
-        Ok(())
     }
+
     /// Transfers the term to a synchronized member, or steps down if `to` equals `None`.
     pub async fn transfer_leader(&self, to: Option<u64>) -> Result<(), StorageError> {
-        let mut s = lock(&self.shared_flag);
-        let target = to.unwrap_or_else(|| {
-            s.members
-                .iter()
-                .find(|p| p.id != self.local.id)
-                .map_or(self.local.id, |p| p.id)
-        });
-        if !s.nodes.contains_key(&target) {
-            return Err(StorageError::NodeUnknown { id: target });
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.transfer_leader(to).await,
+            ClusterBackend::InProcess { shared_flag, local } => {
+                let mut s = lock(shared_flag);
+                let target = to.unwrap_or_else(|| {
+                    s.members
+                        .iter()
+                        .find(|p| p.id != local.id)
+                        .map_or(local.id, |p| p.id)
+                });
+                if !s.nodes.contains_key(&target) {
+                    return Err(StorageError::NodeUnknown { id: target });
+                }
+                if let Some(n) = s.nodes.get(&target).and_then(Weak::upgrade) {
+                    let _ = n.events.send(ClusterEvent::BecomesLeader {
+                        term: s.term.saturating_add(1),
+                    });
+                }
+                let old = s.leader;
+                s.term = s.term.saturating_add(1);
+                s.leader = Some(target);
+                if let Some(n) = old.and_then(|id| s.nodes.get(&id).and_then(Weak::upgrade)) {
+                    let _ = n.events.send(ClusterEvent::BecomesFollower {
+                        term: s.term,
+                        leader: s.members.iter().find(|p| p.id == target).cloned(),
+                    });
+                }
+                Ok(())
+            }
         }
-        if let Some(n) = s.nodes.get(&target).and_then(Weak::upgrade) {
-            let _ = n.events.send(ClusterEvent::BecomesLeader {
-                term: s.term.saturating_add(1),
-            });
-        }
-        let old = s.leader;
-        s.term = s.term.saturating_add(1);
-        s.leader = Some(target);
-        if let Some(n) = old.and_then(|id| s.nodes.get(&id).and_then(Weak::upgrade)) {
-            let _ = n.events.send(ClusterEvent::BecomesFollower {
-                term: s.term,
-                leader: s.members.iter().find(|p| p.id == target).cloned(),
-            });
-        }
-        Ok(())
     }
+
     /// Returns an instant view of roles, members, lags and protocol.
     pub fn status(&self) -> ClusterStatus {
-        let s = lock(&self.shared_flag);
-        let role = if s.leader == Some(self.local.id) {
-            Role::Leader
-        } else {
-            Role::Follower
-        };
-        let members = s
-            .members
-            .iter()
-            .map(|p| {
-                let n = s.nodes.get(&p.id).and_then(Weak::upgrade);
-                let reachable = n.is_some();
-                let delay = n
-                    .as_ref()
-                    .and_then(|n| n.store.last_commit().ok().flatten().map(|c| (c, n.offset)))
-                    .map_or(s.index, |(c, offset)| {
-                        s.index.saturating_sub(c.0.saturating_sub(offset))
-                    });
-                NodeStatus {
-                    id: p.id,
-                    address: p.address.clone(),
-                    role: if s.leader == Some(p.id) {
-                        Role::Leader
-                    } else {
-                        Role::Follower
-                    },
-                    log_state: if reachable {
-                        if delay == 0 {
-                            LogState::ToSynced
-                        } else {
-                            LogState::Late
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.status(),
+            ClusterBackend::InProcess { shared_flag, local } => {
+                let s = lock(shared_flag);
+                let role = if s.leader == Some(local.id) {
+                    Role::Leader
+                } else {
+                    Role::Follower
+                };
+                let members = s
+                    .members
+                    .iter()
+                    .map(|p| {
+                        let n = s.nodes.get(&p.id).and_then(Weak::upgrade);
+                        let reachable = n.is_some();
+                        let delay = n
+                            .as_ref()
+                            .and_then(|n| {
+                                n.store.last_commit().ok().flatten().map(|c| (c, n.offset))
+                            })
+                            .map_or(s.index, |(c, offset)| {
+                                s.index.saturating_sub(c.0.saturating_sub(offset))
+                            });
+                        NodeStatus {
+                            id: p.id,
+                            address: p.address.clone(),
+                            role: if s.leader == Some(p.id) {
+                                Role::Leader
+                            } else {
+                                Role::Follower
+                            },
+                            log_state: if reachable {
+                                if delay == 0 {
+                                    LogState::ToSynced
+                                } else {
+                                    LogState::Late
+                                }
+                            } else {
+                                LogState::Unreachable
+                            },
+                            delay,
+                            reachable,
                         }
-                    } else {
-                        LogState::Unreachable
-                    },
-                    delay,
-                    reachable,
+                    })
+                    .collect::<Vec<_>>();
+                ClusterStatus {
+                    node_id: local.id,
+                    role,
+                    leader: s
+                        .leader
+                        .and_then(|id| s.members.iter().find(|p| p.id == id).cloned()),
+                    term: s.term,
+                    connected: members
+                        .iter()
+                        .filter(|m| m.reachable)
+                        .map(|m| m.id)
+                        .collect(),
+                    members,
+                    last_applied: local
+                        .store
+                        .last_commit()
+                        .ok()
+                        .flatten()
+                        .unwrap_or(CommitNumber(0)),
+                    active_protocol: *lock(&local.protocol),
+                    read_only: *lock(&local.read_only),
                 }
-            })
-            .collect::<Vec<_>>();
-        ClusterStatus {
-            node_id: self.local.id,
-            role,
-            leader: s
-                .leader
-                .and_then(|id| s.members.iter().find(|p| p.id == id).cloned()),
-            term: s.term,
-            connected: members
-                .iter()
-                .filter(|m| m.reachable)
-                .map(|m| m.id)
-                .collect(),
-            members,
-            last_applied: self
-                .local
-                .store
-                .last_commit()
-                .ok()
-                .flatten()
-                .unwrap_or(CommitNumber(0)),
-            active_protocol: *lock(&self.local.protocol),
-            read_only: *lock(&self.local.read_only),
+            }
         }
     }
+
     /// Proposes a write and waits for its local application after majority confirmation.
     pub async fn propose(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
-        self.propose_internal(writing).await
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.propose(writing).await,
+            ClusterBackend::InProcess { shared_flag, local } => {
+                let (index, number_value) = Self::apply_to_all_in_process(
+                    shared_flag,
+                    local,
+                    ReplicatedEntry::Write(writing),
+                    true,
+                )
+                .await?;
+                Ok(IndexValid {
+                    index_raft: index,
+                    commit_number: number_value,
+                })
+            }
+        }
     }
+
     /// Confirms by quorum the last visible commit number.
     pub async fn reading_linear(&self) -> Result<CommitNumber, StorageError> {
-        let (leader, members, connected) = {
-            let s = lock(&self.shared_flag);
-            (
-                s.leader,
-                s.members.clone(),
-                s.nodes.values().filter_map(Weak::upgrade).count(),
-            )
-        };
-        if leader != Some(self.local.id) {
-            return Err(StorageError::LeaderStep {
-                known_leader: leader.and_then(|id| {
-                    members
-                        .iter()
-                        .find(|p| p.id == id)
-                        .map(|p| p.address.clone())
-                }),
-            });
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.reading_linear().await,
+            ClusterBackend::InProcess { shared_flag, local } => {
+                let (leader, members, connected) = {
+                    let s = lock(shared_flag);
+                    (
+                        s.leader,
+                        s.members.clone(),
+                        s.nodes.values().filter_map(Weak::upgrade).count(),
+                    )
+                };
+                if leader != Some(local.id) {
+                    return Err(StorageError::LeaderStep {
+                        known_leader: leader.and_then(|id| {
+                            members
+                                .iter()
+                                .find(|p| p.id == id)
+                                .map(|p| p.address.clone())
+                        }),
+                    });
+                }
+                if connected < members.len() / 2 + 1 {
+                    return Err(StorageError::QuorumLost);
+                }
+                Ok(local.store.last_commit()?.unwrap_or(CommitNumber(0)))
+            }
         }
-        if connected < members.len() / 2 + 1 {
-            return Err(StorageError::QuorumLost);
-        }
-        Ok(self.local.store.last_commit()?.unwrap_or(CommitNumber(0)))
     }
+
     /// Replicates the enabling or disabling of read-only mode.
     pub async fn define_read_only(&self, active: bool) -> Result<(), StorageError> {
-        self.propose_entry(ReplicatedEntry::ReadOnly(active))
-            .await?;
-        Ok(())
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.define_read_only(active).await,
+            ClusterBackend::InProcess { shared_flag, local } => {
+                let _ = Self::apply_to_all_in_process(
+                    shared_flag,
+                    local,
+                    ReplicatedEntry::ReadOnly(active),
+                    false,
+                )
+                .await?;
+                Ok(())
+            }
+        }
     }
+
     /// Erases the journal of a disabled or explicitly forced node.
     pub async fn reset(&self, force: bool) -> Result<(), StorageError> {
-        if !force {
-            return Err(StorageError::JoinRefused {
-                reason: "forced reset required".into(),
-            });
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.reset(force).await,
+            ClusterBackend::InProcess { .. } => {
+                if !force {
+                    return Err(StorageError::JoinRefused {
+                        reason: "forced reset required".into(),
+                    });
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
+
     /// Enables a protocol version announced by all members.
     pub async fn activate_protocol_version(&self, version: u16) -> Result<(), StorageError> {
-        if version != 1 {
-            return Err(StorageError::ProtocolVersion {
-                local: 1,
-                remote: version,
-            });
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.activate_protocol_version(version).await,
+            ClusterBackend::InProcess { shared_flag, local } => {
+                if version != 1 {
+                    return Err(StorageError::ProtocolVersion {
+                        local: 1,
+                        remote: version,
+                    });
+                }
+                let _ = Self::apply_to_all_in_process(
+                    shared_flag,
+                    local,
+                    ReplicatedEntry::ProtocolActivation(version),
+                    false,
+                )
+                .await?;
+                Ok(())
+            }
         }
-        self.propose_entry(ReplicatedEntry::ProtocolActivation(version))
-            .await?;
-        Ok(())
     }
+
     /// Subscribes to cluster events.
     pub fn subscribe(&self) -> broadcast::Receiver<ClusterEvent> {
-        self.local.events.subscribe()
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.subscribe(),
+            ClusterBackend::InProcess { local, .. } => local.events.subscribe(),
+        }
     }
+
+    /// Stops the Raft engine and its network tasks without requiring unique ownership.
+    pub async fn stop_shared(&self) -> Result<(), StorageError> {
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.stop_shared().await,
+            ClusterBackend::InProcess { shared_flag, local } => {
+                local.store.disconnect_replication();
+                let server = lock(&local.server).take();
+                if let Some(server) = server {
+                    server.stop().await?;
+                }
+                lock(shared_flag).nodes.remove(&local.id);
+                Ok(())
+            }
+        }
+    }
+
     /// Cleanly stops the Raft engine and its network tasks.
     pub async fn stop(self) -> Result<(), StorageError> {
-        self.local.store.disconnect_replication();
-        let server = lock(&self.local.server).take();
-        if let Some(server) = server {
-            server.stop().await?;
-        }
-        lock(&self.shared_flag).nodes.remove(&self.local.id);
-        Ok(())
+        self.stop_shared().await
     }
+
     /// Returns the gateway to install on [`Store::attach_replication`].
     pub fn gateway(&self) -> Arc<dyn GatewayWrite> {
-        Arc::new(Gateway {
-            cluster: Arc::downgrade(&self.shared_flag),
-            local: Arc::downgrade(&self.local),
-        })
+        match &self.backend {
+            ClusterBackend::OpenRaft(engine) => engine.gateway(),
+            ClusterBackend::InProcess { shared_flag, local } => Arc::new(Gateway {
+                cluster: Arc::downgrade(shared_flag),
+                local: Arc::downgrade(local),
+            }),
+        }
     }
 
-    async fn propose_internal(&self, writing: ReplicatedWrite) -> Result<IndexValid, StorageError> {
-        let (index, number_value) = self
-            .apply_to_all(ReplicatedEntry::Write(writing), true)
-            .await?;
-        Ok(IndexValid {
-            index_raft: index,
-            commit_number: number_value,
-        })
-    }
-
-    async fn propose_entry(&self, entry: ReplicatedEntry) -> Result<CommitNumber, StorageError> {
-        let (_, number_value) = self.apply_to_all(entry, false).await?;
-        Ok(number_value)
-    }
-
-    async fn apply_to_all(
-        &self,
+    async fn apply_to_all_in_process(
+        shared_flag: &SharedCluster,
+        local: &Arc<NodeInternal>,
         entry: ReplicatedEntry,
         check_read_only: bool,
     ) -> Result<(u64, CommitNumber), StorageError> {
-        let shared_flag = Arc::clone(&self.shared_flag);
-        let local = Arc::clone(&self.local);
+        let shared_flag = Arc::clone(shared_flag);
+        let local = Arc::clone(local);
         tokio::task::spawn_blocking(move || {
             replicate_sync(&shared_flag, &local, entry, check_read_only)
         })
@@ -1042,8 +1266,8 @@ mod tests {
         stores[0].attach_replication(clusters[0].gateway())?;
         stores[1].attach_replication(clusters[1].gateway())?;
         // Advance s.index by 1 to match the manual commit on stores[0] and stores[1].
-        {
-            let mut st = lock(&clusters[0].shared_flag);
+        if let ClusterBackend::InProcess { shared_flag, .. } = &clusters[0].backend {
+            let mut st = lock(shared_flag);
             st.index = st.index.saturating_add(1);
             st.log.push(ReplicatedEntry::Empty);
         }

@@ -521,6 +521,46 @@ pub async fn process(context: &ListenersContext, request: &RestconfRequest) -> R
     if request.method == HttpMethod::Head {
         rep.body.clear();
     }
+    finalize_cluster_redirect(rep, request)
+}
+
+pub(crate) const INTERNAL_REDIRECT_BASE_HEADER: &str = "x-nos-internal-redirect-base";
+
+/// Converts a `503` follower response carrying an opt-in leader `advertise_restconf` base URL
+/// into a `307 Temporary Redirect` preserving method and body, while always stripping the internal
+/// marker header.
+pub(crate) fn finalize_cluster_redirect(
+    mut rep: RestconfResponse,
+    request: &RestconfRequest,
+) -> RestconfResponse {
+    let mut redirect_base = None;
+    rep.in_headers.retain(|(name, value)| {
+        if name.eq_ignore_ascii_case(INTERNAL_REDIRECT_BASE_HEADER) {
+            redirect_base = Some(value.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if rep.status == 503
+        && !matches!(
+            request.method,
+            HttpMethod::Get | HttpMethod::Head | HttpMethod::Options
+        )
+        && let Some(base) = redirect_base
+        && base.starts_with("https://")
+    {
+        let suffix = if request.uri.starts_with('/') {
+            request.uri.as_str()
+        } else {
+            "/"
+        };
+        let location = format!("{}{}", base.trim_end_matches('/'), suffix);
+        rep.status = 307;
+        rep.in_headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("Retry-After"));
+        rep.in_headers.push(("Location".into(), location));
+    }
     rep
 }
 
@@ -1984,6 +2024,28 @@ pub fn error_response(
                 )
             }
         },
+        NorthError::Storage(se)
+            if matches!(
+                se.as_ref(),
+                nos_store::errors::StorageError::LeaderStep { .. }
+                    | nos_store::errors::StorageError::QuorumLost
+            ) =>
+        {
+            let info = match se.as_ref() {
+                nos_store::errors::StorageError::LeaderStep {
+                    known_leader: Some(leader),
+                } => vec![("leader".to_owned(), leader.clone())],
+                _ => Vec::new(),
+            };
+            (
+                ErrorLabel::OperationFailed,
+                ErrorType::Application,
+                se.to_string(),
+                None,
+                Some("not-leader".to_owned()),
+                info,
+            )
+        }
         _ => (
             ErrorLabel::OperationFailed,
             ErrorType::Application,
@@ -1993,6 +2055,7 @@ pub fn error_response(
             Vec::new(),
         ),
     };
+    let is_not_leader = app.as_deref() == Some("not-leader");
     let is_device_not_synced = matches!(
         error,
         NorthError::Transaction(e)
@@ -2008,9 +2071,25 @@ pub fn error_response(
     );
     let status = if is_device_not_synced {
         409
+    } else if is_not_leader {
+        503
     } else {
         status_http(tag, situation)
     };
+    let leader_hint = info
+        .iter()
+        .find(|(k, _)| k == "leader")
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty() && v != "unknown");
+    let redirect_base = info
+        .iter()
+        .find(|(k, _)| k == "redirect-base")
+        .map(|(_, v)| v.clone())
+        .filter(|v| v.starts_with("https://"));
+    let public_info: Vec<(String, String)> = info
+        .into_iter()
+        .filter(|(k, _)| k != "redirect-base")
+        .collect();
     let mut fields = serde_json::Map::new();
     fields.insert(
         "error-type".into(),
@@ -2030,9 +2109,9 @@ pub fn error_response(
         "error-message".into(),
         serde_json::Value::String(message.clone()),
     );
-    if !info.is_empty() {
+    if !public_info.is_empty() {
         let mut details = serde_json::Map::new();
-        for (k, v) in &info {
+        for (k, v) in &public_info {
             details.insert(k.clone(), serde_json::Value::String(v.clone()));
         }
         fields.insert("error-info".into(), serde_json::Value::Object(details));
@@ -2088,6 +2167,16 @@ pub fn error_response(
     if status == 405 {
         rep.in_headers
             .push(("Allow".into(), "GET, HEAD, OPTIONS".into()));
+    }
+    if is_not_leader {
+        rep.in_headers.push(("Retry-After".into(), "1".into()));
+        if let Some(leader) = leader_hint {
+            rep.in_headers.push(("X-Nos-Leader".into(), leader));
+        }
+        if let Some(base) = redirect_base {
+            rep.in_headers
+                .push((INTERNAL_REDIRECT_BASE_HEADER.into(), base));
+        }
     }
     rep
 }

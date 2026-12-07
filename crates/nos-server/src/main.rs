@@ -7,14 +7,19 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use nos_north::commands::{
-    execute_j2, execute_packages, execute_services, execute_users, help_j2, help_packages,
-    help_services, is_packages_command, is_service_command, is_user_command,
+    execute_j2, execute_j8, execute_packages, execute_services, execute_users, help_j2,
+    help_packages, help_services, is_packages_command, is_service_command, is_user_command,
 };
 use nos_north::tls::ConfigTls;
-use nos_server::{assembly::Server, config, observability};
+use nos_server::{
+    assembly::Server,
+    cluster_admin::{ClusterServerAlarms, ServerClusterAdmin, is_j8_command},
+    config, observability,
+};
 
 struct LeaderTasksServer {
     server: Arc<Server>,
+    users_path: std::path::PathBuf,
     /// Two-stage LSA queue of a top node: its scheduler runs on the Raft leader only.
     lsa: Option<Arc<nos_server::lsa_wiring::TopWiring>>,
 }
@@ -34,8 +39,14 @@ impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
         >,
     > {
         Box::pin(async move {
+            self.server.reload_replicated_state();
+            let _ = nos_server::users_sync::seed_users_annex_if_absent(
+                self.server.shared_store(),
+                self.users_path.clone(),
+            )
+            .await;
             self.server
-                .resume_at_startup()
+                .conclude_leader_intentions()
                 .await
                 .map(|_| nos_server::cluster::ResumptionReport::default())
                 .map_err(|_| nos_server::cluster::TaskErrorCategory::Resumption)
@@ -63,18 +74,6 @@ impl nos_server::cluster::LeaderTasks for LeaderTasksServer {
                 lsa.stop_queue().await;
             }
         })
-    }
-}
-
-struct ClusterServerAlarms;
-
-impl nos_server::cluster::ClusterAlarmSignal for ClusterServerAlarms {
-    fn raise(&self, alarm_type: &'static str, node: Option<u64>, _text: &str) {
-        tracing::warn!(alarm = alarm_type, node, "cluster alarm raised");
-    }
-
-    fn erase(&self, alarm_type: &'static str, node: Option<u64>) {
-        tracing::info!(alarm = alarm_type, node, "cluster alarm cleared");
     }
 }
 
@@ -240,6 +239,25 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
                 let stdin = std::io::stdin();
                 let mut entry = stdin.lock();
                 execute_packages(&command, &server, &mut entry, &mut output, &mut errors).await.value()
+            } else if is_j8_command(&command) {
+                let admin = ServerClusterAdmin::new(
+                    server.shared_store(),
+                    None,
+                    String::new(),
+                    Default::default(),
+                );
+                let cmd_owned = command.clone();
+                let (j8_code, out_bytes, err_bytes) = tokio::task::spawn_blocking(move || {
+                    let mut out_buf = Vec::new();
+                    let mut err_buf = Vec::new();
+                    let c = execute_j8(&cmd_owned, &admin, &mut out_buf, &mut err_buf).value();
+                    (c, out_buf, err_buf)
+                })
+                .await
+                .unwrap_or((21, Vec::new(), Vec::new()));
+                let _ = std::io::Write::write_all(&mut output, &out_bytes);
+                let _ = std::io::Write::write_all(&mut errors, &err_bytes);
+                j8_code
             } else {
                 execute_command(&command, &server, &mut output, &mut errors).await
             }
@@ -458,6 +476,23 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         }
         None => None,
     };
+    let users_path = j4.base.data.join("utilisateurs.json");
+    nos_server::users_sync::sync_users_at_boot(&base.shared_store(), &users_path)?;
+    let base_users = Arc::new(RwLock::new(nos_north::users::UserBase::open(&users_path)?));
+    let local_authenticator = Arc::new(
+        nos_north::users::LocalAuthenticator::try_new(
+            Arc::clone(&base_users),
+            restconf.certificate_rules.clone(),
+            std::time::Duration::from_secs(j4.cache_duration_s),
+            4,
+        )?
+        .with_external_reload(nos_server::users_sync::store_reload_hook(
+            base.shared_store(),
+        )),
+    );
+    base.attach_user_authenticator(base_users, Arc::clone(&local_authenticator));
+    let authenticator: Arc<dyn Authenticator> = local_authenticator;
+
     let cluster_node = if let Some(cluster) = &j4.j8.cluster {
         let authority = read_pem_j8(&cluster.authority)?;
         let certificate = read_pem_j8(&cluster.certificate)?;
@@ -500,22 +535,32 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             },
             log_bytes_cap: None,
         };
-        Some(Arc::new(
-            nos_server::cluster::ClusterNode::start(
+        let schemas_provider: Arc<dyn nos_store::format::SchemasProvider + Send + Sync> =
+            base.clone();
+        let base_on_apply = Arc::clone(&base);
+        let node = Arc::new(
+            nos_server::cluster::ClusterNode::start_with_schemas(
                 nos_server::cluster::ConfigNode {
                     cluster: config_cluster,
                     max_protocol: nos_store::replication::network::PROTOCOL_MAX,
                     create: cluster.create && !folder_raft.exists(),
                 },
                 base.shared_store(),
+                Some(schemas_provider),
+                Some(Arc::new(move |_| {
+                    base_on_apply.reload_replicated_state();
+                })),
                 Arc::new(LeaderTasksServer {
                     server: Arc::clone(&base),
+                    users_path: users_path.clone(),
                     lsa: lsa_top.clone(),
                 }),
-                Arc::new(ClusterServerAlarms),
+                Arc::new(ClusterServerAlarms::new(Arc::clone(base.alarm_table()))),
             )
             .await?,
-        ))
+        );
+        base.attach_cluster_node(Arc::clone(&node));
+        Some(node)
     } else {
         base.resume_at_startup().await?;
         // Without a cluster this node is its own leader: the queue starts at once.
@@ -524,20 +569,9 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         }
         None
     };
-    if let Some(node) = &cluster_node {
-        let status = node.status();
-        let role = match status.role {
-            nos_store::replication::Role::Leader => "leader",
-            nos_store::replication::Role::Follower => "follower",
-            nos_store::replication::Role::Candidate => "candidate",
-            nos_store::replication::Role::Learner => "learner",
-            nos_store::replication::Role::Deactivated => "deactivated",
-        };
-        observability::observe_cluster_role(&status.node_id.to_string(), role);
-        for member in &status.members {
-            observability::observe_cluster_delay(&member.id.to_string(), member.delay);
-        }
-    }
+    let cluster_metrics_task = cluster_node
+        .as_ref()
+        .map(|node| nos_server::cluster_admin::spawn_cluster_metrics_watcher(Arc::clone(node)));
     let base_persistence = std::sync::Arc::clone(&base);
     let task_alarm_persistence = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
@@ -564,10 +598,24 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     let tracked_relaunches = python_bridge
         .as_ref()
         .map(|bridge| monitor_python_relaunches(std::sync::Arc::clone(bridge)));
+    let queue_settings = nos_server::lsa_wiring::commit_queue_settings(&j4.j8.commit_queue)?;
+    let cluster_admin = Arc::new(ServerClusterAdmin::new(
+        base.shared_store(),
+        cluster_node.clone(),
+        j4.j8
+            .cluster
+            .as_ref()
+            .map_or_else(String::new, |c| c.name.clone()),
+        queue_settings.clone(),
+    ));
     #[cfg(unix)]
     let control_socket_task =
         match nos_server::assembly::open_control_socket(&j4.j8.server.control_socket) {
-            Ok(listener) => Some(spawn_control_socket_server(listener, Arc::clone(&base))),
+            Ok(listener) => Some(spawn_control_socket_server(
+                listener,
+                Arc::clone(&base),
+                Arc::clone(&cluster_admin),
+            )),
             Err(error) if !j4.control_socket_explicit => {
                 tracing::warn!(
                     socket = %j4.j8.server.control_socket.display(),
@@ -578,16 +626,12 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             }
             Err(error) => return Err(error),
         };
-    let base_users = nos_north::users::UserBase::open(&j4.base.data.join("utilisateurs.json"))?;
-    let authenticator = nos_north::users::LocalAuthenticator::try_new(
-        Arc::new(RwLock::new(base_users)),
-        restconf.certificate_rules.clone(),
-        std::time::Duration::from_secs(j4.cache_duration_s),
-        4,
-    )?;
-    let authenticator: Arc<dyn Authenticator> = Arc::new(authenticator);
     let source_ncs = nos_compat::ncs_models::NcsModelSource::from_environment()?;
     let mut sources_yang = std::collections::HashMap::new();
+    sources_yang.insert(
+        ("nos-cluster".to_owned(), None),
+        nos_server::server_schema::NOS_CLUSTER_MODULE.to_owned(),
+    );
     if let Some(source_ncs) = &source_ncs {
         if let Some(folder) = source_ncs.folder() {
             if let Err(error) = schema_sources_collect(
@@ -626,7 +670,6 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     }
     let schema = served.schema;
     let package_modules = served.package_modules;
-    let queue_settings = nos_server::lsa_wiring::commit_queue_settings(&j4.j8.commit_queue)?;
     let mut core = nos_server::assembly::ServerCore::with_sources(
         Arc::clone(&base),
         Arc::new(schema),
@@ -644,9 +687,27 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             .map_err(|error| anyhow::anyhow!("invalid NACM configuration : {error}"))?;
         base.set_rule_permissions(Arc::new(rights));
     }
+    if let Some(cluster) = &j4.j8.cluster {
+        let mut peer_restconf = std::collections::HashMap::new();
+        if let Some(local_url) = &cluster.advertise_restconf {
+            peer_restconf.insert(cluster.node_id.to_string(), local_url.clone());
+            peer_restconf.insert(cluster.address.to_string(), local_url.clone());
+        }
+        for pair in &cluster.pairs {
+            if let Some(url) = &pair.advertise_restconf {
+                peer_restconf.insert(pair.id.to_string(), url.clone());
+                peer_restconf.insert(pair.address.to_string(), url.clone());
+            }
+        }
+        core.set_cluster_redirect_policy(
+            cluster.name.clone(),
+            cluster.redirect_writes,
+            peer_restconf,
+        );
+    }
     let core = Arc::new(core);
     if let Some(node) = &cluster_node {
-        core.attach_cluster(Arc::clone(node));
+        core.attach_cluster_arc(Arc::clone(node));
     } else if j4
         .lsa
         .as_ref()
@@ -767,6 +828,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     if let Some(top) = lsa_top {
         top.stop_queue().await;
         base.detach_lsa_top();
+    }
+    if let Some(task) = cluster_metrics_task {
+        task.abort();
+        let _ = task.await;
     }
     if let Some(node) = cluster_node {
         node.stop_shared().await?;
@@ -1251,6 +1316,14 @@ fn subcommand_requests_help(command: &[String]) -> Option<String> {
             "--help" | "-h" => {
                 let text = if is_generate_profile_command(command) {
                     format!("{GENERATE_PROFILE_USAGE}\n")
+                } else if is_j8_command(command) {
+                    let mut out = Vec::new();
+                    let mut err = Vec::new();
+                    struct HelpOnlyEngine;
+                    impl nos_north::commands::CommitQueueEngine for HelpOnlyEngine {}
+                    impl nos_north::commands::ClusterEngine for HelpOnlyEngine {}
+                    let _ = execute_j8(&["help".to_owned()], &HelpOnlyEngine, &mut out, &mut err);
+                    String::from_utf8_lossy(&out).into_owned()
                 } else if is_service_command(command) {
                     help_services()
                 } else if is_packages_command(command) {
@@ -1349,6 +1422,7 @@ async fn read_control_frame<S: tokio::io::AsyncRead + Unpin>(
 fn spawn_control_socket_server(
     listener: tokio::net::UnixListener,
     server: Arc<Server>,
+    cluster_admin: Arc<ServerClusterAdmin>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -1356,6 +1430,7 @@ fn spawn_control_socket_server(
                 break;
             };
             let srv = Arc::clone(&server);
+            let admin = Arc::clone(&cluster_admin);
             tokio::spawn(async move {
                 let Some(raw_req) = tokio::time::timeout(
                     std::time::Duration::from_secs(15),
@@ -1383,6 +1458,20 @@ fn spawn_control_socket_server(
                     )
                     .await
                     .value()
+                } else if is_j8_command(&request.command) {
+                    let cmd_owned = request.command.clone();
+                    let (j8_code, out_bytes, err_bytes) = tokio::task::spawn_blocking(move || {
+                        let mut out_b = Vec::new();
+                        let mut err_b = Vec::new();
+                        let c =
+                            execute_j8(&cmd_owned, admin.as_ref(), &mut out_b, &mut err_b).value();
+                        (c, out_b, err_b)
+                    })
+                    .await
+                    .unwrap_or((21, Vec::new(), Vec::new()));
+                    stdout_buf = out_bytes;
+                    stderr_buf = err_bytes;
+                    j8_code
                 } else {
                     execute_command_with_input(
                         &request.command,
@@ -2098,13 +2187,20 @@ mod tests {
 
         let listener =
             nos_server::assembly::open_control_socket(&sock_path).expect("control socket opened");
-        let ctrl_task = spawn_control_socket_server(listener, Arc::clone(&live_server));
+        let ctrl_admin = Arc::new(ServerClusterAdmin::new(
+            live_server.shared_store(),
+            None,
+            String::new(),
+            Default::default(),
+        ));
+        let ctrl_task = spawn_control_socket_server(listener, Arc::clone(&live_server), ctrl_admin);
 
         // While `live_server` holds `store.redb` open, CLI commands route via `server.control_socket`!
         for subcmd in [
             &["packages", "list"][..],
             &["devices"][..],
             &["service", "list"][..],
+            &["queue", "list"][..],
         ] {
             let mut cli_args = vec![
                 "--config".to_owned(),

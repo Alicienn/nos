@@ -305,7 +305,7 @@ async fn execute_authorized(
             if schema_node.kind() == NodeKind::Action && rep.status == 400 {
                 rep.status = 404;
             }
-            return rep;
+            return super::data::finalize_cluster_redirect(rep, request);
         }
     };
     let Some(output) = output else {

@@ -96,6 +96,72 @@ const NOS_KICKERS_MODULE: &str = r#"module nos-kickers {
   }
 }"#;
 
+/// Project-owned operational state and administrative RPC model for Raft HA clusters.
+pub const NOS_CLUSTER_MODULE: &str = r#"module nos-cluster {
+  yang-version 1.1;
+  namespace "urn:nos:cluster";
+  prefix ncl;
+
+  container cluster-state {
+    config false;
+    leaf node-id { type uint64; }
+    leaf role { type string; }
+    leaf term { type uint64; }
+    leaf leader-id { type uint64; }
+    leaf leader-address { type string; }
+    leaf quorum { type boolean; }
+    leaf read-only { type boolean; }
+    leaf last-applied-commit { type uint64; }
+    leaf active-protocol { type uint16; }
+    list member {
+      key "id";
+      leaf id { type uint64; }
+      leaf address { type string; }
+      leaf role { type string; }
+      leaf log-state { type string; }
+      leaf lag-entries { type uint64; }
+      leaf reachable { type boolean; }
+    }
+  }
+
+  rpc cluster-transfer-leadership {
+    input {
+      leaf target-node-id { type uint64; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
+
+  rpc cluster-set-read-only {
+    input {
+      leaf enabled { type boolean; mandatory true; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
+
+  rpc cluster-add-node {
+    input {
+      leaf node-id { type uint64; mandatory true; }
+      leaf address { type string; mandatory true; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
+
+  rpc cluster-remove-node {
+    input {
+      leaf node-id { type uint64; mandatory true; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
+}"#;
+
 /// The YANG files of one loaded package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageYang {
@@ -134,6 +200,7 @@ fn compile(
     }
     Ok(builder
         .add_module_text(NOS_KICKERS_MODULE, FormatSource::Yang)?
+        .add_module_text(NOS_CLUSTER_MODULE, FormatSource::Yang)?
         .add_module_text(NOS_SERVER_MODULE, FormatSource::Yang)?
         .compile()?)
 }

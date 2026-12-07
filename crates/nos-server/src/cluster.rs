@@ -9,10 +9,21 @@ use std::{
     time::Duration,
 };
 
+use nos_connect::{
+    errors::{ConnectionError, RpcError},
+    netconf_client::{
+        Capabilities, Connector, DeviceSession, ExchangeObserver, Filter, NetconfConnector,
+        OptionsEdition,
+    },
+    netconf_transport::SshTarget,
+    profile::EffectiveSettings,
+};
+use nos_data::tree::IdDatastore;
 use nos_store::{
     engine::{CommitNumber, Store},
     errors::StorageError,
-    replication::{Cluster, ClusterEvent, ClusterStatus, ConfigCluster, Role},
+    format::SchemasProvider,
+    replication::{Cluster, ClusterEvent, ClusterStatus, ConfigCluster, PairConfigure, Role},
 };
 
 /// Cluster configuration and maximum protocol version announced locally.
@@ -156,6 +167,8 @@ struct NodeState {
     active_alarms: Mutex<HashSet<(&'static str, Option<u64>)>>,
     stopped: std::sync::atomic::AtomicBool,
     active_leader: std::sync::atomic::AtomicBool,
+    ready_for_writes: std::sync::atomic::AtomicBool,
+    leader_term: std::sync::atomic::AtomicU64,
     transition: tokio::sync::Mutex<()>,
 }
 
@@ -163,6 +176,7 @@ struct NodeState {
 pub struct ClusterNode {
     state: Arc<NodeState>,
     watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    applied_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl fmt::Debug for ClusterNode {
@@ -176,8 +190,22 @@ impl fmt::Debug for ClusterNode {
 impl ClusterNode {
     /// Starts the node, wires the writes to Raft and handles role changes.
     pub async fn start(
+        config: ConfigNode,
+        store: Arc<Store>,
+        tasks: Arc<dyn LeaderTasks>,
+        alarms: Arc<dyn ClusterAlarmSignal>,
+    ) -> Result<Self, ClusterError> {
+        Self::start_with_schemas(config, store, None, None, tasks, alarms).await
+    }
+
+    /// Starts the node with an explicit YANG schema provider (required to decode device trees in
+    /// `OpenRaft` state-machine application) and an optional callback invoked after every applied
+    /// commit.
+    pub async fn start_with_schemas(
         mut config: ConfigNode,
         store: Arc<Store>,
+        schemas: Option<Arc<dyn SchemasProvider + Send + Sync>>,
+        on_applied: Option<Arc<dyn Fn(CommitNumber) + Send + Sync>>,
         tasks: Arc<dyn LeaderTasks>,
         alarms: Arc<dyn ClusterAlarmSignal>,
     ) -> Result<Self, ClusterError> {
@@ -187,28 +215,74 @@ impl ClusterNode {
         config.cluster.pairs.retain(|pair| {
             pair.id != config.cluster.node_id && pair.address != config.cluster.address
         });
+        let use_networked = config.cluster.folder_raft.is_some() && schemas.is_some();
         let engine = if config.create {
-            match tokio::time::timeout(
-                timeout,
-                Cluster::create(config.cluster.clone(), Arc::clone(&store)),
-            )
-            .await
-            .map_err(|_| ClusterError::QuorumLost)?
-            {
-                Ok(cluster) => cluster,
-                Err(StorageError::ExistingCluster) => tokio::time::timeout(
+            let create_res = if use_networked {
+                let Some(ref schemas_ref) = schemas else {
+                    return Err(ClusterError::QuorumLost);
+                };
+                tokio::time::timeout(
                     timeout,
-                    Cluster::start(config.cluster, Arc::clone(&store)),
+                    Cluster::create_networked(
+                        config.cluster.clone(),
+                        Arc::clone(&store),
+                        Arc::clone(schemas_ref),
+                    ),
                 )
                 .await
-                .map_err(|_| ClusterError::QuorumLost)??,
+                .map_err(|_| ClusterError::QuorumLost)?
+            } else {
+                tokio::time::timeout(
+                    timeout,
+                    Cluster::create(config.cluster.clone(), Arc::clone(&store)),
+                )
+                .await
+                .map_err(|_| ClusterError::QuorumLost)?
+            };
+            match create_res {
+                Ok(cluster) => cluster,
+                Err(StorageError::ExistingCluster) => {
+                    if use_networked {
+                        let Some(schemas_owned) = schemas else {
+                            return Err(ClusterError::QuorumLost);
+                        };
+                        tokio::time::timeout(
+                            timeout,
+                            Cluster::start_networked(
+                                config.cluster,
+                                Arc::clone(&store),
+                                schemas_owned,
+                            ),
+                        )
+                        .await
+                        .map_err(|_| ClusterError::QuorumLost)??
+                    } else {
+                        tokio::time::timeout(
+                            timeout,
+                            Cluster::start(config.cluster, Arc::clone(&store)),
+                        )
+                        .await
+                        .map_err(|_| ClusterError::QuorumLost)??
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
+        } else if use_networked {
+            let Some(schemas_owned) = schemas else {
+                return Err(ClusterError::QuorumLost);
+            };
+            tokio::time::timeout(
+                timeout,
+                Cluster::start_networked(config.cluster, Arc::clone(&store), schemas_owned),
+            )
+            .await
+            .map_err(|_| ClusterError::QuorumLost)??
         } else {
             tokio::time::timeout(timeout, Cluster::start(config.cluster, Arc::clone(&store)))
                 .await
                 .map_err(|_| ClusterError::QuorumLost)??
         };
+        let applied_rx = engine.subscribe_applied();
         let state = Arc::new(NodeState {
             cluster: Mutex::new(Some(Arc::new(engine))),
             store,
@@ -218,8 +292,28 @@ impl ClusterNode {
             active_alarms: Mutex::new(HashSet::new()),
             stopped: std::sync::atomic::AtomicBool::new(false),
             active_leader: std::sync::atomic::AtomicBool::new(false),
+            ready_for_writes: std::sync::atomic::AtomicBool::new(false),
+            leader_term: std::sync::atomic::AtomicU64::new(0),
             transition: tokio::sync::Mutex::new(()),
         });
+        let applied_watcher = match (applied_rx, on_applied) {
+            (Some(mut rx), Some(callback)) => {
+                let applied_state = Arc::clone(&state);
+                Some(tokio::spawn(async move {
+                    while rx.changed().await.is_ok() {
+                        if applied_state
+                            .stopped
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            break;
+                        }
+                        let commit = *rx.borrow_and_update();
+                        callback(commit);
+                    }
+                }))
+            }
+            _ => None,
+        };
         let mut receiver = {
             let guard = state.cluster.lock().map_err(|_| ClusterError::QuorumLost)?;
             guard.as_ref().ok_or(ClusterError::QuorumLost)?.subscribe()
@@ -283,6 +377,7 @@ impl ClusterNode {
         let node = Self {
             state,
             watcher: Mutex::new(Some(watcher)),
+            applied_watcher: Mutex::new(applied_watcher),
         };
         let status = node.status();
         if status.role == Role::Leader {
@@ -290,18 +385,62 @@ impl ClusterNode {
         }
         Ok(node)
     }
-    /// Returns a token only if the node is leader and holds the quorum.
+
+    fn map_storage_lease_error(error: StorageError) -> ClusterError {
+        match error {
+            StorageError::LeaderStep { known_leader } => ClusterError::LeaderStep { known_leader },
+            StorageError::QuorumLost => ClusterError::QuorumLost,
+            other => ClusterError::Storage(other),
+        }
+    }
+
+    /// Returns `true` once the elected leader has finished intent resumption and started leader tasks.
+    pub fn is_ready_for_writes(&self) -> bool {
+        self.state
+            .ready_for_writes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Returns a token only if the node is leader, holds an active quorum lease, and completed recovery.
     pub fn token(&self) -> Result<LeaderToken, ClusterError> {
-        let status = self.status();
+        let cluster = {
+            let guard = self
+                .state
+                .cluster
+                .lock()
+                .map_err(|_| ClusterError::QuorumLost)?;
+            Arc::clone(guard.as_ref().ok_or(ClusterError::QuorumLost)?)
+        };
+        let status = cluster.status();
         if status.role != Role::Leader {
             return Err(ClusterError::LeaderStep {
                 known_leader: status.leader.map(|m| m.address),
             });
         }
+        let lease_term = cluster
+            .verify_leader_lease()
+            .map_err(Self::map_storage_lease_error)?;
         if status.connected.len() <= status.members.len() / 2 {
             return Err(ClusterError::QuorumLost);
         }
-        Ok(LeaderToken { term: status.term })
+        if !self.is_ready_for_writes() {
+            return Err(ClusterError::QuorumLost);
+        }
+        Ok(LeaderToken { term: lease_term })
+    }
+
+    /// Asserts that this node still holds the Raft leader lease for `expected_term`.
+    ///
+    /// Used as a fencing guard immediately before mutating southbound router state so an evicted
+    /// leader cannot send `<edit-config>` or `<commit>` after a term change.
+    pub fn assert_leader_term(&self, expected_term: u64) -> Result<(), ClusterError> {
+        let token = self.token()?;
+        if token.term != expected_term {
+            return Err(ClusterError::LeaderStep {
+                known_leader: self.status().leader.map(|m| m.address),
+            });
+        }
+        Ok(())
     }
     /// Refuses a write on a follower before any application work.
     pub fn refuse_if_follower(&self) -> Result<(), ClusterError> {
@@ -371,11 +510,122 @@ impl ClusterNode {
         .map_err(|_| ClusterError::QuorumLost)?
         .map_err(Into::into)
     }
+    /// Subscribes to cluster lifecycle events emitted by the underlying Raft engine.
+    pub fn subscribe_events(
+        &self,
+    ) -> Result<tokio::sync::broadcast::Receiver<ClusterEvent>, ClusterError> {
+        let guard = self
+            .state
+            .cluster
+            .lock()
+            .map_err(|_| ClusterError::QuorumLost)?;
+        Ok(guard.as_ref().ok_or(ClusterError::QuorumLost)?.subscribe())
+    }
+
+    /// Subscribes to applied [`CommitNumber`] updates when running the `OpenRaft` engine.
+    pub fn subscribe_applied(
+        &self,
+    ) -> Result<Option<tokio::sync::watch::Receiver<CommitNumber>>, ClusterError> {
+        let guard = self
+            .state
+            .cluster
+            .lock()
+            .map_err(|_| ClusterError::QuorumLost)?;
+        Ok(guard
+            .as_ref()
+            .ok_or(ClusterError::QuorumLost)?
+            .subscribe_applied())
+    }
+
+    fn shared_engine(&self) -> Result<Arc<Cluster>, ClusterError> {
+        let guard = self
+            .state
+            .cluster
+            .lock()
+            .map_err(|_| ClusterError::QuorumLost)?;
+        Ok(Arc::clone(guard.as_ref().ok_or(ClusterError::QuorumLost)?))
+    }
+
+    /// Adds a member as learner and promotes it to voter once caught up.
+    pub async fn add_member(&self, pair: PairConfigure) -> Result<(), ClusterError> {
+        let engine = self.shared_engine()?;
+        let write_deadline = self.state.timeout.max(Duration::from_secs(10));
+        tokio::time::timeout(write_deadline, async move { engine.add_node(pair).await })
+            .await
+            .map_err(|_| ClusterError::QuorumLost)?
+            .map_err(Self::map_storage_lease_error)
+    }
+
+    /// Removes a member if at least three voters remain in the cluster.
+    pub async fn remove_member(&self, node_id: u64) -> Result<(), ClusterError> {
+        let engine = self.shared_engine()?;
+        tokio::time::timeout(self.state.timeout, async move {
+            engine.remove_node(node_id).await
+        })
+        .await
+        .map_err(|_| ClusterError::QuorumLost)?
+        .map_err(Self::map_storage_lease_error)
+    }
+
+    /// Transfers leadership to `target` (or steps down when `target` is `None`).
+    pub async fn transfer_leadership(&self, target: Option<u64>) -> Result<(), ClusterError> {
+        let engine = self.shared_engine()?;
+        tokio::time::timeout(self.state.timeout, async move {
+            engine.transfer_leader(target).await
+        })
+        .await
+        .map_err(|_| ClusterError::QuorumLost)?
+        .map_err(Self::map_storage_lease_error)
+    }
+
+    /// Enables or disables cluster-wide read-only mode via Raft replication.
+    pub async fn set_read_only(&self, active: bool) -> Result<(), ClusterError> {
+        let engine = self.shared_engine()?;
+        tokio::time::timeout(self.state.timeout, async move {
+            engine.define_read_only(active).await
+        })
+        .await
+        .map_err(|_| ClusterError::QuorumLost)?
+        .map_err(Self::map_storage_lease_error)
+    }
+
+    /// Resets the local Raft journal when explicitly forced by an operator.
+    pub async fn reset_node(&self, force: bool) -> Result<(), ClusterError> {
+        let engine = self.shared_engine()?;
+        tokio::time::timeout(self.state.timeout, async move { engine.reset(force).await })
+            .await
+            .map_err(|_| ClusterError::QuorumLost)?
+            .map_err(Self::map_storage_lease_error)
+    }
+
+    /// Triggers an immediate Raft snapshot on the local node.
+    pub async fn trigger_snapshot(&self) -> Result<(), ClusterError> {
+        let engine = self.shared_engine()?;
+        tokio::time::timeout(self.state.timeout, async move {
+            engine.trigger_snapshot().await
+        })
+        .await
+        .map_err(|_| ClusterError::QuorumLost)?
+        .map_err(Self::map_storage_lease_error)
+    }
+
     /// Stops the watcher, leader tasks, and Raft engine without requiring unique ownership of `self`.
     pub async fn stop_shared(&self) -> Result<(), ClusterError> {
         self.state
             .stopped
             .store(true, std::sync::atomic::Ordering::Release);
+        self.state
+            .ready_for_writes
+            .store(false, std::sync::atomic::Ordering::Release);
+        let applied_watcher = self
+            .applied_watcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = applied_watcher {
+            task.abort();
+            let _ = task.await;
+        }
         let watcher = self
             .watcher
             .lock()
@@ -394,8 +644,7 @@ impl ClusterNode {
             .map_err(|_| ClusterError::QuorumLost)?
             .take();
         if let Some(engine) = engine {
-            let engine = Arc::try_unwrap(engine).map_err(|_| ClusterError::QuorumLost)?;
-            tokio::time::timeout(self.state.timeout, engine.stop())
+            tokio::time::timeout(self.state.timeout, engine.stop_shared())
                 .await
                 .map_err(|_| ClusterError::QuorumLost)??;
         }
@@ -423,7 +672,29 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
         )
         .is_err()
     {
+        if state.leader_term.load(std::sync::atomic::Ordering::Acquire) != term {
+            state
+                .leader_term
+                .store(term, std::sync::atomic::Ordering::Release);
+        }
         return;
+    }
+    state
+        .ready_for_writes
+        .store(false, std::sync::atomic::Ordering::Release);
+    state
+        .leader_term
+        .store(term, std::sync::atomic::Ordering::Release);
+    let cluster = state
+        .cluster
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(Arc::clone));
+    if let Some(cluster) = cluster {
+        let _ = tokio::time::timeout(state.timeout, async move {
+            let _ = cluster.reading_linear().await;
+        })
+        .await;
     }
     if tokio::time::timeout(state.timeout, state.tasks.conclude_intentions())
         .await
@@ -431,6 +702,9 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
         .and_then(Result::ok)
         .is_none()
     {
+        state
+            .ready_for_writes
+            .store(false, std::sync::atomic::Ordering::Release);
         state
             .active_leader
             .store(false, std::sync::atomic::Ordering::Release);
@@ -449,6 +723,9 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
         .and_then(Result::ok)
         .is_none()
     {
+        state
+            .ready_for_writes
+            .store(false, std::sync::atomic::Ordering::Release);
         state
             .active_leader
             .store(false, std::sync::atomic::Ordering::Release);
@@ -474,16 +751,232 @@ async fn transition_leader(state: &Arc<NodeState>, term: u64) {
                 .await;
         }
     } else {
+        state
+            .ready_for_writes
+            .store(true, std::sync::atomic::Ordering::Release);
         alarm(state, NODE_ALARM_REFUSED, None, false, "");
     }
 }
 
 async fn transition_follower(state: &Arc<NodeState>, _leader: Option<&str>) {
+    state
+        .ready_for_writes
+        .store(false, std::sync::atomic::Ordering::Release);
     let _transition = state.transition.lock().await;
+    state
+        .ready_for_writes
+        .store(false, std::sync::atomic::Ordering::Release);
     state
         .active_leader
         .store(false, std::sync::atomic::Ordering::Release);
     state.tasks.stop().await;
+}
+
+/// Optional deterministic hook invoked right before a fenced southbound write RPC (`"open"`,
+/// `"lock"`, `"edit"`, `"validate"`, `"commit"`, `"confirmed-commit"`, `"confirm-commit"`).
+pub type PreSouthboundWriteHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Southbound NETCONF [`Connector`] wrapper enforcing a Raft leader fencing token (`term` + active
+/// quorum lease) immediately before every mutating device RPC.
+#[derive(Clone)]
+pub struct FencedNetconfConnector<C = NetconfConnector> {
+    inner: C,
+    fence: Option<(Arc<ClusterNode>, u64)>,
+    pre_write_hook: Option<PreSouthboundWriteHook>,
+}
+
+impl<C> FencedNetconfConnector<C> {
+    /// Wraps `inner` without a cluster fence (standalone mode).
+    pub fn unfenced(inner: C) -> Self {
+        Self {
+            inner,
+            fence: None,
+            pre_write_hook: None,
+        }
+    }
+
+    /// Wraps `inner` with an active leader fencing token `(node, lease_term)`.
+    pub fn fenced(inner: C, node: Arc<ClusterNode>, lease_term: u64) -> Self {
+        Self {
+            inner,
+            fence: Some((node, lease_term)),
+            pre_write_hook: None,
+        }
+    }
+
+    /// Attaches an optional callback fired right before each mutating southbound RPC check.
+    pub fn with_pre_write_hook(mut self, hook: Option<PreSouthboundWriteHook>) -> Self {
+        self.pre_write_hook = hook;
+        self
+    }
+
+    fn verify_fence(&self, operation: &str) -> Result<(), ConnectionError> {
+        if let Some(hook) = &self.pre_write_hook {
+            hook(operation);
+        }
+        if let Some((node, term)) = &self.fence {
+            node.assert_leader_term(*term)
+                .map_err(|error| ConnectionError::DeniedOperation {
+                    reason: format!(
+                        "southbound leader fence rejected '{operation}' for term {term}: {error}"
+                    ),
+                })?;
+        }
+        Ok(())
+    }
+}
+
+/// Southbound [`DeviceSession`] guarded by a Raft leader fencing token on mutating RPCs while
+/// permitting cleanup/abort RPCs (`abandon`, `cancel_commit`, `unlock`, `close`).
+pub struct FencedDeviceSession<S> {
+    inner: S,
+    fence: Option<(Arc<ClusterNode>, u64)>,
+    pre_write_hook: Option<PreSouthboundWriteHook>,
+}
+
+impl<S> FencedDeviceSession<S> {
+    fn verify_fence(&self, operation: &str) -> Result<(), ConnectionError> {
+        if let Some(hook) = &self.pre_write_hook {
+            hook(operation);
+        }
+        if let Some((node, term)) = &self.fence {
+            node.assert_leader_term(*term)
+                .map_err(|error| ConnectionError::DeniedOperation {
+                    reason: format!(
+                        "southbound leader fence rejected '{operation}' for term {term}: {error}"
+                    ),
+                })?;
+        }
+        Ok(())
+    }
+}
+
+impl<C: Connector> Connector for FencedNetconfConnector<C> {
+    type Session = FencedDeviceSession<C::Session>;
+
+    async fn open(
+        &self,
+        target: &SshTarget,
+        observer: Option<Arc<dyn ExchangeObserver>>,
+    ) -> Result<Self::Session, ConnectionError> {
+        self.verify_fence("open")?;
+        let inner = self.inner.open(target, observer).await?;
+        Ok(FencedDeviceSession {
+            inner,
+            fence: self.fence.clone(),
+            pre_write_hook: self.pre_write_hook.clone(),
+        })
+    }
+}
+
+impl<S: DeviceSession> DeviceSession for FencedDeviceSession<S> {
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn is_usable(&self) -> bool {
+        self.inner.is_usable()
+    }
+
+    fn settings(&self) -> Option<&EffectiveSettings> {
+        self.inner.settings()
+    }
+
+    fn update_settings(&mut self, settings: EffectiveSettings) {
+        self.inner.update_settings(settings);
+    }
+
+    fn last_warnings(&self) -> &[RpcError] {
+        self.inner.last_warnings()
+    }
+
+    async fn read_config(
+        &mut self,
+        source: IdDatastore,
+        filter: Option<&Filter>,
+    ) -> Result<Vec<u8>, ConnectionError> {
+        self.inner.read_config(source, filter).await
+    }
+
+    async fn read_state(&mut self, filter: Option<&Filter>) -> Result<Vec<u8>, ConnectionError> {
+        self.inner.read_state(filter).await
+    }
+
+    async fn obtain_schema(
+        &mut self,
+        identifier: &str,
+        version: Option<&str>,
+        format: &str,
+    ) -> Result<String, ConnectionError> {
+        self.inner.obtain_schema(identifier, version, format).await
+    }
+
+    async fn edit(
+        &mut self,
+        target: IdDatastore,
+        config: &[u8],
+        options: &OptionsEdition,
+    ) -> Result<(), ConnectionError> {
+        self.verify_fence("edit")?;
+        self.inner.edit(target, config, options).await
+    }
+
+    async fn acquire_lock(&mut self, target: IdDatastore) -> Result<(), ConnectionError> {
+        self.verify_fence("lock")?;
+        self.inner.acquire_lock(target).await
+    }
+
+    async fn unlock(&mut self, target: IdDatastore) -> Result<(), ConnectionError> {
+        self.inner.unlock(target).await
+    }
+
+    async fn validate(&mut self, source: IdDatastore) -> Result<(), ConnectionError> {
+        self.verify_fence("validate")?;
+        self.inner.validate(source).await
+    }
+
+    async fn validate_candidate(&mut self) -> Result<(), ConnectionError> {
+        self.verify_fence("commit")?;
+        self.inner.validate_candidate().await
+    }
+
+    async fn confirmed_commit(
+        &mut self,
+        timeout: Duration,
+        persist: Option<&str>,
+    ) -> Result<(), ConnectionError> {
+        self.verify_fence("confirmed-commit")?;
+        self.inner.confirmed_commit(timeout, persist).await
+    }
+
+    async fn confirm_commit(&mut self, persist_id: Option<&str>) -> Result<(), ConnectionError> {
+        self.verify_fence("confirm-commit")?;
+        self.inner.confirm_commit(persist_id).await
+    }
+
+    async fn cancel_commit(&mut self, persist_id: Option<&str>) -> Result<(), ConnectionError> {
+        self.inner.cancel_commit(persist_id).await
+    }
+
+    async fn commit_confirmed_extended(
+        &mut self,
+        timeout: Duration,
+        persist_id: &str,
+        new_token: Option<&str>,
+    ) -> Result<(), ConnectionError> {
+        self.verify_fence("commit-confirmed-extended")?;
+        self.inner
+            .commit_confirmed_extended(timeout, persist_id, new_token)
+            .await
+    }
+
+    async fn abandon(&mut self) -> Result<(), ConnectionError> {
+        self.inner.abandon().await
+    }
+
+    async fn close(self) -> Result<(), ConnectionError> {
+        self.inner.close().await
+    }
 }
 
 fn alarm(state: &NodeState, name: &'static str, node: Option<u64>, active: bool, text: &str) {
