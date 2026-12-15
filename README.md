@@ -27,9 +27,9 @@
 ---
 
 > [!TIP]
-> **New here?** Start a production-ready [`nos-server`](#docker-server) container in seconds, or launch the all-in-one [`nos-demo`](#docker-demo) container (server + 3 simulated routers `pe-paris`, `pe-lyon`, `pe-lille`) to explore the interactive SSH CLI and RESTCONF API immediately.
+> **Platform & Quick Start:** NOS targets **Linux** and **WSL2** (it relies on `/proc`, Unix domain sockets, `prlimit`, and `setsid`/`timeout` in local demo scripts). Start a production-ready [`nos-server`](#docker-server) container in seconds, or launch the all-in-one [`nos-demo`](#docker-demo) container (server + 3 simulated routers `pe-paris`, `pe-lyon`, `pe-lille`) to explore the interactive SSH CLI and RESTCONF API immediately.
 
-**NOS (`nos-server`)** is an open-source, single-binary **network configuration and service orchestrator** written in **100% safe Rust** (`#![forbid(unsafe_code)]`, Apache 2.0). It compiles YANG 1.1 models, computes deterministic **plan-then-apply** network-wide transactions across multi-vendor routers over **NETCONF**, **RESTCONF**, **gNMI**, and **southbound adapters** (CLI, TL1, SNMP, REST), and exposes four unified northbound interfaces (**RESTCONF**, **JSON-RPC**, **NETCONF**, and a **multi-dialect interactive SSH CLI**).
+**NOS (`nos-server`)** is an open-source **network configuration and service orchestrator** (Apache 2.0) written in Rust with **no `unsafe` in NOS's own workspace code** (`#![forbid(unsafe_code)]`; it links bundled C/C++ libraries `libyang3`, `aws-lc`, and `RocksDB`, and spawns `python3` / `prlimit` subprocesses for isolated service and adapter workers). It compiles YANG 1.1 models, runs deterministic **plan-then-apply** coordinated multi-device transactions over **NETCONF**, **RESTCONF**, **gNMI**, and **southbound adapters** (CLI, TL1, SNMP, REST), and exposes four unified northbound interfaces (**RESTCONF**, **JSON-RPC**, **NETCONF**, and a **multi-dialect interactive SSH CLI**).
 
 ---
 
@@ -39,10 +39,10 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3><img src="documentation/assets/icons/bolt.svg" width="18" height="18" align="absmiddle" alt=""> Sub-Millisecond Safe Rust Core</h3>
+      <h3><img src="documentation/assets/icons/bolt.svg" width="18" height="18" align="absmiddle" alt=""> Sub-Millisecond Rust Core</h3>
       <ul>
-        <li>Single static-style Rust binary (<code>nos-server</code>) with <b>zero <code>unsafe</code> blocks</b> and no GC pauses.</li>
-        <li>Merkle-fingerprinted YANG trees detect drift across a <b>50,000-node</b> device tree in <b>1.58 ms</b>.</li>
+        <li><b>No <code>unsafe</code> in NOS's workspace code</b> (<code>#![forbid(unsafe_code)]</code>) and no GC pauses; links bundled <code>libyang3</code>, <code>aws-lc</code>, and <code>RocksDB</code>.</li>
+        <li>Merkle-fingerprinted YANG trees detect drift across a <b>50,000-node</b> device tree in <b>1.58 ms</b> (recorded local benchmark).</li>
         <li>Pure-Rust transactional <code>redb</code> engine commits history snapshots in <b>1.47 ms p50</b> (~7.6 MiB read RSS).</li>
       </ul>
     </td>
@@ -50,7 +50,7 @@
       <h3><img src="documentation/assets/icons/target.svg" width="18" height="18" align="absmiddle" alt=""> Deterministic Plan-Then-Apply</h3>
       <ul>
         <li>Pure-function planner: <b>the plan previewed is byte-for-byte what is sent</b> to the network.</li>
-        <li>Network-wide <b>all-or-nothing ACID transactions</b> across dozens of routers with automatic rollback.</li>
+        <li><b>Coordinated multi-device transactions</b> with automatic compensation; partial failures are reported explicitly as <code>IncompleteAbandon</code> with affected devices marked <code>Uncertain</code>.</li>
         <li>Fine-grained per-device locks — disjoint transactions execute concurrently without blocking one another.</li>
       </ul>
     </td>
@@ -60,7 +60,7 @@
       <h3><img src="documentation/assets/icons/shield.svg" width="18" height="18" align="absmiddle" alt=""> Multi-Node OpenRaft HA &amp; Fencing</h3>
       <ul>
         <li>Built-in <b>3-to-5 voter OpenRaft consensus</b> over mutual TLS gRPC (<code>9333/tcp</code>).</li>
-        <li>Automatic leader failover in <b>&lt; 5 s</b>, linearizable reads, and follower <code>503</code> + <code>X-Nos-Leader</code> routing.</li>
+        <li>Automatic leader election (<b>&lt; 5 s</b> SLA target), linearizable reads, and follower <code>503</code> + <code>X-Nos-Leader</code> routing.</li>
         <li><b>Term-fenced southbound commits</b> prevent evicted leaders from mutating router state during partitions.</li>
       </ul>
     </td>
@@ -79,7 +79,7 @@
       <ul>
         <li>One-command device onboarding: SSH host-key pinning, NETCONF <code>&lt;hello&gt;</code> capability discovery, and YANG download.</li>
         <li>Built-in transactional <b>Resource Manager</b> for <code>id-pool</code> (VLAN/VNI/RT/RD) and <code>ip-pool</code> (IPv4/IPv6 CIDR).</li>
-        <li>Declarative XML service templates, reactive <b>nano-services</b>, and isolated gRPC Python service workers.</li>
+        <li>Declarative XML service templates, isolated gRPC Python service workers, and nano-service engine (plans, preconditions &amp; Python callbacks; automatic re-deploy on ordinary server commits pending).</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -100,7 +100,10 @@
 
 All engine operations are continuously benchmarked with Criterion and [`nos-bench`](bench/README.md). Merge gates reject any median performance regression exceeding **5%**.
 
-### Engine & Storage Microbenchmarks (Measured Medians)
+### Engine & Storage Microbenchmarks (Recorded Local Baselines)
+
+> [!NOTE]
+> **Provenance:** The medians below are archived local baselines from [`bench/resultats/local/petit.yaml`](bench/resultats/local/petit.yaml) (commit `3a0790b9`, Linux/WSL2 dev laptop) and milestone J1–J8 Criterion/`redb` runs (`bench/scenarios/stockage/done-when-redb.log`). They are **not** regenerated automatically on every push; reproduce them on your hardware with `cargo run --release -p nos-testkit --bin nos-bench -- --small`.
 
 | Operation | Dataset / Workload | Median Latency | Engine Mechanism |
 |---|---|---:|---|
@@ -132,7 +135,7 @@ xychart-beta
 | **Full service rollout** | Service spanning **500** devices | **≤ 180 s** | Parallel wave execution & per-device locks |
 | **Fleet-wide drift audit** | **10,000** unchanged devices | **≤ 120 s** | `< 12 s` verified on 1,000-device test suite |
 | **Initial fleet synchronization** | **1,000 × 50,000-line** configs | **≤ 600 s** | Orchestrator overhead **< 10%** of wire time |
-| **HA leader failover** | 3-to-5 node OpenRaft mTLS cluster | **< 5 s** | Automatic election + term-fenced southbound |
+| **HA leader failover** | 3-to-5 node OpenRaft mTLS cluster | **< 5 s** *(target)* | Election & term-fenced southbound (`test-cluster-failover.sh`; latency ceiling not yet asserted in CI) |
 | **Live schema / package reload** | Active northbound traffic | **0 drops** | Atomic schema swap & bounded resident memory |
 
 ---
@@ -352,10 +355,10 @@ flowchart TB
     DEV --> CON & ADP & LSA
 ```
 
-### Life of an All-or-Nothing Multi-Device Transaction
+### Life of a Coordinated Multi-Device Transaction
 
 > [!IMPORTANT]
-> **Core Invariant:** Step 2 (`Plan`) is a pure function over the typed YANG data tree with zero network I/O. The diff and cryptographic fingerprint computed during `plan` / `commit dry-run` are **identical** to the operations dispatched during `apply`.
+> **Core Invariant & Ordering:** Step 2 (`Plan`) is a pure function over the typed YANG data tree with zero network I/O — the diff and fingerprint previewed during `plan` / `commit dry-run` are **identical** to what is dispatched during `apply`. When a transaction mixes NETCONF devices and external adapter participants, NETCONF devices commit before external adapters (and running-only or confirmed-commit devices apply to running during prepare). If a later participant fails, NOS issues compensating rollbacks and reports any failed compensation explicitly as `IncompleteAbandon` with the affected devices marked `Uncertain`.
 
 ```mermaid
 sequenceDiagram
@@ -394,7 +397,7 @@ sequenceDiagram
 |---|---|---|
 | **Northbound Entry Points** | HTTPS RESTCONF (RFC 8040), JSON-RPC, SSH NETCONF (RFC 6241), and SSH interactive CLI with Cisco IOS-XR / Junos / Nokia SR OS styles, `{ ... }` block paste, `load merge/replace terminal`, pipe filters, `commit dry-run`, and `commit confirmed`. | [Entry points](documentation/entry-points.md) · [CLI](documentation/command-line.md) |
 | **Southbound & Profiles** | Declarative YAML device profiles (Nokia SR OS, Juniper Junos, Arista EOS, OpenConfig), NETCONF over SSH, gNMI, zero-touch SSH host-key fetch, capability discovery, and supervised Python/built-in adapters (`cli`, `tl1`, `snmp`, `rest`, `restconf`). | [Devices & profiles](documentation/devices-and-profiles.md) · [Adapters](documentation/adapters.md) |
-| **Services & Resource Pools** | Declarative XML templates, service memory (clean create/update/delete), reactive nano-services with backtracking & post-actions, and transactional `id-pool` / `ip-pool` IPAM allocations persisted in the store. | [Services & packages](documentation/services-and-packages.md) |
+| **Services & Resource Pools** | Declarative XML templates, service memory (clean create/update/delete), nano-service engine (plans, preconditions, backtracking, post-actions, Python callbacks; automatic re-deploy on ordinary server commits pending), and transactional `id-pool` / `ip-pool` IPAM allocations persisted in the store. | [Services & packages](documentation/services-and-packages.md) |
 | **Cluster HA & LSA Scale** | 3–5 node OpenRaft mTLS HA cluster (`nos-server cluster status / add / remove / transfer-leader`), plus Layered Service Architecture (LSA) where upper NOS nodes dispatch across lower NOS nodes with a two-stage commit queue. | [Operations](documentation/operations.md) · [Layered architecture](documentation/lsa.md) |
 | **Security & Observability** | RADIUS, TACACS+, OIDC/OAuth2 JWT, Argon2id local accounts, RFC 8341 NACM, AES-GCM encrypted device credentials, safety rules, wave deployments, alarms, Git export, OpenTelemetry traces, and Prometheus `/metrics`. | [Operations](documentation/operations.md) |
 
@@ -403,7 +406,7 @@ sequenceDiagram
 
 NOS includes an interoperability layer (`nos-compat`) designed so existing NSO 6.x service packages (YANG models, XML templates, and Python service logic) can run without modification:
 
-- **Supported today:** project-authored minimal compatibility YANG interface declarations; services anywhere in the tree (including `augment /ncs:services`); XML templates and XPath functions (`tags`, `foreach`/`when`, `insert`/`guard`, `for`, `copy-tree`, macros, `if-ned-id`); the Python `ncs` API (`maagic`, `maapi` with `shared_*`, templates, actions, validations, nano-services, `ncs.resource_manager`); NETCONF NED packages loaded side-by-side in multiple versions by `ned-id`; atomic mixed commits; fault-isolated package loading (a broken package is quarantined without blocking server startup).
+- **Supported today:** project-authored minimal compatibility YANG interface declarations; services anywhere in the tree (including `augment /ncs:services`); XML templates and XPath functions (`tags`, `foreach`/`when`, `insert`/`guard`, `for`, `copy-tree`, macros, `if-ned-id`); the Python `ncs` API (`maagic`, `maapi` with `shared_*`, templates, actions, validations, `ncs.resource_manager`, and nano-service callbacks — note that wiring automatic nano-service re-deploy into ordinary server commits is still pending, see [`CHANGELOG.md`](CHANGELOG.md)); NETCONF NED packages loaded side-by-side in multiple versions by `ned-id`; coordinated mixed commits; fault-isolated package loading (a broken package is quarantined without blocking server startup).
 - **Out of scope:** Java-based CLI/generic NEDs, `migrate` between NED versions, CDB subscribers, and cross-engine commit-queue pairing.
 </details>
 
@@ -430,6 +433,13 @@ bash outils/verif-rouge/tests_complets.sh --workspace
 ```
 
 Details on the 7 test layers (unit, locked acceptance tests, `proptest` properties, RFC requirement traceability, device simulators, `cargo-fuzz`, and end-to-end YAML scenarios) live in [`documentation/testing-and-quality.md`](documentation/testing-and-quality.md).
+
+### How NOS Is Built
+
+Most of the code, tests, and specifications in NOS are written by AI coding agents working under a strict human-governed pipeline:
+- **Human-owned contracts:** Inter-module Rust trait contracts in [`contrats/`](contrats/) and milestone acceptance criteria are reviewed and locked by humans.
+- **Independent locked acceptance tests:** Acceptance test suites are authored from the contracts before implementation and mechanically protected against weakening or removal.
+- **Automated proof gates:** Changes must pass `clippy -D warnings`, line-coverage thresholds (`cargo llvm-cov`), differential mutation testing (`cargo-mutants` / `mutmut`), and publication hygiene checks (`outils/juridique/`). See [`AGENTS.md`](AGENTS.md) and [`BRIEF-AGENTS.md`](BRIEF-AGENTS.md).
 
 ---
 
