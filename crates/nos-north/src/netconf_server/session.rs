@@ -1141,11 +1141,11 @@ pub struct SshAlgorithms {
 }
 
 impl SshAlgorithms {
-    /// The contract list: key exchange `curve25519-sha256`, `ecdh-sha2-nistp256` and the
-    /// marker `kex-strict-s-v00@openssh.com`; encryption `chacha20-poly1305@openssh.com`,
-    /// `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com` (built-in MACs); host keys `ssh-ed25519`,
-    /// `rsa-sha2-512`; user keys `ssh-ed25519`, `rsa-sha2-512`, `rsa-sha2-256`,
-    /// `ecdsa-sha2-nistp256` (never `ssh-rsa` SHA-1). Function written.
+    /// The contract list: key exchange `mlkem768x25519-sha256`, `curve25519-sha256`,
+    /// `ecdh-sha2-nistp256` and the marker `kex-strict-s-v00@openssh.com`; encryption
+    /// `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`
+    /// (built-in MACs); host keys `ssh-ed25519`, `rsa-sha2-512`; user keys `ssh-ed25519`,
+    /// `rsa-sha2-512`, `rsa-sha2-256`, `ecdsa-sha2-nistp256` (never `ssh-rsa` SHA-1).
     ///
     /// ```
     /// use nos_north::netconf_server::session::SshAlgorithms;
@@ -1156,6 +1156,7 @@ impl SshAlgorithms {
         let list = |texts: &[&str]| texts.iter().map(|t| (*t).to_owned()).collect();
         SshAlgorithms {
             exchange_keys: list(&[
+                "mlkem768x25519-sha256",
                 "curve25519-sha256",
                 "ecdh-sha2-nistp256",
                 "kex-strict-s-v00@openssh.com",
@@ -2668,7 +2669,7 @@ pub async fn start_ssh_server(
     let mut algos_with_key: Vec<&String> = Vec::new();
     for algo in &config.algorithms.host_keys {
         let Some(key) = config.host_keys.iter().find(|c| &c.algorithm == algo) else {
-            tracing::warn!(algorithm = %algo, "SSH host key missing: algorithm not announced");
+            tracing::debug!(algorithm = %algo, "SSH host key not configured: algorithm omitted");
             continue;
         };
         algos_with_key.push(algo);
@@ -3956,5 +3957,15 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn default_ssh_kex_advertises_post_quantum_hybrid_supported_by_russh() {
+        let algos = super::SshAlgorithms::by_default();
+        assert_eq!(
+            algos.exchange_keys().first().map(String::as_str),
+            Some("mlkem768x25519-sha256")
+        );
+        assert!(russh::kex::Name::try_from("mlkem768x25519-sha256").is_ok());
     }
 }
