@@ -420,6 +420,7 @@ mod tests {
 
         // 3. Shut down RADIUS too -> both external providers are now Unreachable!
         rad_task.abort();
+        let _ = rad_task.await;
         cache.clear();
 
         // Non-breakglass user `"regular_local"` MUST be refused under `BreakGlassOnly`.
