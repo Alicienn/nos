@@ -62,6 +62,9 @@ for nom in pe-paris pe-lyon pe-lille; do
   if [[ ! -f "$dossier/data/utilisateurs.json" ]]; then "$cible/nos-server" --data "$dossier/data" user add demo --password-stdin <<< demo >/dev/null; fi
   "$cible/nos-server" --data "$dossier/data" --profiles "$dossier/profils" device "$nom" add --host "${adresse%:*}" --port "${adresse##*:}" --profile demo-routeur --host-fingerprint "$empreinte" --var-user NOS_SIM_UTILISATEUR --var-password NOS_SIM_MOT_DE_PASSE
 done
+for nom in pe-paris pe-lyon pe-lille; do
+  "$cible/nos-server" --data "$dossier/data" --profiles "$dossier/profils" device "$nom" sync-from >/dev/null
+done
 cat >"$dossier/serveur.yaml" <<YAML
 version: 1
 listeners:
