@@ -1,0 +1,25 @@
+NOS (nos-server)
+Copyright 2026 Alicien BAUCHET
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components and standards
+------------------------------------
+
+NOS links or distributes open-source third-party dependencies as declared in
+Cargo.lock (and emitted in the CycloneDX SBOM on tagged releases), including
+native C/C++ libraries such as:
+- libyang (BSD-3-Clause, CESNET)
+- aws-lc (Apache-2.0 / ISC / OpenSSL, Amazon Web Services)
+- RocksDB (Apache-2.0 / GPL-2.0, Meta Platforms, Inc.)
+
+Public IETF RFC reference texts under docs/rfc/ remain subject to the IETF Trust
+Legal Provisions Relating to IETF Documents.
+
+Trademarks and independence
+---------------------------
+
+NOS is an independent open-source project and is not affiliated with, sponsored
+by, endorsed by, or certified by Cisco Systems, Inc., Juniper Networks, Nokia,
+or Arista Networks. Compatibility declarations under crates/nos-compat/yang/ncs/
+are project-authored minimal interface declarations required for interoperability.
