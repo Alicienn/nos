@@ -1419,8 +1419,9 @@ pub fn serve_metrics_on_listener(
         previous.send_replace(false);
         let mut global_rx = previous.subscribe();
         tokio::spawn(async move {
-            let _ = global_rx.changed().await;
-            let _ = stopping.send(true);
+            if global_rx.wait_for(|stopped| *stopped).await.is_ok() {
+                let _ = stopping.send(true);
+            }
         });
     } else {
         let _ = METRICS_STOP.set(stopping);
@@ -1728,8 +1729,14 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    fn metrics_server_test_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
     #[tokio::test]
     async fn file_and_endpoint_not_invent_service_measures() {
+        let _guard = metrics_server_test_lock().lock().await;
         let path = std::env::temp_dir().join(format!("nos-metrics-wp323-{}", std::process::id()));
         write_metrics(&path).expect("metrics file written");
         let text = std::fs::read_to_string(&path).expect("file readable");
@@ -1894,6 +1901,8 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+        let _guard = metrics_server_test_lock().lock().await;
+
         let active = std::sync::Arc::new(AtomicU64::new(0));
         let active_for_source = std::sync::Arc::clone(&active);
         let source: ServiceInstancesSource = std::sync::Arc::new(move || {
@@ -1944,6 +1953,8 @@ mod tests {
     #[tokio::test]
     async fn serve_metrics_with_tls_serves_encrypted_prometheus_scrape() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _guard = metrics_server_test_lock().lock().await;
 
         let certified =
             rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("self-signed");

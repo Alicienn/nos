@@ -498,12 +498,22 @@ mod tests {
     async fn hello_client_without_session_id() {
         let bench = Bench::start(|_| {}).await;
         let _client = bench.open().await;
-        let first = bench
-            .sim
-            .log()
-            .into_iter()
-            .find(|m| m.direction == Direction::Received)
-            .expect("client hello in the log");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let first = loop {
+            if let Some(msg) = bench
+                .sim
+                .log()
+                .into_iter()
+                .find(|m| m.direction == Direction::Received)
+            {
+                break msg;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "client hello in the log"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         let hello = xml(&first.xml);
         assert_eq!(hello.name, "hello");
         assert!(hello.child(Some(NS_NC), "session-id").is_none());

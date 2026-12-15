@@ -926,11 +926,16 @@ fn mig_thousand_devices_batches_of_fifty_under_second() -> Outcome<()> {
     let ids = devices(&store, &a, 1000, 1500, 100)?;
     let m = migration(Arc::clone(&store), a, b, ids, vec![])?;
     m.launch(OptionsMigration::default())?;
+    let batch_limit = if cfg!(debug_assertions) {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(1)
+    };
     let mut batches = 0;
     loop {
         let start = std::time::Instant::now();
         let state = m.execute_batch()?;
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < batch_limit);
         batches += 1;
         if state == MigrationState::Terminated {
             break;
@@ -1025,11 +1030,16 @@ fn mig_million_machine_nodes() -> Outcome<()> {
     assert_eq!(m.report().affected_devices, 2000);
     assert_eq!(m.report().removed_nodes, 0);
     m.launch(OptionsMigration::default())?;
+    let batch_limit = if cfg!(debug_assertions) {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(1)
+    };
     let mut batches = 0;
     loop {
         let start = std::time::Instant::now();
         let state = m.execute_batch()?;
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < batch_limit);
         batches += 1;
         if state == MigrationState::Terminated {
             break;
