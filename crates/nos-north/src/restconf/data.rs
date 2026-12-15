@@ -799,7 +799,8 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
         let empty = nos_data::tree::DataTree::new(tree.schema().clone());
         let diff = match nos_data::diff::diff(&empty, a) {
             Ok(diff) => diff,
-            Err(_) => {
+            Err(e) => {
+                tracing::error!(error = %e, uri = %request.uri, "RESTCONF state diff failed");
                 return error_response(
                     &protocol(ErrorLabel::OperationFailed, "internal server error"),
                     SituationHttp::General,
@@ -808,7 +809,8 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
             }
         };
         let edition = diff.in_revision(nos_data::merge::Deletion::Delete);
-        if apply_edition(&mut tree, &edition, DefaultOperation::Merge).is_err() {
+        if let Err(e) = apply_edition(&mut tree, &edition, DefaultOperation::Merge) {
+            tracing::error!(error = %e, uri = %request.uri, "RESTCONF state merge failed");
             return error_response(
                 &protocol(ErrorLabel::OperationFailed, "internal server error"),
                 SituationHttp::General,
@@ -2054,14 +2056,33 @@ pub fn error_response(
                 info,
             )
         }
-        _ => (
-            ErrorLabel::OperationFailed,
-            ErrorType::Application,
-            "internal server error".to_owned(),
-            None,
-            None,
-            Vec::new(),
-        ),
+        NorthError::Device(de)
+            if matches!(
+                de.as_ref(),
+                nos_devices::errors::DeviceError::UnknownCapabilities { .. }
+            ) =>
+        {
+            tracing::warn!(error = %de, "RESTCONF device capabilities unavailable");
+            (
+                ErrorLabel::OperationFailed,
+                ErrorType::Application,
+                de.to_string(),
+                None,
+                None,
+                Vec::new(),
+            )
+        }
+        _ => {
+            tracing::error!(error = %error, "RESTCONF internal server error");
+            (
+                ErrorLabel::OperationFailed,
+                ErrorType::Application,
+                "internal server error".to_owned(),
+                None,
+                None,
+                Vec::new(),
+            )
+        }
     };
     let is_not_leader = app.as_deref() == Some("not-leader");
     let is_device_not_synced = matches!(
@@ -2075,6 +2096,13 @@ pub fn error_response(
                 se.as_ref(),
                 nos_services::errors::ServiceError::Transaction(e)
                     if matches!(e.as_ref(), nos_txn::errors::TxnError::DeviceNotSynchronized { .. })
+            )
+    ) || matches!(
+        error,
+        NorthError::Device(de)
+            if matches!(
+                de.as_ref(),
+                nos_devices::errors::DeviceError::UnknownCapabilities { .. }
             )
     );
     let status = if is_device_not_synced {
@@ -6651,5 +6679,47 @@ mod tests {
         )
         .await;
         assert_eq!(r_blocked.status, 409);
+    }
+
+    #[test]
+    fn error_response_maps_unknown_capabilities_to_409_and_keeps_500_opaque() {
+        let dev_id = DeviceId::new("pe-paris").expect("device id");
+        let unsynced = crate::errors::NorthError::Device(Box::new(
+            nos_devices::errors::DeviceError::UnknownCapabilities { device: dev_id },
+        ));
+        let r_409 = error_response(
+            &unsynced,
+            SituationHttp::AbsentTargetResource,
+            BodyFormat::Json,
+        );
+        assert_eq!(r_409.status, 409);
+        let body_409 = String::from_utf8(r_409.body).expect("utf8");
+        assert!(body_409.contains("pe-paris"), "{body_409}");
+        assert!(body_409.contains("capabilities"), "{body_409}");
+
+        let other_device_err = crate::errors::NorthError::Device(Box::new(
+            nos_devices::errors::DeviceError::UnknownProfile {
+                profile: "ghost-profile".to_owned(),
+                known_items: Vec::new(),
+            },
+        ));
+        let r_dev_500 = error_response(&other_device_err, SituationHttp::General, BodyFormat::Json);
+        assert_eq!(r_dev_500.status, 500);
+        let body_dev_500 = String::from_utf8(r_dev_500.body).expect("utf8");
+        assert!(
+            body_dev_500.contains("internal server error"),
+            "{body_dev_500}"
+        );
+        assert!(!body_dev_500.contains("ghost-profile"), "{body_dev_500}");
+
+        let internal = crate::errors::NorthError::Io {
+            path: std::path::PathBuf::from("/tmp/secret-path"),
+            message: "disk error".to_owned(),
+        };
+        let r_500 = error_response(&internal, SituationHttp::General, BodyFormat::Json);
+        assert_eq!(r_500.status, 500);
+        let body_500 = String::from_utf8(r_500.body).expect("utf8");
+        assert!(body_500.contains("internal server error"), "{body_500}");
+        assert!(!body_500.contains("secret-path"), "{body_500}");
     }
 }
