@@ -850,7 +850,7 @@ pub(crate) async fn commit_externals(
 }
 
 /// Aborts the prepared external devices and reverts the committed ones in reverse commit
-/// order. Returns the devices whose state is not safe (revert failed, commit in flight).
+/// order. Returns the devices whose state is not safe (revert failed, abort failed, commit in flight).
 pub(crate) async fn rollback_externals(book: &ExternalBook, timeout: Duration) -> Vec<DeviceId> {
     let mut unsafe_devices = BTreeSet::new();
     let work = book.take_cleanup(&mut unsafe_devices);
@@ -866,6 +866,7 @@ pub(crate) async fn rollback_externals(book: &ExternalBook, timeout: Duration) -
                         device = %prepared.device,
                         "giving up on the failed external participant"
                     );
+                    unsafe_devices.insert(prepared.device.clone());
                 }
             }
             Cleanup::Revert(participant, commit) => {
@@ -938,6 +939,7 @@ mod tests {
         nothing_to_do: bool,
         mutate_on_real_prepare: bool,
         fail_commit: bool,
+        fail_abort: bool,
         fail_revert: bool,
         readback_tree: Option<DataTree>,
         fingerprint: Option<String>,
@@ -1037,7 +1039,22 @@ mod tests {
             _prepared: &'a PreparedExternal,
         ) -> ParticipantFuture<'a, Result<(), ExternalTxnError>> {
             self.aborted.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async { Ok(()) })
+            let fail = self.fail_abort;
+            let slow = self.slow;
+            let dev = self.dev.clone();
+            Box::pin(async move {
+                if slow {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                if fail {
+                    return Err(ExternalTxnError::ExternalCommitFailed {
+                        device: dev,
+                        reason: "abort failed".to_owned(),
+                        effect: crate::errors::EffectOnDevice::Uncertain,
+                    });
+                }
+                Ok(())
+            })
         }
         fn revert<'a>(
             &'a self,
@@ -1194,6 +1211,7 @@ mod tests {
             nothing_to_do: false,
             mutate_on_real_prepare: false,
             fail_commit: false,
+            fail_abort: false,
             fail_revert: false,
             readback_tree: None,
             fingerprint: Some("fp-123".to_owned()),
@@ -1425,5 +1443,54 @@ mod tests {
         drop(book_drop);
         tokio::task::yield_now().await;
         let _ = AtomicBool::new(false);
+
+        // Failed or timed-out external abort marks the prepared device unsafe for IncompleteAbandon.
+        let mut abort_err_part = make_part(r1.clone(), Guarantee::TwoPhase);
+        abort_err_part.fail_abort = true;
+        let abort_err_line = ExternalLine {
+            plan: line1.plan.clone(),
+            participant: Arc::new(abort_err_part),
+            copy: copy.clone(),
+            schema: Arc::clone(&schema),
+        };
+        let book_abort_err = ExternalBook::new_value(tx_id);
+        let prep_err =
+            prepare_externals(&book_abort_err, &[abort_err_line], Duration::from_secs(1)).await;
+        assert!(prep_err[0].is_ok());
+        let unsafe_abort_err = rollback_externals(&book_abort_err, Duration::from_secs(1)).await;
+        assert_eq!(unsafe_abort_err, vec![r1.clone()]);
+
+        let mut abort_slow_part = make_part(r2.clone(), Guarantee::TwoPhase);
+        abort_slow_part.slow = true;
+        let abort_slow_arc: Arc<dyn ExternalParticipant> = Arc::new(abort_slow_part);
+        let Ok(abort_slow_plan) = plan_external(&ExternalRequest {
+            participant: &abort_slow_arc,
+            device: &r2,
+            transaction: tx_id,
+            allow_best_effort: false,
+            copy: &copy,
+            desired: &desired,
+            settings: &settings,
+            timeout: Duration::from_secs(1),
+        }) else {
+            panic!("abort_slow_plan");
+        };
+        let abort_slow_line = ExternalLine {
+            plan: abort_slow_plan,
+            participant: abort_slow_arc,
+            copy: copy.clone(),
+            schema: Arc::clone(&schema),
+        };
+        let book_abort_timeout = ExternalBook::new_value(tx_id);
+        let prep_slow = prepare_externals(
+            &book_abort_timeout,
+            &[abort_slow_line],
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(prep_slow[0].is_ok());
+        let unsafe_abort_timeout =
+            rollback_externals(&book_abort_timeout, Duration::from_millis(10)).await;
+        assert_eq!(unsafe_abort_timeout, vec![r2.clone()]);
     }
 }
