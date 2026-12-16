@@ -2121,8 +2121,9 @@ impl SessionCli {
                     let line = &self.line[..self.cursor];
                     let props = self.complete_line(line).await;
                     let word_start = self.line[..self.cursor]
-                        .rfind(char::is_whitespace)
-                        .map_or(0, |i| i + 1);
+                        .char_indices()
+                        .rfind(|(_, ch)| ch.is_whitespace())
+                        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
                     let path_prefix = self.line[word_start..self.cursor].to_owned();
                     // Placeholders such as `<key>` are hints, never text to insert.
                     let words = props
