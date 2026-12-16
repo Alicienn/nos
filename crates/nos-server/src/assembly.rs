@@ -7980,6 +7980,8 @@ pub struct Server {
     services_registry: Arc<ServicePointRegistry>,
     nano_callbacks: Arc<nos_services::nano::NanoCallbackRegistry>,
     nano_engine: Mutex<Option<nos_services::nano::NanoEngine>>,
+    nano_post_action_executor: Mutex<Option<Arc<dyn nos_services::nano::PostActionExecutor>>>,
+    nano_reactive_in_progress: std::sync::atomic::AtomicBool,
     packages: Vec<PackageState>,
     schemas_services: Arc<SchemaServices>,
     memory_services: Mutex<Option<ServiceMemory>>,
@@ -8297,6 +8299,18 @@ impl Server {
     ) {
         self.nano_callbacks
             .register_external(point, componenttype, state, callback);
+    }
+
+    /// Attaches a [`nos_services::nano::PostActionExecutor`] used to drain queued nano-service
+    /// post-actions automatically after commits.
+    pub fn set_nano_post_action_executor(
+        &self,
+        executor: Arc<dyn nos_services::nano::PostActionExecutor>,
+    ) {
+        *self
+            .nano_post_action_executor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(executor);
     }
 
     /// Returns `true` if `point` is served by a nano-service behavior tree.
@@ -8642,6 +8656,8 @@ impl Server {
             services_registry,
             nano_callbacks,
             nano_engine: Mutex::new(nano_engine),
+            nano_post_action_executor: Mutex::new(None),
+            nano_reactive_in_progress: std::sync::atomic::AtomicBool::new(false),
             packages,
             schemas_services,
             memory_services: Mutex::new(None),
@@ -12329,6 +12345,159 @@ impl Server {
             crate::kickers::run_actions(&bridge, invocations).await;
         } else if !invocations.is_empty() {
             tracing::warn!("data kicker actions are configured but no Python bridge is attached");
+        }
+        self.advance_nano_services_after_commit(kicker_config, before, after)
+            .await;
+    }
+
+    /// Runs reactive nano-service advancement (`on_data_commit`) and drains queued post-actions
+    /// (`process_side_effects`, when an executor is attached) after a committed data change.
+    async fn advance_nano_services_after_commit(
+        &self,
+        kicker_config: &DataTree,
+        before: &DataTree,
+        after: &DataTree,
+    ) {
+        use std::sync::atomic::Ordering;
+
+        struct ReentrancyGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for ReentrancyGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+
+        const MAX_SIDE_EFFECT_ROUNDS: usize = 8;
+
+        let active_instances = match self.with_nano_engine(|engine| {
+            let active = engine.active_instances();
+            let has_zombies = !engine.zombies().is_empty();
+            if active.is_empty() && !has_zombies {
+                None
+            } else {
+                Some(active)
+            }
+        }) {
+            Some(Some(active)) => active,
+            _ => return,
+        };
+
+        if self
+            .nano_reactive_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let _guard = ReentrancyGuard(&self.nano_reactive_in_progress);
+
+        let difference = if before.schema().fingerprint() == after.schema().fingerprint() {
+            match nos_data::diff::diff(before, after) {
+                Ok(diff) if !diff.is_empty() => Some(diff),
+                Ok(_) => None,
+                Err(error) => {
+                    tracing::warn!(%error, "nano-service reactive diff failed");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut data = kicker_config.clone();
+        for inst in &active_instances {
+            let data_key = format!("{DATA_ANNEX_PREFIX}{}", inst.text());
+            if let Ok(Some(bytes)) = self.store.read_annex(&data_key)
+                && let Ok(xml) = String::from_utf8(bytes)
+                && let Ok(inst_tree) = self.load_service_data(&xml, data.schema())
+            {
+                let _ = merge_tree_contents(&mut data, &inst_tree);
+            }
+        }
+
+        let mut base_configs = DevicesState::new();
+        let mut working_configs = DevicesState::new();
+        let mut freshness = ServiceFreshness::default();
+        if let Err(error) = self
+            .preload_devices_for_nano(
+                &BTreeMap::new(),
+                &mut base_configs,
+                &mut working_configs,
+                &mut freshness,
+            )
+            .await
+        {
+            tracing::warn!(%error, "failed to preload device configs for nano reactive re-deploy");
+            return;
+        }
+
+        let executor = self
+            .nano_post_action_executor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+
+        self.with_nano_engine(|engine| {
+            if let Some(diff) = difference.as_ref()
+                && let Err(error) = engine.on_data_commit(&data, diff, &mut working_configs)
+            {
+                tracing::warn!(%error, "nano-service reactive on_data_commit failed");
+            }
+            if let Some(exec) = executor.as_deref() {
+                for _ in 0..MAX_SIDE_EFFECT_ROUNDS {
+                    match engine.process_side_effects(exec, &data, &mut working_configs) {
+                        Ok((outcomes, _)) => {
+                            if outcomes.is_empty() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "nano-service process_side_effects failed");
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut targets = Vec::new();
+        for (name, after_cfg) in &working_configs {
+            let empty_tree;
+            let base = if let Some(base) = base_configs.get(name) {
+                base
+            } else {
+                empty_tree = DataTree::new(Arc::clone(after_cfg.schema()));
+                &empty_tree
+            };
+            if let Ok(dev_diff) = nos_data::diff::diff(base, after_cfg)
+                && !dev_diff.is_empty()
+                && let Ok(device_id) = DeviceId::new(name)
+            {
+                targets.push((device_id, ModificationTarget::Wanted(after_cfg.clone())));
+            }
+        }
+        if !targets.is_empty() {
+            match self
+                .schedule_transaction_with_annexes(targets, None, None, &[])
+                .await
+            {
+                Ok(tx) => {
+                    if let Err(error) = self
+                        .apply_transaction(
+                            &tx,
+                            Some(tx.fingerprint),
+                            "nano reactive-re-deploy",
+                            "nos-nano-reactive",
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, "nano reactive device transaction failed");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed to schedule nano reactive device transaction");
+                }
+            }
         }
     }
 

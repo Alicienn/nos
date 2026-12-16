@@ -744,3 +744,176 @@ async fn combined_nano_and_server_config_commit_is_refused_and_separate_commits_
         "nano engine"
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_commit_advances_waiting_nano_service_plan_and_drains_side_effects() {
+    let dir = TestDir::new("reactive-commit");
+    let data_dir = dir.path().join("data");
+    let profiles_dir = dir.path().join("profiles");
+    let packages_dir = dir.path().join("packages");
+    let pkg_dir = packages_dir.join("vm-nano");
+    let yang_file = pkg_dir.join("src/yang/vm-nano.yang");
+    let tmpl_file = pkg_dir.join("templates/vm-requested.xml");
+
+    ok(fs::create_dir_all(&data_dir), "mkdir data");
+    ok(fs::create_dir_all(&profiles_dir), "mkdir profiles");
+    ok(fs::create_dir_all(pkg_dir.join("src/yang")), "mkdir yang");
+    ok(fs::create_dir_all(pkg_dir.join("templates")), "mkdir tmpl");
+
+    ok(
+        fs::write(pkg_dir.join("package-meta-data.xml"), PACKAGE_META),
+        "write meta",
+    );
+    ok(fs::write(&yang_file, PACKAGE_YANG), "write yang");
+    ok(fs::write(&tmpl_file, TEMPLATE_XML), "write template");
+
+    let cfg = Configuration {
+        data: data_dir,
+        cache_schemas: dir.path().join("schemas"),
+        profiles: profiles_dir,
+        packages: Some(packages_dir),
+        ..Configuration::default()
+    };
+    let server = Arc::new(ok(Server::open(&cfg), "open server"));
+    server.set_nano_post_action_executor(Arc::new(AlwaysOkExecutor));
+    let served = ok(
+        server_schema::build(
+            Some(&NcsModelSource::embedded()),
+            &[PackageYang {
+                package: "vm-nano".to_owned(),
+                files: vec![yang_file],
+            }],
+        ),
+        "build server schema",
+    );
+    let schema_server = Arc::new(served.schema);
+    let core = Arc::new(
+        ServerCore::new(Arc::clone(&server), Arc::clone(&schema_server))
+            .with_package_modules(served.package_modules),
+    );
+    let identity = Identity::new_value(
+        "admin",
+        Method::Password,
+        IpAddr::from([127, 0, 0, 1]),
+        Listener::Netconf,
+    )
+    .with_session(1);
+
+    // 1. Commit a nano-service instance without its allocation precondition.
+    let create_edition = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:ncs="http://tail-f.com/ns/ncs"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <ncs:services>
+                    <vn:vm-svc><vn:name>reactive</vn:name><vn:flavor>small</vn:flavor></vn:vm-svc>
+                  </ncs:services>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode nano create edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(create_edition),
+            }],
+        )
+        .await,
+        "modify nano candidate",
+    );
+    let create_plan = ok(
+        core.prepare_candidate_plan(&identity).await,
+        "prepare nano create plan",
+    );
+    ok(
+        core.apply_plan(
+            &identity,
+            &create_plan,
+            &nos_north::tls::NorthCommitOptions {
+                message: "create waiting nano service".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+                commit_queue: None,
+            },
+        )
+        .await,
+        "apply nano create",
+    );
+
+    let inst = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='reactive']"),
+        "reactive path",
+    ));
+    let before_plan = some(
+        server.show_nano_plan(&inst, "vm-svc", "reactive"),
+        "plan before allocation",
+    );
+    assert!(
+        !before_plan.contains("create-reached"),
+        "plan should still be waiting on allocation before ordinary commit:\n{before_plan}"
+    );
+
+    // 2. Satisfy the precondition via an ordinary server configuration commit (no manual
+    //    `on_data_commit` or `process_side_effects` calls).
+    let alloc_edition = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <vn:allocations>
+                    <vn:entry><vn:name>reactive</vn:name><vn:ip>10.9.9.1</vn:ip></vn:entry>
+                  </vn:allocations>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode allocation edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(alloc_edition),
+            }],
+        )
+        .await,
+        "modify allocation candidate",
+    );
+    let alloc_plan = ok(
+        core.prepare_candidate_plan(&identity).await,
+        "prepare allocation plan",
+    );
+    ok(
+        core.apply_plan(
+            &identity,
+            &alloc_plan,
+            &nos_north::tls::NorthCommitOptions {
+                message: "satisfy nano precondition".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+                commit_queue: None,
+            },
+        )
+        .await,
+        "apply allocation commit",
+    );
+
+    // 3. The waiting plan must now have advanced automatically through `on_data_commit` and
+    //    `process_side_effects` all the way to `ready` (`create-reached`).
+    let after_plan = some(
+        server.show_nano_plan(&inst, "vm-svc", "reactive"),
+        "plan after ordinary commit",
+    );
+    assert!(
+        after_plan.contains("tailf-ncs:ready") && after_plan.contains("create-reached"),
+        "ordinary commit should advance nano plan and drain post-actions:\n{after_plan}"
+    );
+}

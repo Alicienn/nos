@@ -79,7 +79,7 @@
       <ul>
         <li>One-command device onboarding: SSH host-key pinning, NETCONF <code>&lt;hello&gt;</code> capability discovery, and YANG download.</li>
         <li>Built-in transactional <b>Resource Manager</b> for <code>id-pool</code> (VLAN/VNI/RT/RD) and <code>ip-pool</code> (IPv4/IPv6 CIDR).</li>
-        <li>Declarative XML service templates, isolated gRPC Python service workers, and nano-service engine (plans, preconditions &amp; Python callbacks; automatic re-deploy on ordinary server commits pending).</li>
+        <li>Declarative XML service templates, isolated gRPC Python service workers, and reactive nano-service engine (plans, preconditions, post-actions, and Python callbacks).</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -397,7 +397,7 @@ sequenceDiagram
 |---|---|---|
 | **Northbound Entry Points** | HTTPS RESTCONF (RFC 8040), JSON-RPC, SSH NETCONF (RFC 6241), and SSH interactive CLI with Cisco IOS-XR / Junos / Nokia SR OS styles, `{ ... }` block paste, `load merge/replace terminal`, pipe filters, `commit dry-run`, and `commit confirmed`. | [Entry points](documentation/entry-points.md) · [CLI](documentation/command-line.md) |
 | **Southbound & Profiles** | Declarative YAML device profiles (Nokia SR OS, Juniper Junos, Arista EOS, OpenConfig), NETCONF over SSH, gNMI, zero-touch SSH host-key fetch, capability discovery, and supervised Python/built-in adapters (`cli`, `tl1`, `snmp`, `rest`, `restconf`). | [Devices & profiles](documentation/devices-and-profiles.md) · [Adapters](documentation/adapters.md) |
-| **Services & Resource Pools** | Declarative XML templates, service memory (clean create/update/delete), nano-service engine (plans, preconditions, backtracking, post-actions, Python callbacks; automatic re-deploy on ordinary server commits pending), and transactional `id-pool` / `ip-pool` IPAM allocations persisted in the store. | [Services & packages](documentation/services-and-packages.md) |
+| **Services & Resource Pools** | Declarative XML templates, service memory (clean create/update/delete), reactive nano-service engine (plans, preconditions, backtracking, post-actions, and Python callbacks advancing automatically on server commits), and transactional `id-pool` / `ip-pool` IPAM allocations persisted in the store. | [Services & packages](documentation/services-and-packages.md) |
 | **Cluster HA & LSA Scale** | 3–5 node OpenRaft mTLS HA cluster (`nos-server cluster status / add / remove / transfer-leader`), plus Layered Service Architecture (LSA) where upper NOS nodes dispatch across lower NOS nodes with a two-stage commit queue. | [Operations](documentation/operations.md) · [Layered architecture](documentation/lsa.md) |
 | **Security & Observability** | RADIUS, TACACS+, OIDC/OAuth2 JWT, Argon2id local accounts, RFC 8341 NACM, AES-GCM encrypted device credentials, safety rules, wave deployments, alarms, Git export, OpenTelemetry traces, and Prometheus `/metrics`. | [Operations](documentation/operations.md) |
 
@@ -406,7 +406,7 @@ sequenceDiagram
 
 NOS includes an interoperability layer (`nos-compat`) designed so existing NSO 6.x service packages (YANG models, XML templates, and Python service logic) can run without modification:
 
-- **Supported today:** project-authored minimal compatibility YANG interface declarations; services anywhere in the tree (including `augment /ncs:services`); XML templates and XPath functions (`tags`, `foreach`/`when`, `insert`/`guard`, `for`, `copy-tree`, macros, `if-ned-id`); the Python `ncs` API (`maagic`, `maapi` with `shared_*`, templates, actions, validations, `ncs.resource_manager`, and nano-service callbacks — note that wiring automatic nano-service re-deploy into ordinary server commits is still pending, see [`CHANGELOG.md`](CHANGELOG.md)); NETCONF NED packages loaded side-by-side in multiple versions by `ned-id`; coordinated mixed commits; fault-isolated package loading (a broken package is quarantined without blocking server startup).
+- **Supported today:** project-authored minimal compatibility YANG interface declarations; services anywhere in the tree (including `augment /ncs:services`); XML templates and XPath functions (`tags`, `foreach`/`when`, `insert`/`guard`, `for`, `copy-tree`, macros, `if-ned-id`); the Python `ncs` API (`maagic`, `maapi` with `shared_*`, templates, actions, validations, `ncs.resource_manager`, and reactive nano-service callbacks); NETCONF NED packages loaded side-by-side in multiple versions by `ned-id`; coordinated mixed commits; fault-isolated package loading (a broken package is quarantined without blocking server startup).
 - **Out of scope:** Java-based CLI/generic NEDs, `migrate` between NED versions, CDB subscribers, and cross-engine commit-queue pairing.
 </details>
 
