@@ -245,8 +245,10 @@ pub enum CliCommand {
     },
     /// `abort`.
     Abandon,
-    /// `rollback configuration <n>`.
+    /// `rollback configuration <n>` (relative index from newest commit: `0` = latest, `1` = previous).
     Back(CommitNumber),
+    /// `rollback configuration id <commit-id>` (explicit commit number from `show commit list`).
+    BackById(CommitNumber),
     /// `top`.
     Root,
     /// `up`.
@@ -296,6 +298,7 @@ impl std::fmt::Debug for CliCommand {
             }
             CliCommand::Abandon => f.write_str("Abandon"),
             CliCommand::Back(version) => write!(f, "Back({version:?})"),
+            CliCommand::BackById(version) => write!(f, "BackById({version:?})"),
             CliCommand::Root => f.write_str("Root"),
             CliCommand::Mount => f.write_str("Up"),
             CliCommand::Exit => f.write_str("Exit"),
@@ -650,7 +653,18 @@ fn parse_internal(
                 return word(2)
                     .parse::<u64>()
                     .map(|n| CliCommand::Back(CommitNumber(n)))
-                    .map_err(|_| error(ts[2].start, "invalid commit number", vec![]));
+                    .map_err(|_| error(ts[2].start, "invalid rollback index", vec![]));
+            }
+            "rollback"
+                if !target_show
+                    && word(1) == "configuration"
+                    && word(2) == "id"
+                    && ts.len() == 4 =>
+            {
+                return word(3)
+                    .parse::<u64>()
+                    .map(|n| CliCommand::BackById(CommitNumber(n)))
+                    .map_err(|_| error(ts[3].start, "invalid commit id", vec![]));
             }
             "show" if !target_show => {
                 return parse_show(
@@ -1359,11 +1373,34 @@ pub fn complete_now(
                 "rollback command",
                 ProposalKind::Command,
             ),
-            2 if complete[1].text == "configuration" && path_prefix.is_empty() => vec![Proposal {
-                text: "<commit-number>".to_owned(),
-                help: Some("Number of commits to roll back".to_owned()),
-                kind: ProposalKind::DataValue,
-            }],
+            2 if complete[1].text == "configuration" => {
+                let mut props = Vec::new();
+                if path_prefix.is_empty() {
+                    props.push(Proposal {
+                        text: "<rollback-index>".to_owned(),
+                        help: Some("Relative rollback index (0 = latest, 1 = previous)".to_owned()),
+                        kind: ProposalKind::DataValue,
+                    });
+                }
+                if "id".starts_with(&path_prefix) {
+                    props.push(Proposal {
+                        text: "id".to_owned(),
+                        help: Some("Roll back to an explicit commit number".to_owned()),
+                        kind: ProposalKind::Command,
+                    });
+                }
+                props
+            }
+            3 if complete[1].text == "configuration"
+                && complete[2].text == "id"
+                && path_prefix.is_empty() =>
+            {
+                vec![Proposal {
+                    text: "<commit-id>".to_owned(),
+                    help: Some("Commit number from show commit list".to_owned()),
+                    kind: ProposalKind::DataValue,
+                }]
+            }
             _ => vec![],
         };
     }
@@ -4253,11 +4290,15 @@ mod tests {
         assert!(names("commit check ", &cfg()).is_empty());
         assert!(names("commit and-quit ", &cfg()).is_empty());
 
-        // `rollback configuration <n>`
+        // `rollback configuration <n>` and `rollback configuration id <commit-id>`
         assert_eq!(names("rollback ", &cfg()), vec!["configuration"]);
         assert_eq!(
             names("rollback configuration ", &cfg()),
-            vec!["<commit-number>"]
+            vec!["<rollback-index>", "id"]
+        );
+        assert_eq!(
+            names("rollback configuration id ", &cfg()),
+            vec!["<commit-id>"]
         );
 
         // `do ...`
