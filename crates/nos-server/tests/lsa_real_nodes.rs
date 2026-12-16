@@ -1709,3 +1709,250 @@ async fn the_sros_location_service_reaches_the_device_through_the_lower_node() {
     w.low_b.stop().await;
     sros.stop().await;
 }
+
+// Multi-layer LSA (`top` -> `middle` -> `lower` -> `sim`): verifies recursive `commit-queued`,
+// `queue-item-status`, `lsa-devices-action` (`check-sync` all & targeted device), and
+// `queue-item-rollback` across three real `nos-server` layers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_layer_top_middle_lower_end_to_end() {
+    use nos_devices::lsa_sync::LowerSyncClient;
+    use std::time::Instant;
+
+    let number = NEXT_FOLDER.fetch_add(1, Ordering::SeqCst);
+    let folder =
+        std::env::temp_dir().join(format!("nos-lsa-3layer-{}-{number}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let profiles = write_profiles(&folder);
+
+    // Layer 3 (leaf): lower node managing `sim-a1`.
+    let mut lower = Lower::start_with(&folder, &profiles, "low-a", &[("sim-a1", false)]).await;
+
+    // Layer 2 (intermediate): `LsaRole::Middle` node serving `nos-lsa` northbound while
+    // dispatching downward to `low-a` via its own `lsa.map` and `TopWiring`.
+    let (mid_server, mid_core) =
+        open_node(&folder.join("mid-1"), profiles.clone(), "packages-top").await;
+    declare_and_sync(&mid_core, &lower.name, lower.port(), "nos-lower")
+        .await
+        .unwrap_or_else(|e| panic!("middle declare lower: {e}"));
+    let mid_map = folder.join("lsa-mid.yaml");
+    std::fs::write(
+        &mid_map,
+        format!(
+            "lower_nodes:\n  - name: {}\n    cluster: cluster-low-a\n    service_models:\n      - \"example-rfs-*\"\n    devices:\n      - prefix: \"sim-a\"\n",
+            lower.name
+        ),
+    )
+    .expect("mid map");
+    let mid_cfg = LsaConfig {
+        role: LsaRole::Middle,
+        map: Some(mid_map),
+        connect_timeout_s: 10,
+        request_timeout_s: 30,
+        poll_interval_ms: 50,
+        deep_by_default: false,
+    };
+    let mid_settings = LsaSettings {
+        poll_interval: Duration::from_millis(50),
+        ..LsaSettings::default()
+    };
+    let mid_wiring = TopWiring::open(
+        &mid_cfg,
+        mid_server.clone(),
+        mid_server.shared_store(),
+        mid_settings,
+        None,
+    )
+    .expect("middle wiring");
+    mid_server.attach_lsa_top(Arc::clone(&mid_wiring));
+    mid_wiring.start_queue().await.expect("middle queue");
+    let mid_ssh = ConfigSsh::new_value(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        vec![write_host_key(&folder.join("mid-1"))],
+    );
+    let mid_listener = nos_north::netconf_server::start(&mid_ssh, context_of(&mid_core))
+        .await
+        .expect("middle netconf listener");
+    let mid_port = mid_listener.local_address().port();
+
+    // Layer 1 (top): `LsaRole::Top` node mounting `mid-1` as a `nos-lower` child node.
+    // Its `nos-lower` profile imports the intermediate CFS models served by `mid-1`.
+    let profiles_top = write_profiles(&folder.join("top-profiles"));
+    let top_lower_profile = LOWER_PROFILE
+        .replace("example-rfs-*", "example-cfs-*")
+        .replace("urn:example:rfs-vlan", "urn:example:cfs-vlan")
+        .replace("vlan-rfs", "vlan-cfs");
+    std::fs::write(
+        profiles_top.join("nos-lower").join("profil.yaml"),
+        top_lower_profile,
+    )
+    .expect("top nos-lower profile");
+    let (top_server, top_core) = open_node(&folder.join("top"), profiles_top, "packages-top").await;
+    declare_and_sync(&top_core, "mid-1", mid_port, "nos-lower")
+        .await
+        .unwrap_or_else(|e| panic!("top declare middle: {e}"));
+    let top_map = folder.join("lsa-top.yaml");
+    std::fs::write(
+        &top_map,
+        "lower_nodes:\n  - name: mid-1\n    cluster: cluster-mid-1\n    service_models:\n      - \"example-cfs-*\"\n    devices:\n      - prefix: \"sim-a\"\n",
+    )
+    .expect("top map");
+    let top_cfg = LsaConfig {
+        role: LsaRole::Top,
+        map: Some(top_map),
+        connect_timeout_s: 10,
+        request_timeout_s: 45,
+        poll_interval_ms: 50,
+        deep_by_default: false,
+    };
+    let top_settings = LsaSettings {
+        poll_interval: Duration::from_millis(50),
+        ..LsaSettings::default()
+    };
+    let top_wiring = TopWiring::open(
+        &top_cfg,
+        top_server.clone(),
+        top_server.shared_store(),
+        top_settings,
+        None,
+    )
+    .expect("top wiring");
+    top_server.attach_lsa_top(Arc::clone(&top_wiring));
+    top_wiring.start_queue().await.expect("top queue");
+
+    // 1. Recursive `lsa-devices-action` (`check-sync`) from `top` -> `mid-1` -> `low-a` -> `sim-a1`
+    //    both for all devices (`&[]`) and for a specific leaf device (`sim-a1`) plus unplaced device.
+    let mid_id = nos_devices::lsa::LowerNodeId::new("mid-1").expect("mid id");
+    let all_check = top_wiring
+        .client()
+        .devices_action(
+            &mid_id,
+            nos_devices::lsa_sync::LowerDeviceActionKind::CheckSync,
+            &[],
+        )
+        .await
+        .expect("3-layer check-sync all");
+    assert!(
+        all_check
+            .iter()
+            .any(|r| r.device == "sim-a1"
+                && r.status == nos_devices::lsa_sync::LowerSyncStatus::InSync),
+        "expected sim-a1 in-sync through middle layer: {all_check:?}"
+    );
+    let one_check = top_wiring
+        .client()
+        .devices_action(
+            &mid_id,
+            nos_devices::lsa_sync::LowerDeviceActionKind::CheckSync,
+            &["sim-a1".to_owned(), "unknown-dev".to_owned()],
+        )
+        .await
+        .expect("3-layer check-sync targeted");
+    assert!(
+        one_check
+            .iter()
+            .any(|r| r.device == "sim-a1"
+                && r.status == nos_devices::lsa_sync::LowerSyncStatus::InSync),
+        "{one_check:?}"
+    );
+    assert!(
+        one_check.iter().any(|r| r.device == "unknown-dev"
+            && r.status == nos_devices::lsa_sync::LowerSyncStatus::Unknown),
+        "{one_check:?}"
+    );
+
+    // 2. Recursive `commit-queued` + `queue-item-status` across 3 layers (`top` -> `mid-1` -> `low-a` -> `sim-a1`).
+    let top_session = InfoSession {
+        id: 9,
+        identity: session_identity(9),
+        opened_at: Timestamp(0),
+        rpc_received: 0,
+        rpc_in_error: 0,
+    };
+    let top_ops = OperationsNetconf::new_items(context_of(&top_core));
+    let cfs_payload = cfs("l3", 300, &[("sim-a1", "eth0")]);
+    let cfs_edit = format!(
+        "<rpc xmlns=\"{BASE_NS}\" message-id=\"1\"><edit-config><target><candidate/></target><config><devices xmlns=\"urn:nos:devices\"><device><name>mid-1</name><config>{cfs_payload}</config></device></devices></config></edit-config></rpc>"
+    );
+    let edit_reply = top_ops.process_rpc(cfs_edit.as_bytes(), &top_session).await;
+    let edit_xml = String::from_utf8_lossy(&edit_reply.xml);
+    assert!(!edit_xml.contains("rpc-error"), "top edit: {edit_xml}");
+
+    let commit_rpc = format!(
+        "<rpc xmlns=\"{BASE_NS}\" message-id=\"2\"><commit-queued xmlns=\"{LSA_NS}\"/></rpc>"
+    );
+    let commit_reply = top_ops
+        .process_rpc(commit_rpc.as_bytes(), &top_session)
+        .await;
+    let commit_xml = String::from_utf8_lossy(&commit_reply.xml);
+    assert!(
+        !commit_xml.contains("rpc-error"),
+        "top commit-queued: {commit_xml}"
+    );
+    let item_id = between(&commit_xml, "<item-id", "</item-id>")
+        .unwrap_or_else(|| panic!("no item-id in {commit_xml}"));
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut final_status = String::new();
+    while Instant::now() < deadline {
+        let status_rpc = format!(
+            "<rpc xmlns=\"{BASE_NS}\" message-id=\"3\"><queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item_id}</item-id></queue-item-status></rpc>"
+        );
+        let st = top_ops
+            .process_rpc(status_rpc.as_bytes(), &top_session)
+            .await;
+        final_status = String::from_utf8_lossy(&st.xml).into_owned();
+        if final_status.contains(">completed<") || final_status.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    assert!(
+        final_status.contains(">completed<"),
+        "3-layer commit-queued should complete: {final_status}"
+    );
+    let sim_running = format!("{:?}", lower.sim.config(Datastore::Running));
+    assert!(
+        sim_running.contains("300"),
+        "config must reach leaf simulator through 3 layers: {sim_running}"
+    );
+
+    // 3. Recursive `queue-item-rollback` across all 3 layers.
+    let rb_rpc = format!(
+        "<rpc xmlns=\"{BASE_NS}\" message-id=\"4\"><queue-item-rollback xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{item_id}</item-id></queue-item-rollback></rpc>"
+    );
+    let rb_reply = top_ops.process_rpc(rb_rpc.as_bytes(), &top_session).await;
+    let rb_xml = String::from_utf8_lossy(&rb_reply.xml);
+    assert!(!rb_xml.contains("rpc-error"), "3-layer rollback: {rb_xml}");
+    let rb_item = between(&rb_xml, "<item-id", "</item-id>")
+        .unwrap_or_else(|| panic!("no rollback item-id in {rb_xml}"));
+    let rb_deadline = Instant::now() + Duration::from_secs(15);
+    let mut rb_status = String::new();
+    while Instant::now() < rb_deadline {
+        let status_rpc = format!(
+            "<rpc xmlns=\"{BASE_NS}\" message-id=\"5\"><queue-item-status xmlns=\"{LSA_NS}\"><item-id xmlns=\"{LSA_NS}\">{rb_item}</item-id></queue-item-status></rpc>"
+        );
+        let st = top_ops
+            .process_rpc(status_rpc.as_bytes(), &top_session)
+            .await;
+        rb_status = String::from_utf8_lossy(&st.xml).into_owned();
+        if rb_status.contains(">completed<") || rb_status.contains(">failed<") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    assert!(
+        rb_status.contains(">completed<"),
+        "3-layer rollback should complete: {rb_status}"
+    );
+    let sim_after_rb = format!("{:?}", lower.sim.config(Datastore::Running));
+    assert!(
+        !sim_after_rb.contains("300"),
+        "3-layer rollback must undo leaf simulator config: {sim_after_rb}"
+    );
+
+    let _ = top_server.detach_lsa_top();
+    let _ = mid_server.detach_lsa_top();
+    mid_listener.stop().await;
+    lower.stop().await;
+    let _ = std::fs::remove_dir_all(&folder);
+}

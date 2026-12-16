@@ -823,13 +823,13 @@ impl TopWiring {
         top_cluster: Option<&str>,
         queue_client: Option<Arc<dyn LowerQueueClient>>,
     ) -> Result<Arc<Self>> {
-        if config.role != LsaRole::Top {
+        if !config.role.has_top_wiring() {
             bail!("lsa: the lower role has no top wiring");
         }
         let map_path = config
             .map
             .clone()
-            .context("lsa.map is required with the top role")?;
+            .context("lsa.map is required with the top or middle role")?;
         let map = LowerNodeMap::from_yaml(&read_map_text(&map_path)?)
             .with_context(|| format!("lsa.map: invalid map {}", map_path.display()))?;
         let inventory = targets
@@ -872,6 +872,11 @@ impl TopWiring {
         }))
     }
 
+    /// Configured LSA role of this wiring (`Top` or `Middle`).
+    pub fn role(&self) -> LsaRole {
+        self.config.role
+    }
+
     /// Snapshot of the active map.
     pub fn map(&self) -> LowerNodeMap {
         self.map.current()
@@ -912,6 +917,73 @@ impl TopWiring {
     /// The NETCONF client of the lower nodes.
     pub fn client(&self) -> &NetconfLowerClient {
         &self.client
+    }
+
+    /// Forwards an `lsa-devices-action` RPC recursively to child nodes in `lsa.map` (used by
+    /// `middle` and `top` nodes in multi-layer LSA hierarchies).
+    pub async fn forward_devices_action(
+        &self,
+        action: LowerDeviceActionKind,
+        devices: &[String],
+    ) -> Vec<LowerDeviceActionResult> {
+        let map = self.map();
+        let mut results = Vec::new();
+        if devices.is_empty() {
+            for entry in map.nodes() {
+                match self.client.devices_action(&entry.id, action, &[]).await {
+                    Ok(child_results) => results.extend(child_results),
+                    Err(failure) => results.push(LowerDeviceActionResult {
+                        device: entry.id.as_str().to_owned(),
+                        status: LowerSyncStatus::Unknown,
+                        diff_text: None,
+                        reason: Some(failure.into_sync_error(&entry.id).to_string()),
+                    }),
+                }
+            }
+            return results;
+        }
+        let mut by_node: std::collections::BTreeMap<LowerNodeId, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for name in devices {
+            if let Some(entry) = map
+                .nodes()
+                .iter()
+                .find(|e| e.id.as_str() == name || e.inventory_device.as_str() == name)
+            {
+                by_node.entry(entry.id.clone()).or_default();
+                continue;
+            }
+            match DeviceId::new(name)
+                .ok()
+                .and_then(|dev| map.group_by_lower_node(&[dev]).ok())
+                .and_then(|mut placements| placements.pop())
+            {
+                Some(placement) => {
+                    by_node
+                        .entry(placement.lower_node)
+                        .or_default()
+                        .push(name.clone());
+                }
+                None => results.push(LowerDeviceActionResult {
+                    device: name.clone(),
+                    status: LowerSyncStatus::Unknown,
+                    diff_text: None,
+                    reason: Some("device not placed in lsa.map".to_owned()),
+                }),
+            }
+        }
+        for (node_id, batch) in by_node {
+            match self.client.devices_action(&node_id, action, &batch).await {
+                Ok(child_results) => results.extend(child_results),
+                Err(failure) => results.push(LowerDeviceActionResult {
+                    device: node_id.as_str().to_owned(),
+                    status: LowerSyncStatus::Unknown,
+                    diff_text: None,
+                    reason: Some(failure.into_sync_error(&node_id).to_string()),
+                }),
+            }
+        }
+        results
     }
 
     /// `true` when an element of the queue holds the lower node (operator lock or `stop`).
