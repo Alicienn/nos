@@ -835,7 +835,7 @@ async fn part_adapter_without_rollback_is_best_effort_and_refuses_revert() -> R 
 #[tokio::test]
 async fn part_guarantee_mapping_table() -> R {
     let table = [
-        (true, RollbackStrategy::None, Guarantee::TwoPhase),
+        (true, RollbackStrategy::None, Guarantee::BestEffort),
         (true, RollbackStrategy::Native, Guarantee::TwoPhase),
         (true, RollbackStrategy::InverseCommands, Guarantee::TwoPhase),
         (true, RollbackStrategy::SnapshotRestore, Guarantee::TwoPhase),

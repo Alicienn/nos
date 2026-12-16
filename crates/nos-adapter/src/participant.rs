@@ -29,6 +29,10 @@ use crate::errors::{AdapterEffect, AdapterError};
 
 /// Derives the transactional [`Guarantee`] from an adapter's declared [`Capabilities`].
 ///
+/// An adapter without a rollback strategy (`RollbackStrategy::None`) is always
+/// classified as [`Guarantee::BestEffort`], even when `atomic_commit` is `true`,
+/// because a coordinator cannot undo its committed changes if a later participant fails.
+///
 /// ```
 /// use nos_adapter::backend::{Capabilities, FingerprintKind, Guarantee, RollbackStrategy};
 /// use nos_adapter::participant::guarantee_of;
@@ -49,13 +53,13 @@ use crate::errors::{AdapterEffect, AdapterError};
 ///     native_plan_language: "cli".to_owned(),
 ///     settings_schema_json: "{}".to_owned(),
 /// };
-/// let _g: Guarantee = guarantee_of(&caps);
+/// assert_eq!(guarantee_of(&caps), Guarantee::BestEffort);
 /// ```
 pub fn guarantee_of(caps: &Capabilities) -> Guarantee {
-    if caps.atomic_commit {
-        Guarantee::TwoPhase
-    } else if caps.rollback == RollbackStrategy::None {
+    if caps.rollback == RollbackStrategy::None {
         Guarantee::BestEffort
+    } else if caps.atomic_commit {
+        Guarantee::TwoPhase
     } else {
         Guarantee::Revertible(caps.rollback)
     }
