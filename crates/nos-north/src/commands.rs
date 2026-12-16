@@ -468,7 +468,9 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
         return Err(usage());
     };
     match root {
-        "show" if args == ["show", "devices", "commit-queue"] => {
+        "show"
+            if args == ["show", "devices", "commit-queue"] || args == ["show", "commit-queue"] =>
+        {
             Ok(CommandJ8::QueueList(QueueFilter::default()))
         }
         "devices" if args.get(1).is_some_and(|arg| arg == "commit-queue") => {
@@ -509,7 +511,7 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
             }
         }
         "help" | "--help" | "-h" if args.len() == 1 => Ok(CommandJ8::Help),
-        "queue" => {
+        "queue" | "commit-queue" => {
             let Some(action) = args.get(1).map(String::as_str) else {
                 return Err(usage());
             };
@@ -11943,5 +11945,41 @@ pub async fn execute_onboarding_resolved<
                 Err(e) => failure(errors, e),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod j8_alias_tests {
+    use super::{CommandJ8, parse_arguments_j8};
+    use nos_txn::commit_queue::IdElement;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parse_arguments_j8_accepts_commit_queue_and_show_commit_queue_aliases() {
+        assert!(matches!(
+            parse_arguments_j8(&args(&["show", "commit-queue"])),
+            Ok(CommandJ8::QueueList(_))
+        ));
+        assert!(matches!(
+            parse_arguments_j8(&args(&["show", "devices", "commit-queue"])),
+            Ok(CommandJ8::QueueList(_))
+        ));
+        assert!(parse_arguments_j8(&args(&["show", "running-config"])).is_err());
+        assert!(matches!(
+            parse_arguments_j8(&args(&["commit-queue", "list"])),
+            Ok(CommandJ8::QueueList(_))
+        ));
+        assert!(matches!(
+            parse_arguments_j8(&args(&["commit-queue", "unlock", "7"])),
+            Ok(CommandJ8::QueueUnlock(IdElement(7)))
+        ));
+        assert!(matches!(
+            parse_arguments_j8(&args(&["help"])),
+            Ok(CommandJ8::Help)
+        ));
+        assert!(parse_arguments_j8(&args(&["help", "extra"])).is_err());
     }
 }
