@@ -916,4 +916,108 @@ async fn ordinary_commit_advances_waiting_nano_service_plan_and_drains_side_effe
         after_plan.contains("tailf-ncs:ready") && after_plan.contains("create-reached"),
         "ordinary commit should advance nano plan and drain post-actions:\n{after_plan}"
     );
+
+    // 4. A subsequent ordinary commit on the same server must also trigger reactive advancement
+    //    (proving the re-entrancy guard is properly released after the first reactive pass).
+    let create_second = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:ncs="http://tail-f.com/ns/ncs"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <ncs:services>
+                    <vn:vm-svc><vn:name>reactive-2</vn:name><vn:flavor>small</vn:flavor></vn:vm-svc>
+                  </ncs:services>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode second nano create edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(create_second),
+            }],
+        )
+        .await,
+        "modify second nano candidate",
+    );
+    let create_plan_2 = ok(
+        core.prepare_candidate_plan(&identity).await,
+        "prepare second nano create plan",
+    );
+    ok(
+        core.apply_plan(
+            &identity,
+            &create_plan_2,
+            &nos_north::tls::NorthCommitOptions {
+                message: "create second waiting nano service".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+                commit_queue: None,
+            },
+        )
+        .await,
+        "apply second nano create",
+    );
+    let alloc_second = ok(
+        nos_data::codec_xml::decoder_edition_xml(
+            &schema_server,
+            br#"<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+                      xmlns:vn="urn:test:server-vm-nano">
+                  <vn:allocations>
+                    <vn:entry><vn:name>reactive-2</vn:name><vn:ip>10.9.9.2</vn:ip></vn:entry>
+                  </vn:allocations>
+                </data>"#,
+            &DecodingOptions::default(),
+        ),
+        "decode second allocation edition",
+    );
+    ok(
+        core.modify_candidate(
+            &identity,
+            vec![nos_north::tls::NorthboundModification {
+                device: None,
+                target: nos_txn::plan::ModificationTarget::Edition(alloc_second),
+            }],
+        )
+        .await,
+        "modify second allocation candidate",
+    );
+    let alloc_plan_2 = ok(
+        core.prepare_candidate_plan(&identity).await,
+        "prepare second allocation plan",
+    );
+    ok(
+        core.apply_plan(
+            &identity,
+            &alloc_plan_2,
+            &nos_north::tls::NorthCommitOptions {
+                message: "satisfy second nano precondition".to_owned(),
+                without_effect: false,
+                confirmed: None,
+                comment: None,
+                label: None,
+                commit_queue: None,
+            },
+        )
+        .await,
+        "apply second allocation commit",
+    );
+    let inst_2 = IdInstance::from_path(&ok(
+        DataPath::parse("/tailf-ncs:services/vm-nano:vm-svc[name='reactive-2']"),
+        "reactive-2 path",
+    ));
+    let after_plan_2 = some(
+        server.show_nano_plan(&inst_2, "vm-svc", "reactive-2"),
+        "second plan after ordinary commit",
+    );
+    assert!(
+        after_plan_2.contains("tailf-ncs:ready") && after_plan_2.contains("create-reached"),
+        "second ordinary commit should also advance nano plan:\n{after_plan_2}"
+    );
 }

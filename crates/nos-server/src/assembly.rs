@@ -12371,8 +12371,7 @@ impl Server {
 
         let active_instances = match self.with_nano_engine(|engine| {
             let active = engine.active_instances();
-            let has_zombies = !engine.zombies().is_empty();
-            if active.is_empty() && !has_zombies {
+            if active.is_empty() && engine.zombies().is_empty() {
                 None
             } else {
                 Some(active)
@@ -12393,8 +12392,7 @@ impl Server {
 
         let difference = if before.schema().fingerprint() == after.schema().fingerprint() {
             match nos_data::diff::diff(before, after) {
-                Ok(diff) if !diff.is_empty() => Some(diff),
-                Ok(_) => None,
+                Ok(diff) => Some(diff),
                 Err(error) => {
                     tracing::warn!(%error, "nano-service reactive diff failed");
                     return;
