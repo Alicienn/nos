@@ -2827,7 +2827,11 @@ module ex {
         );
 
         // 2. `login` with `Authorization: Bearer <jwt>` issues a `sessionid` cookie capped at `jwt.exp`!
-        let short_jwt = make_synthetic_jwt(now_sec + 1);
+        let short_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_secs();
+        let short_jwt = make_synthetic_jwt(short_now + 2);
         let short_ctx = ListenersContext::new(
             Arc::clone(&core) as Arc<dyn Core>,
             Arc::new(BearerTestAuth {
@@ -2865,8 +2869,8 @@ module ex {
             .expect("sessionid")
             .to_owned();
 
-        // Wait past `jwt.exp` (now_sec + 1) -> cookie session must expire automatically!
-        tokio::time::sleep(Duration::from_millis(1250)).await;
+        // Wait past `jwt.exp` (short_now + 2) -> cookie session must expire automatically!
+        tokio::time::sleep(Duration::from_millis(2200)).await;
         let after_exp_req = HttpRequest {
             method: "POST".to_owned(),
             path: "/jsonrpc".to_owned(),
