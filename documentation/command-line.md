@@ -140,7 +140,9 @@ nos-server transaction plan \
 |---|---|
 | `history [--device <id>] [--since <instant>] [--until <instant>] [--author <name>] [--path <path>] [--limit <n>] [--markers]` | List the changes |
 | `history <number> [--device <id>]` | Detail of one change |
-| `rollback <number> [--device <id>]... [--plan] [--message <text>] [--author <name>]` | Restore an earlier version. `--plan` shows without applying |
+| `rollback <commit-id> [--device <id>]... [--plan] [--message <text>] [--author <name>]` | Restore an earlier commit by its commit number (`Number` in `history`). `--plan` shows without applying |
+
+In the interactive SSH CLI (`configure` mode), `show configuration commit list` displays both the relative `Index` (`0` = latest, `1` = previous, …) and the commit `Number`: use `rollback configuration <index>` for a relative rollback (NSO-compatible) or `rollback configuration id <commit-id>` to target a specific commit number directly.
 
 ## Services
 

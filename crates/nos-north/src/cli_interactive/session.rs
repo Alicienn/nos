@@ -497,7 +497,7 @@ fn help_text_for_mode(mode: ModeCli) -> String {
             "  do <operational-command>, terminal length <0..512>\r\n",
             "  set, no, load merge terminal, load replace terminal\r\n",
             "  validate, commit [comment <text>] [label <tag>] [dry-run [outformat cli|native|xml]]\r\n",
-            "  rebase, rollback configuration <n>, revert, abort\r\n",
+            "  rebase, rollback configuration <n> | id <commit>, revert, abort\r\n",
             "  top, up, end, exit, help\r\n",
         )
         .to_owned(),
@@ -4099,6 +4099,7 @@ impl SessionCli {
                 )
             }
             Ok(CliCommand::Back(steps)) => self.rollback_configuration(steps.0).await,
+            Ok(CliCommand::BackById(target)) => self.rollback_configuration_by_id(target).await,
             Ok(CliCommand::Action { target, arguments }) => {
                 self.execute_cli_action(target, arguments).await
             }
@@ -5949,6 +5950,32 @@ impl SessionCli {
             );
         };
         let target = commit.number_value;
+        match core.rollback_candidate(&self.info.identity, target).await {
+            Ok(()) => {
+                self.candidate_modified
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (
+                    format!(
+                        "Rollback to commit {target} prepared (index {count}); commit to apply it.\r\n"
+                    ),
+                    false,
+                )
+            }
+            Err(e) => (format!("Error: {}\r\n", rendered_error(&e)), false),
+        }
+    }
+
+    /// `rollback configuration id <commit-id>`: loads the configuration of the explicit commit
+    /// number into the candidate; `commit` then applies it.
+    async fn rollback_configuration_by_id(
+        &self,
+        target: nos_store::engine::CommitNumber,
+    ) -> (String, bool) {
+        let core = &self.listeners_context.core;
+        let root = crate::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+        if let Err(e) = core.authorize_may_write(&self.info.identity, &root) {
+            return (format!("Error: {}\r\n", rendered_error(&e)), false);
+        }
         match core.rollback_candidate(&self.info.identity, target).await {
             Ok(()) => {
                 self.candidate_modified
@@ -9727,8 +9754,16 @@ module dev-cfg {
 
             // 14.c: `rollback configuration 1` skips markers (6, 4, 3) and rolls back to user commit #2!
             let (rb, _) = run_cmd(&mut s, "rollback configuration 1").await;
-            assert!(rb.contains("Rollback to commit 2 prepared"), "{rb:?}");
+            assert!(
+                rb.contains("Rollback to commit 2 prepared (index 1)"),
+                "{rb:?}"
+            );
             assert_eq!(core.g().rolled_back_to, Some(CommitNumber(2)));
+
+            // `rollback configuration id <commit>` targets an explicit commit number directly.
+            let (rb_id, _) = run_cmd(&mut s, "rollback configuration id 5").await;
+            assert!(rb_id.contains("Rollback to commit 5 prepared"), "{rb_id:?}");
+            assert_eq!(core.g().rolled_back_to, Some(CommitNumber(5)));
 
             // 20.e: deduplicated `kickers` in `known_block_roots` at root + submode `config-services` error
             let (root_err, _) = run_cmd(&mut s, "bof {}").await;

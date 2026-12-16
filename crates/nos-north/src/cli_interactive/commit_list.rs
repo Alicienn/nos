@@ -153,11 +153,13 @@ pub fn render(commits: &[CommitSummary]) -> String {
     if commits.is_empty() {
         return "No commit.\r\n".to_owned();
     }
-    let rows: Vec<[String; 5]> = commits
+    let rows: Vec<[String; 6]> = commits
         .iter()
-        .map(|commit| {
+        .enumerate()
+        .map(|(index, commit)| {
             let (comment, label) = split_message(&commit.message);
             [
+                index.to_string(),
                 commit.number_value.0.to_string(),
                 format_time(commit.timestamp.0),
                 printable(&commit.author),
@@ -166,14 +168,21 @@ pub fn render(commits: &[CommitSummary]) -> String {
             ]
         })
         .collect();
-    let titles = ["Number", "Date (UTC)", "Author", "Label", "Comment"];
+    let titles = [
+        "Index",
+        "Number",
+        "Date (UTC)",
+        "Author",
+        "Label",
+        "Comment",
+    ];
     let mut widths = titles.map(|t| t.chars().count());
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
         }
     }
-    let line = |cells: &[String; 5]| {
+    let line = |cells: &[String; 6]| {
         let mut out = String::new();
         for (index, cell) in cells.iter().enumerate() {
             if index + 1 == cells.len() {
@@ -234,6 +243,11 @@ mod tests {
             !rendered.contains("??"),
             "no control artifacts: {rendered:?}"
         );
+        assert!(
+            rendered.starts_with("Index  Number"),
+            "Index and Number columns should lead the table: {rendered:?}"
+        );
+        assert!(rendered.contains("0      3"), "{rendered:?}");
         assert!(rendered.contains("ticket-42"), "{rendered:?}");
         assert!(rendered.contains("add vlan"), "{rendered:?}");
     }
