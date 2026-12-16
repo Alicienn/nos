@@ -2079,10 +2079,7 @@ impl ServerCore {
             "service-undeploy" => {
                 let dry_run = super::operation_values(entry, "dry-run")
                     .first()
-                    .is_some_and(|v| {
-                        matches!(v, DataValue::Boolean(true) | DataValue::Empty)
-                            || v.canonical_form() == "true"
-                    });
+                    .is_some_and(|v| matches!(v, DataValue::Boolean(true) | DataValue::Empty));
                 let res = self
                     .manage_internal_service(
                         identity,
