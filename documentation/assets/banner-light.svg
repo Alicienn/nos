@@ -50,7 +50,7 @@
     <text x="242" y="30" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0369a1">nos-server</text>
 
     <rect x="316" y="13" width="166" height="26" rx="13" fill="#d1fae5" stroke="#059669" stroke-opacity="0.45" stroke-width="1"/>
-    <text x="399" y="30" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#047857">Apache-2.0 · Safe Rust</text>
+    <text x="399" y="30" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#047857">Apache-2.0 · Rust / Linux</text>
   </g>
 
   <!-- Subtitle -->
@@ -75,7 +75,7 @@
 
     <rect x="562" y="0" width="260" height="88" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
     <text x="582" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="26" font-weight="800" fill="#059669">&lt; 5 s</text>
-    <text x="582" y="57" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#0f172a">OpenRaft mTLS HA Failover</text>
+    <text x="582" y="57" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#0f172a">OpenRaft HA Target</text>
     <text x="582" y="75" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#64748b">3-5 voters · term-fenced commits</text>
 
     <rect x="843" y="0" width="261" height="88" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
