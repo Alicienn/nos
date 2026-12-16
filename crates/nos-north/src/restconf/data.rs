@@ -6704,6 +6704,104 @@ mod tests {
             "unexpected XML CLI dry-run body: {cli_xml_body}"
         );
 
+        // 1d. XML request body with explicit `Accept: application/yang-data+json` yields JSON,
+        //     while `Accept: */*` falls back to the XML request format.
+        let mut req_xml_body_json_acc = test_request(
+            HttpMethod::Put,
+            "/restconf/data/ex-rest:top/keep?dry-run=xml",
+            Some("application/yang-data+xml"),
+            br#"<keep xmlns="urn:ex:rest">v1</keep>"#,
+        );
+        req_xml_body_json_acc
+            .in_headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
+        req_xml_body_json_acc
+            .in_headers
+            .push(("Accept".into(), "application/yang-data+json".into()));
+        let r_json_override = process(&context, &req_xml_body_json_acc).await;
+        assert_eq!(r_json_override.status, 200);
+        assert!(
+            r_json_override
+                .in_headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("content-type")
+                    && v == "application/yang-data+json")
+        );
+
+        let mut req_xml_body_any_acc = test_request(
+            HttpMethod::Put,
+            "/restconf/data/ex-rest:top/keep?dry-run=xml",
+            Some("application/yang-data+xml"),
+            br#"<keep xmlns="urn:ex:rest">v1</keep>"#,
+        );
+        req_xml_body_any_acc
+            .in_headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
+        req_xml_body_any_acc
+            .in_headers
+            .push(("Accept".into(), "*/*".into()));
+        let r_xml_fallback = process(&context, &req_xml_body_any_acc).await;
+        assert_eq!(r_xml_fallback.status, 200);
+        assert!(r_xml_fallback.in_headers.iter().any(
+            |(k, v)| k.eq_ignore_ascii_case("content-type") && v == "application/yang-data+xml"
+        ));
+        assert!(
+            String::from_utf8_lossy(&r_xml_fallback.body).contains("<dry-run-result><xml>"),
+            "fallback XML dry-run should use <xml> tag"
+        );
+
+        // 1e. Fallback path when `preview_plan` returns `None` (`?dry-run=xml` wraps in `<config>`).
+        let core_no_preview = std::sync::Arc::new(Lot3TestCore {
+            schema: schema.clone(),
+            running: std::sync::Mutex::new(nos_data::tree::DataTree::new(schema.clone())),
+            denied_paths: Vec::new(),
+            preview_devices: None,
+            apply_error: std::sync::Mutex::new(None),
+            call_order: std::sync::Mutex::new(Vec::new()),
+        });
+        let ctx_no_preview = crate::tls::ListenersContext::new(
+            core_no_preview,
+            std::sync::Arc::new(TestAuthenticator),
+            crate::tls::ListenerLimits::default(),
+        );
+        let r_fb_xml = process(
+            &ctx_no_preview,
+            &test_request(
+                HttpMethod::Put,
+                "/restconf/data/ex-rest:top/keep?dry-run=xml",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:keep":"v1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r_fb_xml.status, 200);
+        let j_fb_xml: serde_json::Value =
+            serde_json::from_slice(&r_fb_xml.body).expect("fallback xml JSON");
+        assert!(
+            j_fb_xml["dry-run-result"]["xml"]["device"][0]["data"]
+                .as_str()
+                .is_some_and(|d| d.contains("<config"))
+        );
+        let r_fb_nat = process(
+            &ctx_no_preview,
+            &test_request(
+                HttpMethod::Put,
+                "/restconf/data/ex-rest:top/keep?dry-run=native",
+                Some("application/yang-data+json"),
+                br#"{"ex-rest:keep":"v1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(r_fb_nat.status, 200);
+        let j_fb_nat: serde_json::Value =
+            serde_json::from_slice(&r_fb_nat.body).expect("fallback native JSON");
+        assert!(
+            !j_fb_nat["dry-run-result"]["native"]["device"][0]["data"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("<config")
+        );
+
         // 2. `?dry-run=cli` keeps `local-node.data` untouched and does not call `preview_plan`.
         core.call_order.lock().expect("order").clear();
         let r_cli = process(
