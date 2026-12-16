@@ -1759,16 +1759,28 @@ pub enum ServiceRequest {
         /// Instance key (`v` or `k1=v1,k2=v2`).
         key: String,
     },
+    /// Un-deploys (removes device changes and deletes, or previews when `dry_run` is `true`) the
+    /// service instance.
+    Undeploy {
+        /// Service point name.
+        point: String,
+        /// Instance key (`v` or `k1=v1,k2=v2`).
+        key: String,
+        /// Preview the un-deploy plan without writing to devices or storage.
+        dry_run: bool,
+    },
 }
 
 impl ServiceRequest {
-    /// Required access action (`Read` for `check-sync` and `get-modifications`, `Write` for `re-deploy`).
+    /// Required access action (`Read` for `check-sync` and `get-modifications`, `Write` for `re-deploy` and `un-deploy`).
     pub fn action(&self) -> AccessAction {
         match self {
             ServiceRequest::CheckSync { .. } | ServiceRequest::GetModifications { .. } => {
                 AccessAction::Read
             }
-            ServiceRequest::Redeploy { .. } => AccessAction::Write,
+            ServiceRequest::Redeploy { .. } | ServiceRequest::Undeploy { .. } => {
+                AccessAction::Write
+            }
         }
     }
 }

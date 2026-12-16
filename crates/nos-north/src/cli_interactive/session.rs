@@ -976,15 +976,23 @@ fn parse_commit_queue_command(
     line: &str,
 ) -> Option<Result<(crate::tls::CommitQueueOperation, crate::tls::AccessAction), String>> {
     let words = line.split_whitespace().collect::<Vec<_>>();
-    if words.as_slice() == ["show", "devices", "commit-queue"] {
+    if words.as_slice() == ["show", "devices", "commit-queue"]
+        || words.as_slice() == ["show", "commit-queue"]
+    {
         return Some(Ok((
             crate::tls::CommitQueueOperation::List,
             crate::tls::AccessAction::Read,
         )));
     }
-    if words.first().copied() != Some("devices") || words.get(1).copied() != Some("commit-queue") {
+    let rest = if words.first().copied() == Some("devices")
+        && words.get(1).copied() == Some("commit-queue")
+    {
+        &words[2..]
+    } else if words.first().copied() == Some("commit-queue") {
+        &words[1..]
+    } else {
         return None;
-    }
+    };
     let parse_id = |text: &str| {
         text.parse::<u64>()
             .map_err(|_| "invalid commit queue item identifier".to_owned())
@@ -999,7 +1007,7 @@ fn parse_commit_queue_command(
             .collect::<Result<Vec<_>, _>>()
     };
     let write = crate::tls::AccessAction::Write;
-    let result = match &words[2..] {
+    let result = match rest {
         ["queue-item", raw_id, "lock"] => parse_id(raw_id)
             .map(|id| (crate::tls::CommitQueueOperation::Lock(id), write)),
         ["queue-item", raw_id, "unlock"] => parse_id(raw_id)
@@ -1079,7 +1087,7 @@ fn parse_service_command(
     }
     let Some(sub) = tokens.get(1) else {
         return Some(Err(
-            "usage: services check-sync|re-deploy|get-modifications <service-point> <key>"
+            "usage: services check-sync|re-deploy|un-deploy|get-modifications <service-point> <key>"
                 .to_owned(),
         ));
     };
@@ -1117,6 +1125,23 @@ fn parse_service_command(
                 })
             }
             _ => Err("usage: services re-deploy <service-point> <key> [dry-run]".to_owned()),
+        });
+    }
+    if sub.eq_ignore_ascii_case("un-deploy") {
+        return Some(match args {
+            [point, key] => Ok(crate::tls::ServiceRequest::Undeploy {
+                point: point.clone(),
+                key: key.clone(),
+                dry_run: false,
+            }),
+            [point, key, flag] if flag.eq_ignore_ascii_case("dry-run") => {
+                Ok(crate::tls::ServiceRequest::Undeploy {
+                    point: point.clone(),
+                    key: key.clone(),
+                    dry_run: true,
+                })
+            }
+            _ => Err("usage: services un-deploy <service-point> <key> [dry-run]".to_owned()),
         });
     }
     None
@@ -1180,6 +1205,7 @@ impl SessionCli {
             let mut choices = vec!["check-sync", "get-modifications"];
             if may_write {
                 choices.push("re-deploy");
+                choices.push("un-deploy");
             }
             choices.sort_unstable();
             return Some(
@@ -1197,7 +1223,7 @@ impl SessionCli {
         let action = rest[0].to_ascii_lowercase();
         if !matches!(
             action.as_str(),
-            "check-sync" | "get-modifications" | "re-deploy"
+            "check-sync" | "get-modifications" | "re-deploy" | "un-deploy"
         ) {
             return None;
         }
@@ -1215,7 +1241,7 @@ impl SessionCli {
                 kind: super::analysis::ProposalKind::DataValue,
             }]);
         }
-        if action == "re-deploy" {
+        if action == "re-deploy" || action == "un-deploy" {
             if rest.len() == 3 && trailing_space {
                 return Some(vec![super::analysis::Proposal {
                     text: "dry-run".to_owned(),
@@ -9417,6 +9443,13 @@ module dev-cfg {
                     ServiceRequest::GetModifications { point, key } => {
                         format!("modifications for {point} {key}:\n  + asn 65001\n")
                     }
+                    ServiceRequest::Undeploy {
+                        point,
+                        key,
+                        dry_run,
+                    } => {
+                        format!("un-deploy {point} {key} dry_run={dry_run}\ndone\n")
+                    }
                 };
                 Box::pin(std::future::ready(Ok(DeviceResult {
                     succeeded: true,
@@ -9476,6 +9509,33 @@ module dev-cfg {
                 "{out:?}"
             );
 
+            let (out, _) = run_cmd(&mut admin, "services un-deploy l3vpn ACME dry-run").await;
+            assert!(
+                out.contains("un-deploy l3vpn ACME dry_run=true\r\ndone\r\n"),
+                "{out:?}"
+            );
+
+            let (out, _) = run_cmd(&mut admin, "services un-deploy l3vpn ACME").await;
+            assert!(
+                out.contains("un-deploy l3vpn ACME dry_run=false\r\ndone\r\n"),
+                "{out:?}"
+            );
+
+            assert!(matches!(
+                parse_commit_queue_command("show commit-queue"),
+                Some(Ok((
+                    crate::tls::CommitQueueOperation::List,
+                    crate::tls::AccessAction::Read
+                )))
+            ));
+            assert!(matches!(
+                parse_commit_queue_command("commit-queue queue-item 7 unlock"),
+                Some(Ok((
+                    crate::tls::CommitQueueOperation::Unlock(7),
+                    crate::tls::AccessAction::Write
+                )))
+            ));
+
             // `do services ...` from configuration mode
             run_cmd(&mut admin, "configure").await;
             let (out, _) = run_cmd(&mut admin, "do services re-deploy l3vpn ACME").await;
@@ -9483,7 +9543,7 @@ module dev-cfg {
                 out.contains("re-deploy l3vpn ACME dry_run=false\r\n"),
                 "{out:?}"
             );
-            assert_eq!(core.g().service_requests.len(), 4);
+            assert_eq!(core.g().service_requests.len(), 6);
 
             // Read-only `noc-n1`: allowed on check-sync/get-modifications, denied on re-deploy
             let mut noc = make_session(core, "noc-n1");
@@ -9819,7 +9879,7 @@ module dev-cfg {
             let all_names: Vec<&str> = all_props.iter().map(|p| p.text.as_str()).collect();
             assert_eq!(
                 all_names,
-                vec!["check-sync", "get-modifications", "re-deploy"]
+                vec!["check-sync", "get-modifications", "re-deploy", "un-deploy"]
             );
             let filtered = admin
                 .service_proposals("services re")
@@ -9856,7 +9916,7 @@ module dev-cfg {
             let do_props = admin
                 .service_proposals("do services ")
                 .expect("do services proposals");
-            assert_eq!(do_props.len(), 3);
+            assert_eq!(do_props.len(), 4);
 
             // Usage errors for malformed `services` commands.
             let (u1, _) = run_cmd(&mut admin, "do services check-sync only-point").await;

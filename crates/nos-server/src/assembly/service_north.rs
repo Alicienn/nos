@@ -1917,6 +1917,57 @@ impl ServerCore {
                     succeeded: true,
                 })
             }
+            nos_north::tls::ServiceRequest::Undeploy {
+                point,
+                key,
+                dry_run,
+            } => {
+                let cmd_request = ServiceRequest::Delete {
+                    point: point.clone(),
+                    key: key.clone(),
+                };
+                if dry_run {
+                    let project = self
+                        .server
+                        .compute_service(
+                            &cmd_request,
+                            nos_services::preview::PreviewFormat::Diff,
+                            false,
+                        )
+                        .await?;
+                    return Ok(nos_north::tls::DeviceResult {
+                        text: project.text,
+                        succeeded: true,
+                    });
+                }
+                self.keep_cluster_write()?;
+                let tx_start = std::time::Instant::now();
+                let outcome = self
+                    .server
+                    .apply_service(
+                        &cmd_request,
+                        None,
+                        &format!(
+                            "{} service-undeploy {point}[{key}]",
+                            identity.listener.name()
+                        ),
+                        &identity.name,
+                    )
+                    .await;
+                crate::observability::observer_transaction_j2(outcome.is_ok(), tx_start.elapsed());
+                let report = outcome?;
+                let version = report
+                    .version
+                    .map(|v| format!("commit {v}"))
+                    .unwrap_or_else(|| "no change".to_owned());
+                Ok(nos_north::tls::DeviceResult {
+                    text: format!(
+                        "un-deployed {point}[{key}] ({version}, {} device(s))\n",
+                        report.devices.len()
+                    ),
+                    succeeded: true,
+                })
+            }
         }
     }
 
@@ -2014,6 +2065,28 @@ impl ServerCore {
                     .manage_internal_service(
                         identity,
                         nos_north::tls::ServiceRequest::Redeploy {
+                            point,
+                            key,
+                            dry_run,
+                        },
+                    )
+                    .await?;
+                vec![NodeOperation::Leaf {
+                    node: leaf_id("result")?,
+                    value: DataValue::Chain(res.text),
+                }]
+            }
+            "service-undeploy" => {
+                let dry_run = super::operation_values(entry, "dry-run")
+                    .first()
+                    .is_some_and(|v| {
+                        matches!(v, DataValue::Boolean(true) | DataValue::Empty)
+                            || v.canonical_form() == "true"
+                    });
+                let res = self
+                    .manage_internal_service(
+                        identity,
+                        nos_north::tls::ServiceRequest::Undeploy {
                             point,
                             key,
                             dry_run,
