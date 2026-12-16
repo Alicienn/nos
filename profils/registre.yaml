@@ -6,5 +6,11 @@ profiles:
     level: communautaire
   nokia-sros:
     level: communautaire
+  nokia-srlinux:
+    level: communautaire
+  cisco-ios-xr:
+    level: communautaire
+  cisco-ios-xe:
+    level: communautaire
   nos-lower:
     level: communautaire

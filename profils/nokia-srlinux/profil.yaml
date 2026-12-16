@@ -1,0 +1,33 @@
+name: nokia-srlinux
+brand: nokia
+model: SR Linux
+family: srlinux
+software_versions:
+  - "24.10+"
+  - "25.3+"
+support_level: communautaire
+recognition:
+  - "urn:nokia.com:srlinux:*"
+  - "urn:srl_nokia/*"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure:
+    - srl_nokia-interfaces
+    - srl_nokia-network-instance
+    - srl_nokia-system
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+deletion: delete
+default_operation: merge
+defaults_mode: ~
+read_filters:
+  - '<interface xmlns="urn:nokia.com:srlinux:net-inst:interfaces"/>'
+write_strategy:
+  type: candidate-commit
+  confirmed_commit:
+    timeout_s: 120
+    persist: false

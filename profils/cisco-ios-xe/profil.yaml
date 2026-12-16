@@ -1,0 +1,24 @@
+name: cisco-ios-xe
+brand: cisco
+model: IOS-XE
+family: ios-xe
+software_versions:
+  - "17.9+"
+support_level: communautaire
+recognition:
+  - "http://cisco.com/ns/yang/Cisco-IOS-XE-native*"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure:
+    - Cisco-IOS-XE-native
+target_datastore: running
+acquire_lock: true
+validate_before_commit: false
+deletion: delete
+default_operation: merge
+defaults_mode: ~
+read_filters:
+  - '<native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native"/>'
