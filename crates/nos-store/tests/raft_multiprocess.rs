@@ -331,21 +331,28 @@ async fn multiprocess_three_os_processes_elect_replicate_kill9_failover_and_rejo
     }
     nodes.reverse();
 
-    // 1. Wait for 3 distinct OS processes to elect a single Leader.
+    // 1. Wait for 3 distinct OS processes to elect a single Leader and bind all control sockets.
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut leader_idx = None;
     while Instant::now() < deadline {
+        let mut elected = None;
+        let mut followers = 0usize;
         for (idx, slot) in nodes.iter().enumerate() {
             if let Some(h) = slot
                 && let Some(raw) = h.query("STATUS")
                 && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
-                && v.get("role").and_then(|r| r.as_str()) == Some("leader")
             {
-                leader_idx = Some(idx);
-                break;
+                match v.get("role").and_then(|r| r.as_str()) {
+                    Some("leader") => elected = Some(idx),
+                    Some("follower") => followers += 1,
+                    _ => {}
+                }
             }
         }
-        if leader_idx.is_some() {
+        if let Some(idx) = elected
+            && followers == nodes.len() - 1
+        {
+            leader_idx = Some(idx);
             break;
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
