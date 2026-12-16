@@ -480,11 +480,12 @@ pub fn is_j8_command(args: &[String]) -> bool {
         Err(_) => args,
     };
     match tokens.first().map(String::as_str) {
-        Some("cluster" | "queue" | "update") => true,
+        Some("cluster" | "queue" | "commit-queue" | "update") => true,
         Some("show") => {
-            tokens.len() == 3
+            (tokens.len() == 3
                 && tokens.get(1).map(String::as_str) == Some("devices")
-                && tokens.get(2).map(String::as_str) == Some("commit-queue")
+                && tokens.get(2).map(String::as_str) == Some("commit-queue"))
+                || (tokens.len() == 2 && tokens.get(1).map(String::as_str) == Some("commit-queue"))
         }
         Some("devices") => tokens.get(1).map(String::as_str) == Some("commit-queue"),
         _ => false,

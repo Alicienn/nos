@@ -1559,6 +1559,31 @@ fn spawn_control_socket_server(
     })
 }
 
+/// Resolves relative paths passed after `--file` or `--password-file` against the caller's
+/// current working directory before forwarding a command over the daemon control socket.
+#[cfg(unix)]
+fn resolve_relative_file_args(command: &[String]) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    let mut out = Vec::with_capacity(command.len());
+    let mut resolve_next = false;
+    for arg in command {
+        if resolve_next {
+            resolve_next = false;
+            let p = std::path::Path::new(arg);
+            if p.is_relative()
+                && let Some(dir) = &cwd
+            {
+                out.push(dir.join(p).to_string_lossy().into_owned());
+                continue;
+            }
+        } else if matches!(arg.as_str(), "--file" | "--password-file") {
+            resolve_next = true;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
 #[cfg(unix)]
 async fn try_execute_via_control_socket(
     configuration: &config::Configuration,
@@ -1603,7 +1628,7 @@ async fn try_execute_via_control_socket(
             None
         };
     let request = ControlRequest {
-        command: command.to_vec(),
+        command: resolve_relative_file_args(command),
         stdin: stdin_line,
         onboarding_secrets,
     };
@@ -2452,5 +2477,45 @@ mod tests {
             gen_help.contains("Daemon and validation commands"),
             "{gen_help}"
         );
+    }
+
+    #[test]
+    fn commit_queue_aliases_route_as_j8_and_relative_file_args_are_resolved() {
+        let vec_str = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        assert!(is_j8_command(&vec_str(&["commit-queue", "list"])));
+        assert!(is_j8_command(&vec_str(&["show", "commit-queue"])));
+        assert!(!is_j8_command(&vec_str(&["show", "running-config"])));
+
+        assert!(matches!(
+            nos_north::commands::parse_arguments_j8(&vec_str(&["show", "commit-queue"])),
+            Ok(nos_north::commands::CommandJ8::QueueList(_))
+        ));
+        assert!(matches!(
+            nos_north::commands::parse_arguments_j8(&vec_str(&["commit-queue", "unlock", "7"])),
+            Ok(nos_north::commands::CommandJ8::QueueUnlock(
+                nos_txn::commit_queue::IdElement(7)
+            ))
+        ));
+
+        #[cfg(unix)]
+        {
+            let args = vec_str(&[
+                "user",
+                "add-key",
+                "alice",
+                "--file",
+                "keys/alice.pub",
+                "--password-file",
+                "/abs/pass.txt",
+            ]);
+            let resolved = resolve_relative_file_args(&args);
+            assert!(
+                std::path::Path::new(&resolved[4]).is_absolute(),
+                "relative --file must be resolved: {resolved:?}"
+            );
+            assert!(resolved[4].ends_with("keys/alice.pub"), "{resolved:?}");
+            assert_eq!(resolved[6], "/abs/pass.txt");
+        }
     }
 }

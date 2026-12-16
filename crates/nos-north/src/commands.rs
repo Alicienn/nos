@@ -468,7 +468,9 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
         return Err(usage());
     };
     match root {
-        "show" if args == ["show", "devices", "commit-queue"] => {
+        "show"
+            if args == ["show", "devices", "commit-queue"] || args == ["show", "commit-queue"] =>
+        {
             Ok(CommandJ8::QueueList(QueueFilter::default()))
         }
         "devices" if args.get(1).is_some_and(|arg| arg == "commit-queue") => {
@@ -509,7 +511,7 @@ pub fn parse_arguments_j8(args: &[String]) -> Result<CommandJ8, NorthError> {
             }
         }
         "help" | "--help" | "-h" if args.len() == 1 => Ok(CommandJ8::Help),
-        "queue" => {
+        "queue" | "commit-queue" => {
             let Some(action) = args.get(1).map(String::as_str) else {
                 return Err(usage());
             };
