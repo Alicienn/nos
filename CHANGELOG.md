@@ -9,7 +9,7 @@
 
 - Added package loading and a separate Python service process with the project’s compatibility API.
 - Added package lifecycle, service callback, reload and recovery scenarios using project-authored packages and expectations.
-- Current limits include Java components, vendor NEDs, nano-services, Python actions and data schema upgrades.
+- Current limits include Java components, vendor NEDs, Python actions and data schema upgrades.
 
 ## J5 — multi-vendor integration
 
