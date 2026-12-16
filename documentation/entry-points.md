@@ -80,7 +80,9 @@ plan without modifying storage or contacting devices (`200 OK` with `dry-run-res
 |---|---|
 | `?dry-run` or `?dry-run=cli` | `cli`: human-readable text diff of the planned changes (sensitive leaves masked) |
 | `?dry-run=native` | `native`: per-device masked native payload (`device` list with `name` and `data`) |
-| `?dry-run=xml` | `result-xml`: per-device masked NETCONF `<config>` XML payload (`device` list with `name` and `data`) |
+| `?dry-run=xml` | `xml`: per-device masked NETCONF `<config>` XML payload (`device` list with `name` and `data`) |
+
+The response is encoded as `application/yang-data+json` by default, or `application/yang-data+xml` (`<dry-run-result>`) when requested via the `Accept` header.
 
 Any other `dry-run` value is rejected (`400 Bad Request`). A single RESTCONF request that mixes deletions and
 updates, or carries contradictory replacements, is refused.

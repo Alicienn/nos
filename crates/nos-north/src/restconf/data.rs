@@ -4021,16 +4021,91 @@ fn wrap_dry_run_xml(native: &str, plan: &nos_txn::plan::Plan) -> String {
     format!("<config xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">{inner}</config>")
 }
 
+fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Response of a `?dry-run` write, in the NSO shape: `dry-run-result` with the plan text or
-/// per-device masked payloads. Secret values are masked by the core (and again here for the
-/// fallback single-device payload).
+/// per-device masked payloads, encoded as JSON or XML according to `Accept` negotiation.
+/// Secret values are masked by the core (and again here for the fallback single-device payload).
 fn dry_run_response(
     mode: request::DryRun,
+    format: BodyFormat,
     plan: &crate::tls::NorthPlan,
     plan_text: Option<String>,
     preview: Option<Vec<crate::tls::DeviceDryRun>>,
 ) -> RestconfResponse {
     let text = plan_text.unwrap_or_default();
+    let per_device = |mode: request::DryRun| -> Vec<(String, String)> {
+        if let Some(devices) = preview {
+            devices.into_iter().map(|d| (d.name, d.data)).collect()
+        } else {
+            let (key, data) = if plan.devices.len() == 1 && !plan.empty {
+                let native = crate::sensitive::native_text(&plan.plan);
+                let payload = if mode == request::DryRun::Xml {
+                    wrap_dry_run_xml(&native, &plan.plan)
+                } else {
+                    native
+                };
+                (plan.devices[0].to_string(), payload)
+            } else {
+                let payload = if mode == request::DryRun::Xml {
+                    wrap_dry_run_xml(&text, &plan.plan)
+                } else {
+                    text.clone()
+                };
+                (
+                    plan.devices
+                        .first()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
+                    payload,
+                )
+            };
+            vec![(key, data)]
+        }
+    };
+
+    let mut response = RestconfResponse::empty(200);
+    response
+        .in_headers
+        .push(("Content-Type".into(), format.type_media().into()));
+    if format == BodyFormat::Xml {
+        let xml = match mode {
+            request::DryRun::Cli => format!(
+                "<dry-run-result><cli><local-node><data>{}</data></local-node></cli></dry-run-result>",
+                escape_xml_text(&text)
+            ),
+            request::DryRun::Native | request::DryRun::Xml => {
+                let tag = if mode == request::DryRun::Xml {
+                    "xml"
+                } else {
+                    "native"
+                };
+                let mut inner = String::new();
+                for (name, data) in per_device(mode) {
+                    inner.push_str("<device><name>");
+                    inner.push_str(&escape_xml_text(&name));
+                    inner.push_str("</name><data>");
+                    inner.push_str(&escape_xml_text(&data));
+                    inner.push_str("</data></device>");
+                }
+                format!("<dry-run-result><{tag}>{inner}</{tag}></dry-run-result>")
+            }
+        };
+        response.body = xml.into_bytes();
+        return response;
+    }
+
     let body = match mode {
         request::DryRun::Cli => serde_json::json!({
             "dry-run-result": {"cli": {"local-node": {"data": text}}}
@@ -4041,45 +4116,15 @@ fn dry_run_response(
             } else {
                 "native"
             };
-            let devices = if let Some(devices) = preview {
-                devices
-                    .into_iter()
-                    .map(|d| serde_json::json!({"name": d.name, "data": d.data}))
-                    .collect::<Vec<_>>()
-            } else {
-                let (key, data) = if plan.devices.len() == 1 && !plan.empty {
-                    let native = crate::sensitive::native_text(&plan.plan);
-                    let payload = if mode == request::DryRun::Xml {
-                        wrap_dry_run_xml(&native, &plan.plan)
-                    } else {
-                        native
-                    };
-                    (plan.devices[0].to_string(), payload)
-                } else {
-                    let payload = if mode == request::DryRun::Xml {
-                        wrap_dry_run_xml(&text, &plan.plan)
-                    } else {
-                        text
-                    };
-                    (
-                        plan.devices
-                            .first()
-                            .map(ToString::to_string)
-                            .unwrap_or_default(),
-                        payload,
-                    )
-                };
-                vec![serde_json::json!({"name": key, "data": data})]
-            };
+            let devices = per_device(mode)
+                .into_iter()
+                .map(|(name, data)| serde_json::json!({"name": name, "data": data}))
+                .collect::<Vec<_>>();
             serde_json::json!({
                 "dry-run-result": {name: {"device": devices}}
             })
         }
     };
-    let mut response = RestconfResponse::empty(200);
-    response
-        .in_headers
-        .push(("Content-Type".into(), BodyFormat::Json.type_media().into()));
     response.body = serde_json::to_vec(&body).unwrap_or_default();
     response
 }
@@ -4307,9 +4352,22 @@ async fn execute_write(
             }
             request::DryRun::Cli => None,
         };
+        let dry_format = match req
+            .in_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("accept"))
+        {
+            Some((_, v)) if v.contains("yang-data+xml") || v.contains("application/xml") => {
+                BodyFormat::Xml
+            }
+            Some((_, v)) if v.contains("yang-data+json") || v.contains("application/json") => {
+                BodyFormat::Json
+            }
+            _ => format,
+        };
         opts.without_effect = true;
         return match ctx.core.apply_plan(&req.identity, &plan, &opts).await {
-            Ok(outcome) => dry_run_response(mode, &plan, outcome.plan_text, preview),
+            Ok(outcome) => dry_run_response(mode, dry_format, &plan, outcome.plan_text, preview),
             Err(e) => error_response(&e, SituationHttp::General, format),
         };
     }
@@ -6598,6 +6656,52 @@ mod tests {
                 "preview_plan:Native".to_owned(),
                 "apply_plan:dry=true".to_owned(),
             ]
+        );
+
+        // 1b. `?dry-run=native` with `Accept: application/yang-data+xml` returns XML `<dry-run-result>`.
+        let mut req_xml = test_request(
+            HttpMethod::Put,
+            "/restconf/data/ex-rest:top/keep?dry-run=native",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:keep":"v1"}"#,
+        );
+        req_xml
+            .in_headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
+        req_xml
+            .in_headers
+            .push(("Accept".into(), "application/yang-data+xml".into()));
+        let r_native_xml = process(&context, &req_xml).await;
+        assert_eq!(r_native_xml.status, 200);
+        assert!(r_native_xml.in_headers.iter().any(
+            |(k, v)| k.eq_ignore_ascii_case("content-type") && v == "application/yang-data+xml"
+        ));
+        let xml_body = String::from_utf8_lossy(&r_native_xml.body);
+        assert!(
+            xml_body.contains("<dry-run-result><native><device><name>r1</name><data>payload-r1</data></device><device><name>r2</name><data>payload-r2</data></device></native></dry-run-result>"),
+            "unexpected XML dry-run body: {xml_body}"
+        );
+        assert_eq!(super::escape_xml_text("a&b<c>d"), "a&amp;b&lt;c&gt;d");
+
+        // 1c. `?dry-run=cli` with `Accept: application/yang-data+xml` returns XML `<cli>`.
+        let mut req_cli_xml = test_request(
+            HttpMethod::Put,
+            "/restconf/data/ex-rest:top/keep?dry-run=cli",
+            Some("application/yang-data+json"),
+            br#"{"ex-rest:keep":"v1"}"#,
+        );
+        req_cli_xml
+            .in_headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
+        req_cli_xml
+            .in_headers
+            .push(("Accept".into(), "application/yang-data+xml".into()));
+        let r_cli_xml = process(&context, &req_cli_xml).await;
+        assert_eq!(r_cli_xml.status, 200);
+        let cli_xml_body = String::from_utf8_lossy(&r_cli_xml.body);
+        assert!(
+            cli_xml_body.contains("<dry-run-result><cli><local-node><data>"),
+            "unexpected XML CLI dry-run body: {cli_xml_body}"
         );
 
         // 2. `?dry-run=cli` keeps `local-node.data` untouched and does not call `preview_plan`.

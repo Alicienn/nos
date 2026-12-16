@@ -1,0 +1,32 @@
+name: cisco-ios-xr
+brand: cisco
+model: IOS-XR
+family: ios-xr
+software_versions:
+  - "7.9+"
+  - "24.x"
+support_level: communautaire
+recognition:
+  - "http://cisco.com/ns/yang/Cisco-IOS-XR-*"
+transport:
+  type: netconf
+  port: 830
+modules:
+  source: get-schema
+  departure:
+    - Cisco-IOS-XR-ifmgr-cfg
+    - Cisco-IOS-XR-ip-static-cfg
+    - Cisco-IOS-XR-ipv4-bgp-cfg
+target_datastore: candidate
+acquire_lock: true
+validate_before_commit: true
+deletion: delete
+default_operation: merge
+defaults_mode: ~
+read_filters:
+  - '<interface-configurations xmlns="http://cisco.com/ns/yang/Cisco-IOS-XR-ifmgr-cfg"/>'
+write_strategy:
+  type: candidate-commit
+  confirmed_commit:
+    timeout_s: 120
+    persist: true
