@@ -159,8 +159,8 @@ pub fn render(commits: &[CommitSummary]) -> String {
         .map(|(index, commit)| {
             let (comment, label) = split_message(&commit.message);
             [
-                index.to_string(),
                 commit.number_value.0.to_string(),
+                index.to_string(),
                 format_time(commit.timestamp.0),
                 printable(&commit.author),
                 printable(&label),
@@ -169,8 +169,8 @@ pub fn render(commits: &[CommitSummary]) -> String {
         })
         .collect();
     let titles = [
-        "Index",
         "Number",
+        "Index",
         "Date (UTC)",
         "Author",
         "Label",
@@ -244,10 +244,10 @@ mod tests {
             "no control artifacts: {rendered:?}"
         );
         assert!(
-            rendered.starts_with("Index  Number"),
-            "Index and Number columns should lead the table: {rendered:?}"
+            rendered.starts_with("Number  Index"),
+            "Number and Index columns should lead the table: {rendered:?}"
         );
-        assert!(rendered.contains("0      3"), "{rendered:?}");
+        assert!(rendered.contains("3       0"), "{rendered:?}");
         assert!(rendered.contains("ticket-42"), "{rendered:?}");
         assert!(rendered.contains("add vlan"), "{rendered:?}");
     }
