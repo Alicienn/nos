@@ -5074,7 +5074,10 @@ impl nos_north::tls::Core for ServerCore {
                     && matches!(op_module.as_deref(), None | Some("nos-server"))
                     && matches!(
                         name.as_str(),
-                        "service-check-sync" | "service-redeploy" | "service-get-modifications"
+                        "service-check-sync"
+                            | "service-redeploy"
+                            | "service-undeploy"
+                            | "service-get-modifications"
                     )
                 {
                     return self
@@ -23732,6 +23735,34 @@ mod tests {
             "service instance written at earlier commit must remain in snapshot: {:?}",
             snap.tree.services.keys().collect::<Vec<_>>()
         );
+
+        let undeploy_dry = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            build_rpc(
+                "service-undeploy",
+                vec![("dry-run", DataValue::Boolean(true))],
+            ),
+        )
+        .await
+        .expect("service-undeploy dry-run rpc")
+        .expect("rpc output");
+        assert_eq!(undeploy_dry.nodes.len(), 1);
+
+        let undeploy_out = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            build_rpc(
+                "service-undeploy",
+                vec![("dry-run", DataValue::Boolean(false))],
+            ),
+        )
+        .await
+        .expect("service-undeploy rpc")
+        .expect("rpc output");
+        assert_eq!(undeploy_out.nodes.len(), 1);
 
         sim1.stop().await;
         sim2.stop().await;

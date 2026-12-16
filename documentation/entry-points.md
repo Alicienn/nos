@@ -89,13 +89,14 @@ updates, or carries contradictory replacements, is refused.
 
 ### Day-2 service operations (`/restconf/operations/nos-server:service-*`)
 
-In addition to YANG actions modelled by loaded packages, RESTCONF exposes three built-in Day-2 RPCs for service
+In addition to YANG actions modelled by loaded packages, RESTCONF exposes four built-in Day-2 RPCs for service
 instances:
 
 | Operation URI (`POST`) | Input fields | Purpose |
 |---|---|---|
 | `/restconf/operations/nos-server:service-check-sync` | `point`, `key` | Check whether touched devices still hold the configuration created by the service instance (`in-sync` boolean and `output` report) |
 | `/restconf/operations/nos-server:service-redeploy` | `point`, `key`, optional `dry-run` (`bool`) | Recompute and reapply the service instance (or preview the plan when `dry-run` is `true`) |
+| `/restconf/operations/nos-server:service-undeploy` | `point`, `key`, optional `dry-run` (`bool`) | Remove the device configuration owned by the service instance (or preview the removal plan when `dry-run` is `true`) |
 | `/restconf/operations/nos-server:service-get-modifications` | `point`, `key` | Return the masked configuration modifications owned by the service instance |
 
 ```sh

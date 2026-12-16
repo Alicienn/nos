@@ -44,6 +44,16 @@ const NOS_SERVER_MODULE: &str = r#"module nos-server {
       leaf result { type string; }
     }
   }
+  rpc service-undeploy {
+    input {
+      leaf point { type string; mandatory true; }
+      leaf key { type string; mandatory true; }
+      leaf dry-run { type boolean; default false; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
   rpc service-get-modifications {
     input {
       leaf point { type string; mandatory true; }
@@ -936,6 +946,7 @@ mod tests {
         for (rpc_path, expected_outputs) in [
             ("/nos-server:service-check-sync", &["in-sync", "detail"][..]),
             ("/nos-server:service-redeploy", &["result"][..]),
+            ("/nos-server:service-undeploy", &["result"][..]),
             (
                 "/nos-server:service-get-modifications",
                 &["modifications"][..],
