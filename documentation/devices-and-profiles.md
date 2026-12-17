@@ -54,9 +54,12 @@ write its configuration. **It is not code**, and it holds no secret and no YANG 
 | Profile | Device | Transport | Level in the registry |
 |---|---|---|---|
 | `nokia-sros` | Nokia SR OS (SR OS 25.10.R2) | NETCONF | `communautaire` |
+| `nokia-srlinux` | Nokia SR Linux (24.10+, 25.3+) | NETCONF | `communautaire` |
 | `juniper-junos` | Juniper Junos router (23.2R1) | NETCONF | `communautaire` |
 | `arista-eos` | Arista EOS (EOS 4.30 and later) | gNMI over TLS, OpenConfig | `communautaire` |
-| `nos-lower` | A NOS node seen as a device by a top node | NETCONF | `communautaire` |
+| `cisco-ios-xr` | Cisco IOS-XR (7.9+, 24.x) | NETCONF | `communautaire` |
+| `cisco-ios-xe` | Cisco IOS-XE (17.9+) | NETCONF | `communautaire` |
+| `nos-lower` | A NOS node seen as a device by a top or middle node | NETCONF | `communautaire` |
 
 The `profiles/openconfig/` folder holds the catalogue of the OpenConfig layer (interfaces, BGP, VLAN, static
 routing).

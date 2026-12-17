@@ -204,5 +204,5 @@ cargo run -p nos-testkit --bin nos-scenario -- --verify tests/end-to-end/j10_lsa
 - One level of stages only.
 - No automatic move of a device between two lower nodes.
 - A compatible lower stage can serve the standard synchronous NETCONF operations (`get-schema`,
-  `edit-config`, `commit`), not for the two-stage queue: the `nos-lsa` module belongs to NOS.
+  `edit-config`, `commit`), not for the multi-stage queue: the `nos-lsa` module belongs to NOS.
 - The interactive CLI commands `use-lsa`, `no-lsa` and `show lsa` are not part of J10.

@@ -171,8 +171,9 @@ and the messages of the Python bridge (protobuf). The corpus never goes into the
 
 | Workflow | When | Content |
 |---|---|---|
-| `ci.yml` | pushes and pull requests | format, Clippy, tests, coverage, mutation of the diff, short fuzz, tools, traceability, scenarios, small measures |
-| `nightly.yml` | every night | full mutation, long fuzz, big measures, testbed |
+| `ci.yml` | pushes and pull requests | format, Clippy, tests, coverage, mutation of the diff, short fuzz, tools, traceability, scenarios, small benchmarks |
+| `nightly.yml` | every night | full mutation, long fuzz, bulk benchmarks, machine-pending tests |
 | `release.yml` | every `v*` tag | x86_64 and arm64 binaries, SBOM, signatures, draft release |
+| `deploy-image.yml` | pushes to `master`/`main`, `v*` tags, manual | builds and pushes `nos-server` and `nos-demo` container images to GHCR |
 
 The measures and the testbed need dedicated runners (`self-hosted`). The details are in `tools/ci/README.md`.
