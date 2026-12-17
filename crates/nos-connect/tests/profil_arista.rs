@@ -112,7 +112,7 @@ fn some<T>(option: Option<T>, context: &str) -> T {
 
 fn repository_profile() -> DeviceProfile {
     ok(
-        DeviceProfile::do_load(&root_repository().join("profils/arista-eos")),
+        DeviceProfile::do_load(&root_repository().join("profiles/arista-eos")),
         "profile arista-eos",
     )
 }
@@ -515,7 +515,7 @@ impl Bench {
 // exigence: BRIEF-PROD-4
 #[test]
 fn p01_loading_arista_profile() {
-    let folder = root_repository().join("profils/arista-eos");
+    let folder = root_repository().join("profiles/arista-eos");
     let profile = repository_profile();
     assert_eq!(profile.name, "arista-eos");
     assert!(profile.brand.eq_ignore_ascii_case("arista"));
@@ -558,13 +558,13 @@ fn p01_loading_arista_profile() {
     }
     // The repository registry knows the profile, and the central registry cites it.
     let registry = ok(
-        ProfileRegistry::from_directory(&root_repository().join("profils")),
+        ProfileRegistry::from_directory(&root_repository().join("profiles")),
         "profile registry",
     );
     assert!(registry.obtain("arista-eos").is_some());
     let registry_text = ok(
-        std::fs::read_to_string(root_repository().join("profils/registre.yaml")),
-        "profils/registre.yaml",
+        std::fs::read_to_string(root_repository().join("profiles/registre.yaml")),
+        "profiles/registre.yaml",
     );
     assert!(registry_text.contains("arista-eos"));
 }
@@ -838,11 +838,11 @@ async fn p06_simulator_arista_silent() {
 // exigence: BRIEF-PROD-3
 #[test]
 fn p07_absence_files_yang_builder() {
-    let folder = root_repository().join("profils/arista-eos");
+    let folder = root_repository().join("profiles/arista-eos");
     let files = files_under(&folder);
     // An empty or missing folder proves nothing: the profile and its documentation must exist.
     assert!(files.iter().any(|f| f.ends_with("profil.yaml")));
-    assert!(files.iter().any(|f| f.ends_with("LISEZMOI.md")));
+    assert!(files.iter().any(|f| f.ends_with("README.md")));
     for file in &files {
         let extension = file
             .extension()

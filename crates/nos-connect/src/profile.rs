@@ -59,7 +59,7 @@
 //! use nos_connect::netconf_client::Capabilities;
 //! use nos_connect::profile::DeviceProfile;
 //! # fn main() -> Result<(), nos_connect::errors::ConnectionError> {
-//! let profile = DeviceProfile::do_load(Path::new("profils/exemple-routeur"))?;
+//! let profile = DeviceProfile::do_load(Path::new("profiles/example-router"))?;
 //! # let capabilities = Capabilities::default();
 //! if profile.recognizes(&capabilities) {
 //!     let settings = profile.effective_settings(&capabilities)?;
@@ -1780,7 +1780,7 @@ impl DeviceProfile {
     /// use std::path::Path;
     /// use nos_connect::profile::DeviceProfile;
     /// # fn main() -> Result<(), nos_connect::errors::ConnectionError> {
-    /// let _p = DeviceProfile::do_load(Path::new("profils/nokia-sros"))?;
+    /// let _p = DeviceProfile::do_load(Path::new("profiles/nokia-sros"))?;
     /// # Ok(()) }
     /// ```
     pub fn do_load(path: &Path) -> Result<DeviceProfile, ConnectionError> {
@@ -3057,7 +3057,7 @@ fn validate_filter(xml: &str) -> Result<(), String> {
 /// use std::path::Path;
 /// use nos_connect::profile::ProfileRegistry;
 /// # fn main() -> Result<(), nos_connect::errors::ConnectionError> {
-/// let registry = ProfileRegistry::from_directory(Path::new("profils"))?;
+/// let registry = ProfileRegistry::from_directory(Path::new("profiles"))?;
 /// let known_items: Vec<String> = registry.names().iter().map(|n| (*n).to_owned()).collect();
 /// println!("{known_items:?}");
 /// # Ok(()) }
@@ -3110,7 +3110,7 @@ impl ProfileRegistry {
     /// # use std::path::Path;
     /// # use nos_connect::profile::*;
     /// # fn example() -> Result<ProfileRegistry, nos_connect::errors::ConnectionError> {
-    /// ProfileRegistry::from_directory(Path::new("profils"))
+    /// ProfileRegistry::from_directory(Path::new("profiles"))
     /// # }
     /// ```
     pub fn from_directory(directory: &Path) -> Result<ProfileRegistry, ConnectionError> {

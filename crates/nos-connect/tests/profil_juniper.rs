@@ -136,7 +136,7 @@ fn files_under(folder: &Path) -> Vec<PathBuf> {
 
 fn repository_profile() -> DeviceProfile {
     ok(
-        DeviceProfile::do_load(&root_repository().join("profils/juniper-junos")),
+        DeviceProfile::do_load(&root_repository().join("profiles/juniper-junos")),
         "juniper-junos profile from the repository",
     )
 }
@@ -419,7 +419,7 @@ fn p01_loading_juniper_profile_valid() {
 #[test]
 fn p02_compatibility_profile_sros_j1() {
     let p = ok(
-        DeviceProfile::do_load(&root_repository().join("profils/nokia-sros")),
+        DeviceProfile::do_load(&root_repository().join("profiles/nokia-sros")),
         "nokia-sros profile (J1 format)",
     );
     assert_eq!(p.name, "nokia-sros");
@@ -571,7 +571,7 @@ fn p04_detection_unknown_field() {
 // exigence: BRIEF-PROD-6
 #[test]
 fn p05_absence_models_yang_in_repository() {
-    let folder = root_repository().join("profils/juniper-junos");
+    let folder = root_repository().join("profiles/juniper-junos");
     assert!(
         folder.join("profil.yaml").is_file(),
         "repository profile missing: {}",
@@ -604,10 +604,10 @@ fn p05_absence_models_yang_in_repository() {
         resembles_module.is_empty(),
         "YANG module text in: {resembles_module:?}"
     );
-    // The documentation of the tested version exists (LISEZMOI.md, WP512 deliverable).
+    // The documentation of the tested version exists (README.md, WP512 deliverable).
     assert!(
-        folder.join("LISEZMOI.md").is_file(),
-        "LISEZMOI.md missing from the juniper-junos profile"
+        folder.join("README.md").is_file(),
+        "README.md missing from the juniper-junos profile"
     );
 }
 
@@ -1203,8 +1203,8 @@ fn p14_kit_fragments_under_profile_folder() {
 // exigence: BRIEF-PROD-4
 #[test]
 fn p15_registry_mentions_juniper() {
-    let registry = root_repository().join("profils/registre.yaml");
-    let text = ok(fs::read_to_string(&registry), "profils/registre.yaml");
+    let registry = root_repository().join("profiles/registre.yaml");
+    let text = ok(fs::read_to_string(&registry), "profiles/registre.yaml");
     assert!(
         text.contains("juniper-junos"),
         "the registry does not mention juniper-junos"

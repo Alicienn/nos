@@ -461,7 +461,7 @@ fn profile_malformed_capacity_defaults_rejected() {
 // exigence: BRIEF-PROD-3, BRIEF-PROD-5
 #[test]
 fn profile_sros_repository_valid() {
-    let folder = root_repository().join("profils/nokia-sros");
+    let folder = root_repository().join("profiles/nokia-sros");
     let p = match DeviceProfile::do_load(&folder) {
         Ok(p) => p,
         Err(e) => panic!("repository profile: {e}"),
@@ -479,7 +479,7 @@ fn profile_sros_repository_valid() {
     assert_eq!(p.target_datastore, IdDatastore::Candidate);
     assert_eq!(p.support_level, SupportLevel::Simulator);
     assert_eq!(p.support_level.label(), "testé sur simulateur");
-    let registry = match ProfileRegistry::from_directory(&root_repository().join("profils")) {
+    let registry = match ProfileRegistry::from_directory(&root_repository().join("profiles")) {
         Ok(r) => r,
         Err(e) => panic!("repository registry: {e}"),
     };
@@ -493,7 +493,7 @@ fn profile_sros_repository_valid() {
 // exigence: BRIEF-JUR-5
 #[test]
 fn profile_sros_repository_without_vendor_model() {
-    let profiles = root_repository().join("profils");
+    let profiles = root_repository().join("profiles");
     assert!(
         profiles.join("nokia-sros/profil.yaml").is_file(),
         "repository profile missing"
@@ -525,7 +525,7 @@ fn profile_no_secret() {
     assert!(!secrets_literals("  cle_privee: \"x\"").is_empty());
     assert!(secrets_literals("mot_de_passe: ~\nname: ok").is_empty());
 
-    let profiles = root_repository().join("profils");
+    let profiles = root_repository().join("profiles");
     assert!(
         profiles.join("nokia-sros/profil.yaml").is_file(),
         "repository profile missing"
