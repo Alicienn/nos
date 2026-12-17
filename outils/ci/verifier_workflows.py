@@ -182,7 +182,7 @@ COMMANDS: Dict[str, List[Command]] = {
     ],
     "deployer-image.yml": [
         ("image", "command", "docker/build-push-action", _literal("docker/build-push-action@"), "text"),
-        ("image", "command", "deploiement/docker/Dockerfile", _literal("deploiement/docker/Dockerfile"), "text"),
+        ("image", "command", "deploy/docker/Dockerfile", _literal("deploy/docker/Dockerfile"), "text"),
         ("image", "command", "demo/conteneur/Dockerfile", _literal("demo/conteneur/Dockerfile"), "text"),
     ],
 }

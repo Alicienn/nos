@@ -3,15 +3,15 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-COMPOSE_FILE="$ROOT_DIR/deploiement/docker/docker-compose.cluster-ha.yml"
-CERT_SCRIPT="$ROOT_DIR/deploiement/docker/gen-cluster-certs.sh"
+COMPOSE_FILE="$ROOT_DIR/deploy/docker/docker-compose.cluster-ha.yml"
+CERT_SCRIPT="$ROOT_DIR/deploy/docker/gen-cluster-certs.sh"
 RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nos-cluster-ha-test.XXXXXX")"
 PROJECT="nos-ha-$$"
 
 cleanup() {
   NOS_CLUSTER_HA_DIR="$RUNTIME_DIR" docker compose -p "$PROJECT" -f "$COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1 || true
   if [[ -d "$RUNTIME_DIR" ]]; then
-    docker run --rm --user 0:0 -v "$RUNTIME_DIR:/tls" --entrypoint chown nos-server:essai -R "$(id -u):$(id -g)" /tls >/dev/null 2>&1 || true
+    docker run --rm --user 0:0 -v "$RUNTIME_DIR:/tls" --entrypoint chown nos-server:test -R "$(id -u):$(id -g)" /tls >/dev/null 2>&1 || true
     rm -rf -- "$RUNTIME_DIR"
   fi
 }
@@ -22,18 +22,18 @@ command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 127; }
 docker info >/dev/null
 
 if [[ "${NOS_SKIP_BUILD:-0}" != "1" ]]; then
-  echo "[1/7] Building nos-server:essai Docker image..."
-  docker build -q -t nos-server:essai -f "$ROOT_DIR/deploiement/docker/Dockerfile" "$ROOT_DIR"
+  echo "[1/7] Building nos-server:test Docker image..."
+  docker build -q -t nos-server:test -f "$ROOT_DIR/deploy/docker/Dockerfile" "$ROOT_DIR"
 fi
 
 echo "[2/7] Generating ephemeral cluster mTLS PKI in $RUNTIME_DIR..."
 bash "$CERT_SCRIPT" "$RUNTIME_DIR" >/dev/null
 CA_CERT="$RUNTIME_DIR/ca/ca-cert.crt"
 
-uid="$(docker run --rm --entrypoint id nos-server:essai -u)"
-gid="$(docker run --rm --entrypoint id nos-server:essai -g)"
+uid="$(docker run --rm --entrypoint id nos-server:test -u)"
+gid="$(docker run --rm --entrypoint id nos-server:test -g)"
 if [[ "$(id -u)" != "$uid" || "$(id -g)" != "$gid" ]]; then
-  docker run --rm --user 0:0 -v "$RUNTIME_DIR:/tls" --entrypoint chown nos-server:essai -R "$uid:$gid" /tls
+  docker run --rm --user 0:0 -v "$RUNTIME_DIR:/tls" --entrypoint chown nos-server:test -R "$uid:$gid" /tls
 fi
 
 export NOS_CLUSTER_HA_DIR="$RUNTIME_DIR"

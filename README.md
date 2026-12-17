@@ -145,7 +145,7 @@ xychart-beta
 
 NOS publishes two container images via GitHub Container Registry (`.github/workflows/deployer-image.yml`), and both can also be built locally from the repository root:
 
-- **`nos-server`** ([`deploiement/docker/Dockerfile`](deploiement/docker/Dockerfile)) — minimal non-root (`nos:nos`) production image containing `nos-server` and the isolated Python 3.12 service worker runtime. No credentials, keys, or demo configs are baked in.
+- **`nos-server`** ([`deploy/docker/Dockerfile`](deploy/docker/Dockerfile)) — minimal non-root (`nos:nos`) production image containing `nos-server` and the isolated Python 3.12 service worker runtime. No credentials, keys, or demo configs are baked in.
 - **`nos-demo`** ([`demo/conteneur/Dockerfile`](demo/conteneur/Dockerfile)) — self-contained evaluation lab packing `nos-server` alongside three simulated NETCONF routers (`pe-paris`, `pe-lyon`, `pe-lille`).
 
 <a id="docker-server"></a>
@@ -158,7 +158,7 @@ NOS publishes two container images via GitHub Container Registry (`.github/workf
 docker pull ghcr.io/alicienn/nos-server:latest
 
 # Or build locally from the repository root
-docker build -t nos-server:local -f deploiement/docker/Dockerfile .
+docker build -t nos-server:local -f deploy/docker/Dockerfile .
 ```
 
 #### Start `nos-server` with persistent state and TLS mounts
@@ -225,27 +225,27 @@ metrics:
   tls: true
 ```
 
-Full schema reference: [`documentation/configuration.md`](documentation/configuration.md) and [`deploiement/docker/README.md`](deploiement/docker/README.md).
+Full schema reference: [`documentation/configuration.md`](documentation/configuration.md) and [`deploy/docker/README.md`](deploy/docker/README.md).
 </details>
 
 <details>
 <summary><b><img src="documentation/assets/icons/shield.svg" width="16" height="16" align="absmiddle" alt=""> Deploy a 3-Node OpenRaft mTLS High-Availability Cluster with Docker Compose</b></summary>
 
-[`deploiement/docker/docker-compose.cluster-ha.yml`](deploiement/docker/docker-compose.cluster-ha.yml) boots three clustered nodes (`nos-1`, `nos-2`, `nos-3`) over mutual TLS gRPC (`9333/tcp`):
+[`deploy/docker/docker-compose.cluster-ha.yml`](deploy/docker/docker-compose.cluster-ha.yml) boots three clustered nodes (`nos-1`, `nos-2`, `nos-3`) over mutual TLS gRPC (`9333/tcp`):
 
 ```sh
 # 1. Generate ephemeral PKI, SSH host keys, and per-node configs outside the Git tree
-export NOS_CLUSTER_HA_DIR="$(bash deploiement/docker/gen-cluster-certs.sh)"
+export NOS_CLUSTER_HA_DIR="$(bash deploy/docker/gen-cluster-certs.sh)"
 
 # 2. Launch the 3-node OpenRaft cluster
-docker compose -f deploiement/docker/docker-compose.cluster-ha.yml up -d
+docker compose -f deploy/docker/docker-compose.cluster-ha.yml up -d
 
 # 3. Inspect Raft quorum, term, and leader status
-docker compose -f deploiement/docker/docker-compose.cluster-ha.yml exec nos-1 \
+docker compose -f deploy/docker/docker-compose.cluster-ha.yml exec nos-1 \
   nos-server --config /etc/nos/config.yaml cluster status
 
 # Optional: run the automated leader-kill (< 5 s failover) & user-replication test suite
-bash deploiement/docker/test-cluster-failover.sh
+bash deploy/docker/test-cluster-failover.sh
 ```
 </details>
 
@@ -467,7 +467,7 @@ Most of the code, tests, and specifications in NOS are written by AI coding agen
 | Folder | Role |
 |---|---|
 | `crates/` | Rust workspace crates (`nos-yang`, `nos-data`, `nos-store`, `nos-txn`, `nos-devices`, `nos-connect`, `nos-services`, `nos-north`, `nos-compat`, `nos-adapter`, `nos-server`, `nos-testkit`) |
-| `deploiement/docker/` | Production `nos-server` Dockerfile, entrypoint, and 3-node OpenRaft HA Compose stack |
+| `deploy/docker/` | Production `nos-server` Dockerfile, entrypoint, and 3-node OpenRaft HA Compose stack |
 | `demo/` | Local and containerized 3-router interactive demo (`pe-paris`, `pe-lyon`, `pe-lille`) |
 | `adapters/` | Southbound Python adapter SDK (`sdk-python`) and SNMP, REST, and example adapters |
 | `profils/` | Declarative multi-vendor device profiles (Nokia SR OS, Juniper Junos, Arista EOS) |

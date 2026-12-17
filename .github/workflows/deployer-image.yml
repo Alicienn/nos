@@ -1,5 +1,5 @@
 # Construit les images Docker de NOS et les publie dans le registre GitHub (ghcr.io), en privé comme le dépôt :
-#   - ghcr.io/<propriétaire>/nos-server : le serveur seul (deploiement/docker/Dockerfile) ;
+#   - ghcr.io/<propriétaire>/nos-server : le serveur seul (deploy/docker/Dockerfile) ;
 #   - ghcr.io/<propriétaire>/nos-demo   : la démo tout-en-un, serveur + routeurs simulés (demo/conteneur/Dockerfile).
 # Déclenchement :
 #   - automatique à chaque mise à jour de `master` ou `main` : images `<branche>`, `sha-<court>` et `latest` ;
@@ -43,7 +43,7 @@ jobs:
       matrix:
         include:
           - nom: nos-server
-            dockerfile: deploiement/docker/Dockerfile
+            dockerfile: deploy/docker/Dockerfile
           - nom: nos-demo
             dockerfile: demo/conteneur/Dockerfile
     env:
