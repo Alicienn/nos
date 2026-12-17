@@ -1,6 +1,6 @@
 # Builds NOS Docker images and publishes them to GitHub Container Registry (ghcr.io):
 #   - ghcr.io/<owner>/nos-server : standalone server (deploy/docker/Dockerfile);
-#   - ghcr.io/<owner>/nos-demo   : all-in-one demo with server + simulated routers (demo/conteneur/Dockerfile).
+#   - ghcr.io/<owner>/nos-demo   : all-in-one demo with server + simulated routers (demo/container/Dockerfile).
 # Triggers:
 #   - automatic on every push to `master` or `main`: `<branch>`, `sha-<short>`, and `latest` tags;
 #   - automatic on every version tag (`git tag v1.2.3 && git push origin v1.2.3`):
@@ -45,7 +45,7 @@ jobs:
           - name: nos-server
             dockerfile: deploy/docker/Dockerfile
           - name: nos-demo
-            dockerfile: demo/conteneur/Dockerfile
+            dockerfile: demo/container/Dockerfile
     env:
       MANUAL_TAG: ${{ inputs.tag }}
       MANUAL_LATEST: ${{ inputs.latest }}
