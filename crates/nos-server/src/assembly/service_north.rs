@@ -2152,7 +2152,7 @@ impl ServerCore {
             output_node
                 .children()
                 .into_iter()
-                .find(|node| node.name() == leaf_name && node.kind() == NodeKind::Leaf)
+                .find(|node| node.name() == leaf_name)
                 .map(|node| node.id())
                 .ok_or_else(|| {
                     super::unconnected_operation_error("commit-queue RPC output leaf missing")

@@ -23825,6 +23825,18 @@ mod tests {
             .find(|n| n.name() == "action")
             .expect("action leaf")
             .id();
+        let device_leaf_id = cq_input
+            .children()
+            .into_iter()
+            .find(|n| n.name() == "device")
+            .expect("device leaf")
+            .id();
+        let timeout_leaf_id = cq_input
+            .children()
+            .into_iter()
+            .find(|n| n.name() == "timeout-s")
+            .expect("timeout-s leaf")
+            .id();
         let cq_clear_out = Core::execute_operation(
             &core,
             &alice,
@@ -23844,23 +23856,100 @@ mod tests {
         .expect("cq clear output");
         assert_eq!(cq_clear_out.nodes.len(), 1);
 
-        assert!(
-            Core::execute_operation(
+        let cq_purge_out = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            nos_data::codec_json::OperationTree {
+                schema: Arc::clone(&server_schema),
+                operation: cq_action_path.clone(),
+                direction: nos_data::codec_json::OperationDirection::Entry,
+                nodes: vec![
+                    nos_data::codec_json::NodeOperation::Leaf {
+                        node: action_leaf_id,
+                        value: DataValue::Chain("purge".to_owned()),
+                    },
+                    nos_data::codec_json::NodeOperation::Leaf {
+                        node: device_leaf_id,
+                        value: DataValue::Chain("r1".to_owned()),
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("commit-queue-action purge rpc")
+        .expect("cq purge output");
+        assert_eq!(cq_purge_out.nodes.len(), 1);
+
+        let cq_wait_empty_out = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            nos_data::codec_json::OperationTree {
+                schema: Arc::clone(&server_schema),
+                operation: cq_action_path.clone(),
+                direction: nos_data::codec_json::OperationDirection::Entry,
+                nodes: vec![
+                    nos_data::codec_json::NodeOperation::Leaf {
+                        node: action_leaf_id,
+                        value: DataValue::Chain("wait-until-empty".to_owned()),
+                    },
+                    nos_data::codec_json::NodeOperation::Leaf {
+                        node: timeout_leaf_id,
+                        value: DataValue::Chain("1".to_owned()),
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("commit-queue-action wait-until-empty rpc")
+        .expect("cq wait-empty output");
+        assert_eq!(cq_wait_empty_out.nodes.len(), 1);
+
+        for action_needing_id in ["lock", "unlock", "delete", "prune", "wait-until-completed"] {
+            let err = Core::execute_operation(
                 &core,
                 &alice,
                 None,
                 nos_data::codec_json::OperationTree {
                     schema: Arc::clone(&server_schema),
-                    operation: cq_action_path,
+                    operation: cq_action_path.clone(),
                     direction: nos_data::codec_json::OperationDirection::Entry,
                     nodes: vec![nos_data::codec_json::NodeOperation::Leaf {
                         node: action_leaf_id,
-                        value: DataValue::Chain("bogus".to_owned()),
+                        value: DataValue::Chain(action_needing_id.to_owned()),
                     }],
                 },
             )
             .await
-            .is_err()
+            .expect_err("action without id must fail");
+            assert!(
+                err.to_string().contains("missing required leaf 'id'"),
+                "expected missing-id error for {action_needing_id}, got: {err}"
+            );
+        }
+
+        let bogus_err = Core::execute_operation(
+            &core,
+            &alice,
+            None,
+            nos_data::codec_json::OperationTree {
+                schema: Arc::clone(&server_schema),
+                operation: cq_action_path,
+                direction: nos_data::codec_json::OperationDirection::Entry,
+                nodes: vec![nos_data::codec_json::NodeOperation::Leaf {
+                    node: action_leaf_id,
+                    value: DataValue::Chain("bogus".to_owned()),
+                }],
+            },
+        )
+        .await
+        .expect_err("unknown action must fail");
+        assert!(
+            bogus_err
+                .to_string()
+                .contains("unknown commit-queue action"),
+            "unexpected error for bogus action: {bogus_err}"
         );
 
         sim1.stop().await;
