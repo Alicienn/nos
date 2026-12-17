@@ -1,6 +1,6 @@
-module demo-routeur {
+module demo-router {
   yang-version 1.1;
-  namespace "urn:nosopensource:demo:routeur";
+  namespace "urn:nosopensource:demo:router";
   prefix dr;
 
   organization "NOS demo";
@@ -20,15 +20,15 @@ module demo-routeur {
       leaf description {
         type string;
       }
-      leaf adresse {
+      leaf address {
         type string;
         description "IPv4 address/prefix in CIDR notation.";
       }
     }
   }
 
-  container routage {
-    list route-statique {
+  container routing {
+    list static-route {
       key "destination";
       leaf destination {
         type string;

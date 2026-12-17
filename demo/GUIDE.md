@@ -10,7 +10,7 @@ reuse it elsewhere and do not expose its ports on a public network.
 From the repository root, with Rust, OpenSSL and the SSH tools installed:
 
 ```sh
-CARGO_BUILD_JOBS=3 demo/demarrer.sh
+CARGO_BUILD_JOBS=3 demo/start.sh
 ```
 
 The script compiles the two binaries, starts the routers, registers the three
@@ -49,7 +49,7 @@ curl --cacert "/tmp/nos-demo-$(id -u)/ca.pem" -u demo:demo \
 The human build-and-verify bench is:
 
 ```sh
-bash demo/conteneur/test-demo.sh
+bash demo/container/test-demo.sh
 ```
 
 It builds the image from the repository root, runs the checks, then
@@ -66,7 +66,7 @@ The full Docker output is not exercised in this clone; see
 ## Stop
 
 ```sh
-demo/arreter.sh
+demo/stop.sh
 ```
 
 The script stops the server and the simulators. The local files remain
