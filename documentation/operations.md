@@ -357,8 +357,8 @@ cluster:
 
 ### Docker 3-Node HA Validation
 
-`deploiement/docker/docker-compose.cluster-ha.yml`, `deploiement/docker/gen-cluster-certs.sh`, and
-`deploiement/docker/test-cluster-failover.sh` automate a 3-node mTLS cluster bootstrap, Follower
+`deploy/docker/docker-compose.cluster-ha.yml`, `deploy/docker/gen-cluster-certs.sh`, and
+`deploy/docker/test-cluster-failover.sh` automate a 3-node mTLS cluster bootstrap, Follower
 `503` verification, `SIGKILL` leader failover (`< 5 s`), AAA user replication check, and old-leader
 catch-up.
 
