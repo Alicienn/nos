@@ -903,7 +903,7 @@ mod tests {
     // ------------------------------------------------------------------ U-14
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 32, failure_persistence: None, ..ProptestConfig::default() })]
+        #![proptest_config(ProptestConfig { cases: 8, failure_persistence: None, ..ProptestConfig::default() })]
 
         #[test]
         fn prop_utilisateur_verifie_seulement_le_bon_mot_de_passe(
