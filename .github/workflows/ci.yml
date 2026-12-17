@@ -191,12 +191,18 @@ jobs:
             target/llvm-cov-target/*.profdata \
             target/llvm-cov-target/debug/incremental \
             target/llvm-cov-target/debug/.fingerprint/nos-*
-          find target/llvm-cov-target/debug/deps -maxdepth 1 -type f \
-            ! -name '*.rlib' ! -name '*.rmeta' ! -name '*.so' ! -name '*.a' ! -name '*.d' \
-            -delete 2>/dev/null || true
-          find target/llvm-cov-target/debug/deps -maxdepth 1 -name 'libnos_*' -delete 2>/dev/null || true
-          find target/llvm-cov-target/debug -maxdepth 1 -type f -delete 2>/dev/null || true
-          du -sh target || true
+          if [ -d target/llvm-cov-target/debug/deps ]; then
+            find target/llvm-cov-target/debug/deps -maxdepth 1 -type f \
+              ! -name '*.rlib' ! -name '*.rmeta' ! -name '*.so' ! -name '*.a' ! -name '*.d' \
+              -delete
+            find target/llvm-cov-target/debug/deps -maxdepth 1 -name 'libnos_*' -delete
+          fi
+          if [ -d target/llvm-cov-target/debug ]; then
+            find target/llvm-cov-target/debug -maxdepth 1 -type f -delete
+          fi
+          if [ -d target ]; then
+            du -sh target
+          fi
 
   mutation:
     runs-on: ubuntu-24.04
