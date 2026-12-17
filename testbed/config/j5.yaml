@@ -16,7 +16,7 @@ listeners:
     port: 12024
     host_key: ${NOS_J4_DIR}/hote.cle
 profiles: ./profils
-profile_registry: ./profils/registre.yaml
+profile_registry: ./profiles/registre.yaml
 admit_community_profiles: true
 limits:
   max_size_mib: 16

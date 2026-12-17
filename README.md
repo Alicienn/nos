@@ -470,7 +470,7 @@ Most of the code, tests, and specifications in NOS are written by AI coding agen
 | `deploiement/docker/` | Production `nos-server` Dockerfile, entrypoint, and 3-node OpenRaft HA Compose stack |
 | `demo/` | Local and containerized 3-router interactive demo (`pe-paris`, `pe-lyon`, `pe-lille`) |
 | `adapters/` | Southbound Python adapter SDK (`sdk-python`) and SNMP, REST, and example adapters |
-| `profils/` | Declarative multi-vendor device profiles (Nokia SR OS, Juniper Junos, Arista EOS) |
+| `profiles/` | Declarative multi-vendor device profiles (Nokia SR OS, Juniper Junos, Arista EOS, Cisco IOS-XR/XE, Nokia SR Linux) |
 | `contrats/` | Human-governed inter-module trait contracts |
 | `bench/` | Carrier performance objectives (`objectifs.yaml`), benchmark scenarios, and recorded baselines |
 | `tests/end-to-end/` | Declarative YAML end-to-end verification scenarios replayed by `nos-scenario` |

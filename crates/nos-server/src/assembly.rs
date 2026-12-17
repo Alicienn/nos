@@ -19141,7 +19141,7 @@ mod tests {
         let root = folder_test("profil-communautaire");
         let folder = root.join("profil-test");
         std::fs::create_dir_all(&folder).expect("profile folder created");
-        let yaml = include_str!("../../../profils/nokia-sros/profil.yaml")
+        let yaml = include_str!("../../../profiles/nokia-sros/profil.yaml")
             .replace("name: nokia-sros", "name: profil-test");
         std::fs::write(folder.join("profil.yaml"), yaml).expect("profile written");
 
@@ -22990,7 +22990,7 @@ mod tests {
         let simulator = start_nokia_simulator_j2(&user, &secret).await;
         let folder = folder_test(name);
         let profiles = folder.join("profils");
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils/nokia-sros");
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles/nokia-sros");
         std::fs::create_dir_all(profiles.join("nokia-sros")).expect("profile folder created");
         std::fs::copy(
             source.join("profil.yaml"),
@@ -23355,7 +23355,7 @@ mod tests {
 
     #[test]
     fn gnmi_profile_is_routed_to_the_builtin_gnmi_adapter() {
-        let yaml = include_str!("../../../profils/arista-eos/profil.yaml");
+        let yaml = include_str!("../../../profiles/arista-eos/profil.yaml");
         let profile = DeviceProfile::from_yaml(yaml).expect("gNMI profile");
         let settings = adapter_settings(&profile).expect("a gNMI profile goes through an adapter");
         assert_eq!(settings.package, GNMI_ADAPTER_PACKAGE);
@@ -24007,7 +24007,7 @@ mod tests {
         std::fs::create_dir_all(&comm_dir).expect("comm dir");
         std::fs::create_dir_all(&broken_dir).expect("broken dir");
 
-        let sros_yaml = include_str!("../../../profils/nokia-sros/profil.yaml");
+        let sros_yaml = include_str!("../../../profiles/nokia-sros/profil.yaml");
         std::fs::write(sros_dir.join("profil.yaml"), sros_yaml).expect("sros written");
         std::fs::write(
             comm_dir.join("profil.yaml"),

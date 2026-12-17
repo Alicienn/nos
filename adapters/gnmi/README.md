@@ -1,7 +1,7 @@
 # gnmi (built-in adapter)
 
 Southbound gNMI for devices whose profile has `transport: type: gnmi` (for example
-`profils/arista-eos`). The adapter runs inside the NOS process (`runtime.type: builtin`,
+`profiles/arista-eos`). The adapter runs inside the NOS process (`runtime.type: builtin`,
 `kind: gnmi`); there is no child process.
 
 Enable it by putting this directory in the `adapters` packages directory of the daemon

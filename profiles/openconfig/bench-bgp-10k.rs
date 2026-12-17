@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     builder = builder.add_module_text(SCHEMA_BGP, FormatSource::Yang)?;
     let context = Arc::new(builder.compile()?);
     let mut profile = DeviceProfile::from_yaml(
-        "nom: bench\nmarque: example\nmodele: test\nfamille: test\nniveau_support: simulateur\nreconnaissance: [\"urn:test\"]\nmodules: {depart: [\"test\"]}\ndatastore_cible: running\nfiltres_lecture: ['<x/>']\n",
+        "name: bench\nbrand: example\nmodel: test\nfamily: test\nsupport_level: simulateur\nrecognition: [\"urn:test\"]\nmodules: {departure: [\"test\"]}\ntarget_datastore: running\nread_filters: ['<x/>']\n",
     )?;
     profile.extensions.openconfig = Some(OpenconfigParameters {
         modules: vec!["openconfig-network-instance".into()],

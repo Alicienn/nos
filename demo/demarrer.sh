@@ -18,7 +18,7 @@ rm -rf "$dossier"
 mkdir -p "$dossier"; chmod 700 "$dossier"
 "$racine/testbed/scripts/certificats-j4.sh" "$dossier"
 mkdir -p "$dossier/data" "$dossier/cache" "$dossier/profils"
-cp -R "$racine/profils/." "$dossier/profils/"
+cp -R "$racine/profiles/." "$dossier/profils/"
 mkdir -p "$dossier/profils/demo-routeur"
 cp "$racine/demo/profils/demo-routeur/profil.yaml" "$dossier/profils/demo-routeur/profil.yaml"
 python3 - "$dossier/profils/registre.yaml" <<'PY'
