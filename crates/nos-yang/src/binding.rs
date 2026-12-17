@@ -1,5 +1,5 @@
 //! Binding to libyang 3: **only file of the crate where `unsafe` is allowed** (proposal WP101
-//! §2 bis; controlled by `outils/ci/surete_unsafe.py`, dedicated review and human validation).
+//! §2 bis; controlled by `tools/ci/surete_unsafe.py`, dedicated review and human validation).
 //!
 //! # Principle
 //!

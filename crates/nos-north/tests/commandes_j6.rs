@@ -856,7 +856,7 @@ mod tests {
             with,
             "vm1  prete  relances 0  paquets outils,reseau-exemple\n\
              \x20 composant reseau-exemple/reseau.main.Main  actif\n\
-             \x20 composant outils/outils.main.Aide  erreur\n"
+             \x20 composant tools/outils.main.Aide  erreur\n"
         );
         // Error and components together: the error first (contract example).
         let mut v2 = vm("vm2", "en-echec", 5, &["plantage"]);

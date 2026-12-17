@@ -1,5 +1,5 @@
 # Signed release (WP020): nos-server binaries for Linux x86_64 and arm64, CycloneDX SBOM, SHA256SUMS,
-# keyless cosign signatures (GitHub OIDC identity). Checked by outils/ci/verifier_workflows.py.
+# keyless cosign signatures (GitHub OIDC identity). Checked by tools/ci/verifier_workflows.py.
 # The release is created as a draft: a human reviews and publishes it.
 name: release
 
@@ -48,7 +48,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
           mkdir -p dist
           cargo cyclonedx --format json --spec-version 1.5 --target "$TARGET"
           sbom="$(find crates/nos-server -maxdepth 1 -name '*.cdx.json' | head -n 1)"

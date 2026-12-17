@@ -1,5 +1,5 @@
-# Continuous integration on every PR and push (WP020). Checked by outils/ci/verifier_workflows.py.
-# See outils/ci/README.md for jobs, self-hosted runners, and how to re-run checks.
+# Continuous integration on every PR and push (WP020). Checked by tools/ci/verifier_workflows.py.
+# See tools/ci/README.md for jobs, self-hosted runners, and how to re-run checks.
 name: ci
 
 on:
@@ -114,7 +114,7 @@ jobs:
           key: outils-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
       - uses: actions/setup-python@v5.4.0
         with:
@@ -123,13 +123,13 @@ jobs:
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: Workspace tests (excluding banc_* and pending tests)
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
-          outils/verif-rouge/tests_complets.sh --workspace
+          export PATH="$HOME/.nos-tools/bin:$PATH"
+          tools/verif-rouge/tests_complets.sh --workspace
       - name: Python tests for nos-compat (from J6 onward)
         if: hashFiles('crates/nos-compat/python/tests/**') != ''
         run: |
           pip install pytest==8.3.4 coverage==7.6.10 mutmut==3.8.1 grpcio==1.85.1 protobuf==7.36.2
-          outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests
+          tools/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests
       - name: Doctests
         run: cargo test --workspace --doc
 
@@ -161,7 +161,7 @@ jobs:
           key: outils-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
           cargo install --locked --root "$HOME/.nos-outils" cargo-llvm-cov --version 0.6.16
       - uses: actions/setup-python@v5.4.0
@@ -171,12 +171,12 @@ jobs:
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: Line coverage (excluding pending tests)
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
-          filter="$(python3 outils/ci/filtre_nextest.py)"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
+          filter="$(python3 tools/ci/filtre_nextest.py)"
           mkdir -p target
           cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json --no-tests=pass ${filter:+-E "$filter"}
       - name: Per-crate thresholds (85% core, 75% others)
-        run: python3 outils/ci/seuils.py couverture target/couverture.json
+        run: python3 tools/ci/seuils.py couverture target/couverture.json
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
@@ -233,7 +233,7 @@ jobs:
           restore-keys: outils-mut-${{ runner.os }}-${{ runner.arch }}-
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
           cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
       - uses: actions/setup-python@v5.4.0
@@ -256,13 +256,13 @@ jobs:
       - name: Mutation testing on modified lines
         if: steps.diff.outputs.empty != 'true'
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
-          filter="$(python3 outils/ci/filtre_nextest.py)"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
+          filter="$(python3 tools/ci/filtre_nextest.py)"
           # cargo mutants returns 2 (missed mutants) or 3 (timeouts): seuils.py evaluates per crate.
           cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --jobs 2 --timeout-multiplier 2.0 --workspace -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
           case "${status:-0}" in 0|2|3) ;; *) echo "cargo mutants failed (exit code ${status})"; exit 1 ;; esac
           if [ ! -f target/mutants/mutants.out/outcomes.json ]; then echo "No mutants tested (no Rust code changes): nothing to measure."; exit 0; fi
-          python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
+          python3 tools/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
@@ -291,15 +291,15 @@ jobs:
           key: outils-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Build fuzz targets
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
           cargo +nightly-2026-10-01 fuzz build
       - name: 60s per target (corpus in target/fuzz-corpus)
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
           status=0
           for f in fuzz/fuzz_targets/*.rs; do
             target="$(basename "$f" .rs)"
@@ -341,11 +341,11 @@ jobs:
           git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
           files="$(git diff --name-only --diff-filter=AM "$base"...HEAD -- 'crates/nos-compat/python/ncs/*.py' ':(exclude)crates/nos-compat/python/ncs/_proto/*')"
           if [ -z "$files" ]; then echo "No modified Python files."; exit 0; fi
-          coverage_threshold="$(python3 outils/ci/seuils.py seuil couverture nos-compat)"
-          mutation_threshold="$(python3 outils/ci/seuils.py seuil mutation nos-compat)"
+          coverage_threshold="$(python3 tools/ci/seuils.py seuil couverture nos-compat)"
+          mutation_threshold="$(python3 tools/ci/seuils.py seuil mutation nos-compat)"
           python3 -m coverage run --branch --source=crates/nos-compat/python/ncs -m pytest -q crates/nos-compat/python/tests
           python3 -m coverage report --include="$(echo $files | tr ' ' ',')" --fail-under="$coverage_threshold"
-          python3 outils/verif-rouge/mutation_python.py --seuil "$mutation_threshold" --tests crates/nos-compat/python/tests $files
+          python3 tools/verif-rouge/mutation_python.py --seuil "$mutation_threshold" --tests crates/nos-compat/python/tests $files
 
   tools:
     runs-on: ubuntu-24.04
@@ -367,7 +367,7 @@ jobs:
           key: outils-out-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
       - uses: actions/setup-python@v5.4.0
         with:
@@ -375,16 +375,16 @@ jobs:
       - run: pip install pytest==8.3.4 pyyaml==6.0.2 markitdown==0.1.2 pdfminer.six==20240706
       - name: Tooling tests
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
-          python3 -m pytest -q outils
+          export PATH="$HOME/.nos-tools/bin:$PATH"
+          python3 -m pytest -q tools
       - name: Publication checks
-        run: python3 outils/juridique/verifier_proprete.py
+        run: python3 tools/juridique/verifier_proprete.py
       - name: Agent settings
-        run: python3 outils/hooks/verifier_settings.py
+        run: python3 tools/hooks/verifier_settings.py
       - name: Requirement files
-        run: python3 outils/exigences/valider.py connaissances/exigences
+        run: python3 tools/exigences/valider.py connaissances/exigences
       - name: Extracted requirements up to date
-        run: python3 outils/exigences/extraire.py --verifier
+        run: python3 tools/exigences/extraire.py --verifier
 
   traceability:
     runs-on: ubuntu-24.04
@@ -404,7 +404,7 @@ jobs:
       - name: Traceability report
         run: |
           mkdir -p target
-          python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md
+          python3 tools/tracabilite/rapport.py --toutes --sortie target/tracabilite.md
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:

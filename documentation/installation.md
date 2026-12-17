@@ -164,4 +164,4 @@ Useful options: `--initial-config <file.xml>`, `--schema <file.yaml>`, `--withou
 
 No version is published yet. On each `v*` tag, the `release.yml` workflow builds the `x86_64` and `aarch64`
 binaries, a component list (CycloneDX SBOM) and `cosign` signatures, then creates a draft GitHub release that a
-human reviews. How to verify a release is described in `outils/ci/README.md`.
+human reviews. How to verify a release is described in `tools/ci/README.md`.

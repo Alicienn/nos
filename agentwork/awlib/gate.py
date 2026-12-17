@@ -261,7 +261,7 @@ def gate_task(task_id: str, target: Path, repo: Path, base_sha: Optional[str]) -
         # (AW_SUITE_DIFFEREE=<WP>T, posé par l'ouvrier) : la suite complète du projet n'est lancée qu'une fois, au
         # portail du paquet de code, sur un arbre qui contient déjà les tests du T. Les autres contrôles tournent.
         differee = {x.strip().upper() for x in os.environ.get("AW_SUITE_DIFFEREE", "").split(",") if x.strip()}
-        # NOS (2026-11-15) : « bash outils/x.sh » et « outils/x.sh » sont la même commande ; sans cette
+        # NOS (2026-11-15) : « bash tools/x.sh » et « tools/x.sh » sont la même commande ; sans cette
         # normalisation, la suite complète tournait deux fois de suite dans le même portail.
         def _norm(c: str) -> str:
             c = " ".join(c.split())

@@ -1,0 +1,2 @@
+tests/end-to-end/j0_banc/**
+tests/end-to-end/j8_echelle/**

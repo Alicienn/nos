@@ -429,7 +429,7 @@ Check your changes locally:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-bash outils/verif-rouge/tests_complets.sh --workspace
+bash tools/verif-rouge/tests_complets.sh --workspace
 ```
 
 Details on the 7 test layers (unit, locked acceptance tests, `proptest` properties, RFC requirement traceability, device simulators, `cargo-fuzz`, and end-to-end YAML scenarios) live in [`documentation/testing-and-quality.md`](documentation/testing-and-quality.md).
@@ -439,7 +439,7 @@ Details on the 7 test layers (unit, locked acceptance tests, `proptest` properti
 Most of the code, tests, and specifications in NOS are written by AI coding agents working under a strict human-governed pipeline:
 - **Human-owned contracts:** Inter-module Rust trait contracts in [`contrats/`](contrats/) and milestone acceptance criteria are reviewed and locked by humans.
 - **Independent locked acceptance tests:** Acceptance test suites are authored from the contracts before implementation and mechanically protected against weakening or removal.
-- **Automated proof gates:** Changes must pass `clippy -D warnings`, line-coverage thresholds (`cargo llvm-cov`), differential mutation testing (`cargo-mutants` / `mutmut`), and publication hygiene checks (`outils/juridique/`). See [`AGENTS.md`](AGENTS.md) and [`BRIEF-AGENTS.md`](BRIEF-AGENTS.md).
+- **Automated proof gates:** Changes must pass `clippy -D warnings`, line-coverage thresholds (`cargo llvm-cov`), differential mutation testing (`cargo-mutants` / `mutmut`), and publication hygiene checks (`tools/juridique/`). See [`AGENTS.md`](AGENTS.md) and [`BRIEF-AGENTS.md`](BRIEF-AGENTS.md).
 
 ---
 
@@ -476,7 +476,7 @@ Most of the code, tests, and specifications in NOS are written by AI coding agen
 | `tests/end-to-end/` | Declarative YAML end-to-end verification scenarios replayed by `nos-scenario` |
 | `testbed/` | Containerlab network test bench topologies and certificate scripts |
 | `fuzz/` | Continuous `cargo-fuzz` targets |
-| `outils/` | CI threshold gates, RFC traceability, workflow validator, and publication hygiene checks |
+| `tools/` | CI threshold gates, RFC traceability, workflow validator, and publication hygiene checks |
 | `connaissances/` & `docs/rfc/` | Extracted RFC requirements (`RFC6241`, `RFC8040`, `RFC8341`, ...) and reference standards |
 | `documentation/` | Complete user and architecture documentation |
 </details>
@@ -489,4 +489,4 @@ Distributed under the **[Apache License 2.0](LICENSE)**.
 
 NOS is an independent open-source project. It is not affiliated with, sponsored by, endorsed by, or certified by Cisco Systems, Inc., Juniper Networks, Nokia, or Arista Networks. **Cisco**, **NSO**, **IOS-XR**, **Juniper**, **Junos**, **Nokia**, **SR OS**, and **Arista EOS** are trademarks or registered trademarks of their respective owners, used solely to identify third-party products, command dialects, or interoperability interfaces. Compatibility statements do not imply identical behaviour across every version or configuration.
 
-Repository content is independently authored for NOS or derived from identified redistributable public standards. Compatibility declarations in `crates/nos-compat/yang/ncs/` provide only the interface identifiers required for package interoperability; their implementations and descriptions are project-authored. Automated publication checks live in `outils/juridique/`. Public comparative claims require a documented, reproducible, and reviewable methodology.
+Repository content is independently authored for NOS or derived from identified redistributable public standards. Compatibility declarations in `crates/nos-compat/yang/ncs/` provide only the interface identifiers required for package interoperability; their implementations and descriptions are project-authored. Automated publication checks live in `tools/juridique/`. Public comparative claims require a documented, reproducible, and reviewable methodology.

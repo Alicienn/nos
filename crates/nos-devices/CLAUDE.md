@@ -28,7 +28,7 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 
 ## Seuils
 
-- mutation (`cargo mutants`) : au moins 70 % (mesuré par `outils/verif-rouge/score_mutants.py`) ; 80 % pour le code de sécurité et de réplication;
+- mutation (`cargo mutants`) : au moins 70 % (mesuré par `tools/verif-rouge/score_mutants.py`) ; 80 % pour le code de sécurité et de réplication;
 - couverture des lignes (`cargo llvm-cov`) : au moins 75 % ;
 - recul des mesures de plus de 5 % : fusion bloquée.
 
@@ -38,10 +38,10 @@ Les fichiers de `src/` sont créés par WP004 (squelette minimal : une ligne `//
 cargo fmt --all -- --check
 cargo clippy -p nos-devices --all-targets -- -D warnings
 cargo nextest run -p nos-devices --no-tests=pass --lib --test <cible>
-outils/verif-rouge/tests_complets.sh -p nos-devices
+tools/verif-rouge/tests_complets.sh -p nos-devices
 ```
 
-Un WP `T` termine par `outils/verif-rouge/rouge.sh -p nos-devices --test <cible>` (le test compile et échoue).
+Un WP `T` termine par `tools/verif-rouge/rouge.sh -p nos-devices --test <cible>` (le test compile et échoue).
 
 ## Règles Rust (brief)
 

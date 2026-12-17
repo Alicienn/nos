@@ -34,13 +34,13 @@ protected_files:
   - "agentwork/config/harness-manifest.json"
   - "contrats/**"
   - "BRIEF-AGENTS.md"
-  - "outils/hooks/**"
+  - "tools/hooks/**"
   - "CLAUDE.md"
   - "AGENTS.md"
   # Outils de contrôle, protégés après leur WP (relecture de WP002, question connue 3)
-  - "outils/verif-rouge/**"
-  - "outils/juridique/**"
-  - "outils/rfc/**"
+  - "tools/verif-rouge/**"
+  - "tools/juridique/**"
+  - "tools/rfc/**"
 
 # Languages whose anti-cheat checks and default commands are active.
 languages: auto
@@ -62,7 +62,7 @@ python:
 
 rust:
   # Tous les tests du workspace, sauf les tests verrouillés en attente de leur WP de code (CATALOGUE §1.11).
-  test_command: "bash outils/verif-rouge/tests_complets.sh --workspace"
+  test_command: "bash tools/verif-rouge/tests_complets.sh --workspace"
   fmt_command: "cargo fmt --all -- --check"
   clippy_command: "cargo clippy --all-targets -- -D warnings"
   # Anti-cheat analyzer: auto (syn helper, falls back to builtin) | syn | builtin
@@ -93,7 +93,7 @@ rust:
     - "**/.cargo/**"
     - "deny.toml"
   # Test de mutation : appliqué fichier par fichier par les done_when de chaque WP de code
-  # (cargo mutants -f <fichier> ... ; outils/verif-rouge/score_mutants.py, seuils 80 % cœur / 70 % autres,
+  # (cargo mutants -f <fichier> ... ; tools/verif-rouge/score_mutants.py, seuils 80 % cœur / 70 % autres,
   # CATALOGUE §1.10) et par la CI (WP020). La mutation intégrée du portail est désactivée : elle lancerait
   # cargo-mutants sur tout le diff avec les tests rouges en attente (§1.11) et échouerait à chaque WP
   # (et sur chaque WP de contrat, sans tests). Écart à WP002 noté dans A-VALIDER-PAR-HUMAIN.md.
@@ -104,7 +104,7 @@ rust:
     timeout_seconds: 3600
     extra_args: "--test-tool=nextest"
 
-# Seuils du brief (lus par outils/ci/seuils.py, WP020).
+# Seuils du brief (lus par tools/ci/seuils.py, WP020).
 seuils:
   crates_coeur: [nos-data, nos-txn, nos-services]
   mutation_coeur: 0.80

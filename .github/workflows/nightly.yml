@@ -1,5 +1,5 @@
 # Nightly checks (WP020): full mutation testing, long fuzzing, bulk benchmarks, pending machine tests.
-# Checked by outils/ci/verifier_workflows.py. See outils/ci/README.md.
+# Checked by tools/ci/verifier_workflows.py. See tools/ci/README.md.
 name: nightly
 
 on:
@@ -50,7 +50,7 @@ jobs:
           key: outils-nightly-mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/nightly.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
           cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
       - uses: actions/setup-python@v5.4.0
@@ -60,12 +60,12 @@ jobs:
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: Full workspace mutation testing
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
-          filter="$(python3 outils/ci/filtre_nextest.py)"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
+          filter="$(python3 tools/ci/filtre_nextest.py)"
           # cargo mutants returns 2 (missed mutants) or 3 (timeouts): seuils.py evaluates per crate.
           cargo mutants --workspace --test-tool=nextest --output target/mutants -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
           case "${status:-0}" in 0|2|3) ;; *) echo "cargo mutants failed (exit code ${status})"; exit 1 ;; esac
-          python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
+          python3 tools/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
@@ -93,15 +93,15 @@ jobs:
           key: outils-nightly-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/nightly.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Build fuzz targets
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
           cargo +nightly-2026-10-01 fuzz build
       - name: 10 minutes per target (corpus in target/fuzz-corpus)
         run: |
-          export PATH="$HOME/.nos-outils/bin:$PATH"
+          export PATH="$HOME/.nos-tools/bin:$PATH"
           status=0
           for f in fuzz/fuzz_targets/*.rs; do
             target="$(basename "$f" .rs)"
@@ -143,7 +143,7 @@ jobs:
           if-no-files-found: ignore
 
   machine-pending:
-    # Tests waiting on a dedicated Linux machine (outils/verif-rouge/tests_attente_machine.txt, CATALOGUE §6 item 40):
+    # Tests waiting on a dedicated Linux machine (tools/verif-rouge/tests_attente_machine.txt, CATALOGUE §6 item 40):
     # excluded from per-PR CI and executed here on native Linux (no WSL2 mirrored networking).
     runs-on: ubuntu-24.04
     timeout-minutes: 60
