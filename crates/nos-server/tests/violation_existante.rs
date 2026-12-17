@@ -108,7 +108,7 @@ impl BancViolation {
         let configuration = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Arc::new(

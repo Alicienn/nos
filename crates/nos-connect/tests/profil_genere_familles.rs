@@ -150,7 +150,7 @@ fn pgfam_le_profil_nokia_genere_ressemble_au_profil_ecrit_a_la_main() {
         (NS_NOKIA_STATE, "nokia-state"),
     ]);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../profils/nokia-sros/profil.yaml");
+        .join("../../profiles/nokia-sros/profil.yaml");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let by_hand =
         DeviceProfile::from_yaml(&text).unwrap_or_else(|e| panic!("hand-written profile: {e}"));

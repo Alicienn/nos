@@ -84,7 +84,7 @@ write_strategy:
   type: candidate-commit
 "#;
 
-const LOWER_PROFILE: &str = include_str!("../../../profils/nos-lower/profil.yaml");
+const LOWER_PROFILE: &str = include_str!("../../../profiles/nos-lower/profil.yaml");
 
 fn credentials() -> (String, String) {
     let user = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|e| panic!("user variable: {e}"));

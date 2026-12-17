@@ -411,7 +411,7 @@ impl Bench {
         }
         if with_router_profile {
             let source =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profils/nokia-sros/profil.yaml");
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles/nokia-sros/profil.yaml");
             let dir = bench.root.join("profiles").join("nokia-sros");
             std::fs::create_dir_all(&dir)?;
             std::fs::copy(source, dir.join("profil.yaml"))?;

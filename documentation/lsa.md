@@ -26,7 +26,7 @@ Any number of `middle` layers can be chained between `top` and `lower` (for exam
 only link between stages is NETCONF over SSH.
 
 A child node (`middle` or `lower`) is declared in the inventory of its parent node like any NETCONF device, with the
-`nos-lower` profile (`profils/nos-lower/profil.yaml`). That profile recognises a node that announces the `nos-lsa`
+`nos-lower` profile (`profiles/nos-lower/profil.yaml`). That profile recognises a node that announces the `nos-lsa`
 capability, keeps only the **service models** of the child node as implemented modules, and downloads them with
 `get-schema`.
 
