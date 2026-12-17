@@ -127,7 +127,7 @@ COMMANDS: Dict[str, List[Command]] = {
         ("python", "command", "python3 tools/verif-rouge/mutation_python.py (mutmut)", _literal("python3 tools/verif-rouge/mutation_python.py"), "run"),
         ("tools", "command", "python3 -m pytest -q tools", _literal("python3 -m pytest -q tools"), "run"),
         ("tools", "command", "python3 tools/juridique/verifier_proprete.py", _literal("python3 tools/juridique/verifier_proprete.py"), "run"),
-        ("tools", "command", "python3 tools/hooks/verifier_settings.py", _literal("python3 tools/hooks/verifier_settings.py"), "run"),
+        ("tools", "command", "python3 tools/hooks/settings_check.py", _literal("python3 tools/hooks/settings_check.py"), "run"),
         (
             "tools",
             "command",

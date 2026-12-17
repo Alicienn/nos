@@ -6,13 +6,20 @@ code 0 = allowed, code 2 = denied (reason on the error output). Any internal err
 
 | Script | Tool | Role |
 |---|---|---|
-| `garde_bash.py` | `Bash` (and `PowerShell` with `--powershell`) | allowlist of the subagents' commands |
-| `avant_commit.py` | `Bash` | `cargo fmt --check` then `cargo clippy --all-targets -- -D warnings` before any `git commit` |
-| `garde_lecture.py` | `Read`, `Grep`, `Glob`, `Edit`, `Write` | keeps the conventional machine-local `.private/` root opaque |
-| `verifier_settings.py` | none | check of `.claude/settings.json` (exit 0 = compliant) |
-| `commun.py` | none | shared functions |
+| `bash_guard.py` | `Bash` (and `PowerShell` with `--powershell`) | allowlist of the subagents' commands |
+| `pre_commit.py` | `Bash` | `cargo fmt --check` before any `git commit` (compiles nothing) |
+| `path_guard.py` | `Read`, `Grep`, `Glob`, `Edit`, `Write` | keeps the conventional machine-local `.private/` root opaque |
+| `settings_check.py` | none | check of `.claude/settings.json` (exit 0 = compliant) |
+| `hook_common.py` | none | shared functions |
 
-## Allowlist (`garde_bash.py`)
+## No local build before a commit
+
+`pre_commit.py` only runs `cargo fmt --all -- --check`, which compiles nothing. Builds, `cargo clippy`
+and the tests run in CI on every pull request (`.github/workflows/ci.yml`): a local build fills the
+disk with `target/` folders and duplicates the CI. Push the branch, open the pull request and fix what
+the CI reports.
+
+## Allowlist (`bash_guard.py`)
 
 Every segment of the command (split on `&&`, `||`, `;`, `|`, `&`, newlines, outside quotes)
 must be allowed:
@@ -33,23 +40,23 @@ Denied outright: `` ` ``, `$(`, `<(`, `>(`, `eval`, `exec`, `sudo`, `env` withou
 **Exemption of the main checkout.** The allowlist applies when the session's current folder
 is a worktree (`.git` is a file), that is, to the subagents. The orchestrator works in the main checkout of the
 repository (`.git` is a folder) and runs the WPs outside the gate under human control:
-it is exempt. The `deny` rules of `settings.json` and `garde_lecture.py` apply to everyone.
+it is exempt. The `deny` rules of `settings.json` and `path_guard.py` apply to everyone.
 
 ## Testing
 
 ```bash
-python3 tools/hooks/verifier_settings.py
+python3 tools/hooks/settings_check.py
 python3 -m pytest -q tools/hooks
 ```
 
-The `avant_commit` tests build a small crate in a temporary folder; they are skipped
+The `pre_commit` tests format-check a small crate in a temporary folder; they are skipped
 (`pytest.skip`, explicit reason) only if `cargo` is absent (neither native nor under WSL).
 
 ## Adding a command to the allowlist
 
 An agent never modifies these files: it asks a question in its report (section `## Question`,
 CATALOGUE §1.9), with the command, the need and the risks. A human decides, then updates
-`garde_bash.py`, its tests, and `.claude/settings.json` if needed.
+`bash_guard.py`, its tests, and `.claude/settings.json` if needed.
 
 ## Fixes after the independent review (2026-11-10)
 
@@ -57,7 +64,7 @@ The review found bypasses; they are closed and tested (`test_*_bypasses_denied`)
 allowlists of **subcommands** for `git` and `cargo` (instead of denylists), unknown global options
 denied, `$`, `{`, `}` and `~` denied everywhere (except `source ~/.nos-env` in WSL), assignments
 limited to a list (`RUST_LOG`, `RUST_BACKTRACE`, `RUSTDOCFLAGS='-D warnings'`...), `-C` and
-`--manifest-path` limited to the worktree, patterns of `garde_lecture.py` tested on every suffix of absolute
+`--manifest-path` limited to the worktree, patterns of `path_guard.py` tested on every suffix of absolute
 paths, broad Grep/Glob denied in a worktree, writing denied in `.claude/`, `tools/hooks/` and the
 non-git folders, `Monitor`, `NotebookEdit`, `MultiEdit` matchers, and `|| exit 2` on each hook (a hook
 that fails to start denies instead of letting the call through).

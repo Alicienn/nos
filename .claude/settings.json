@@ -41,13 +41,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/garde_bash.py\" || exit 2",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/bash_guard.py\" || exit 2",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/avant_commit.py\" || exit 2",
-            "timeout": 1800
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/pre_commit.py\" || exit 2",
+            "timeout": 300
           }
         ]
       },
@@ -56,7 +56,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/garde_bash.py\" --powershell || exit 2",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/bash_guard.py\" --powershell || exit 2",
             "timeout": 30
           }
         ]
@@ -66,7 +66,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/garde_lecture.py\" || exit 2",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/hooks/path_guard.py\" || exit 2",
             "timeout": 30
           }
         ]

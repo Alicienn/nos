@@ -20,7 +20,7 @@ from typing import List, Optional
 
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import commun  # noqa: E402
+    import hook_common  # noqa: E402
 except BaseException as _e:
     print(f"[hook NOS] denied: hook unusable ({_e!r})", file=sys.stderr)
     sys.exit(2)
@@ -90,7 +90,7 @@ def _match(rel: str, patterns) -> Optional[str]:
 
 def suffixes(path: str) -> List[str]:
     """All the suffixes of a path (by segments), from longest to shortest."""
-    segs = [s for s in commun.normalize(path).split("/") if s]
+    segs = [s for s in hook_common.normalize(path).split("/") if s]
     return ["/".join(segs[i:]) for i in range(len(segs))]
 
 
@@ -102,13 +102,13 @@ def candidates(path: str, cwd: Optional[str]) -> List[str]:
     """Relative paths to test: relative to the repository if possible, plus every suffix of an absolute path."""
     c = clean(path)
     out = []
-    rel = commun.repo_relative(c, cwd)
+    rel = hook_common.repo_relative(c, cwd)
     if rel is not None:
         out.append(rel)
-    if commun.is_absolute(c) or "~" in c:
+    if hook_common.is_absolute(c) or "~" in c:
         out.extend(suffixes(c))
     elif rel is None:
-        out.append(commun.normalize(c))
+        out.append(hook_common.normalize(c))
     return out
 
 
@@ -159,13 +159,13 @@ def search_targets(tool: str, ti: dict, cwd: Optional[str]) -> List[str]:
 
 
 def main() -> None:
-    evt = commun.read_event()
+    evt = hook_common.read_event()
     tool = str(evt.get("tool_name") or "")
     ti = evt.get("tool_input") or {}
     if not isinstance(ti, dict):
-        commun.refuse("tool_input unreadable")
+        hook_common.refuse("tool_input unreadable")
     cwd = evt.get("cwd")
-    worktree = not commun.is_main_checkout(cwd)
+    worktree = not hook_common.is_main_checkout(cwd)
 
     paths = []
     for key in ("file_path", "path", "notebook_path"):
@@ -181,13 +181,13 @@ def main() -> None:
     for c in paths:
         r = is_forbidden(c, cwd)
         if r:
-            commun.refuse(f"{tool} on {r} forbidden by the public-worktree rules")
+            hook_common.refuse(f"{tool} on {r} forbidden by the public-worktree rules")
 
     if worktree and tool in ("Grep", "Glob"):
         for target in search_targets(tool, ti, cwd):
             z = broad_search(target)
             if z:
-                commun.refuse(f"{tool} on \"{target or '.'}\" walks the forbidden zone \"{z}\"; "
+                hook_common.refuse(f"{tool} on \"{target or '.'}\" walks the forbidden zone \"{z}\"; "
                                "give a precise tracked project path")
 
     if worktree and tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
@@ -197,11 +197,11 @@ def main() -> None:
         for c in paths:
             r = relative_to(clean(c), root, cwd)
             if r is None:
-                commun.refuse(f"{tool} on \"{c}\": writing outside your worktree is forbidden")
+                hook_common.refuse(f"{tool} on \"{c}\": writing outside your worktree is forbidden")
             m = _match(r, forbidden_patterns)
             if m and not _match(r, allowed_patterns):
-                commun.refuse(f"{tool} on \"{r}\" forbidden in a worktree (pattern {m})")
-    commun.permit()
+                hook_common.refuse(f"{tool} on \"{r}\" forbidden in a worktree (pattern {m})")
+    hook_common.permit()
 
 
 def worktree_root(cwd: Optional[str]) -> Optional[str]:
@@ -226,8 +226,8 @@ def relative_to(path: str, root: Optional[str], cwd: Optional[str]) -> Optional[
     """Path relative to the worktree root; None if it leaves the worktree."""
     if root is None:
         return None
-    if commun.is_absolute(path):
-        absolute = commun.normalize(path)
+    if hook_common.is_absolute(path):
+        absolute = hook_common.normalize(path)
     else:
         base = cwd or root
         try:
@@ -235,9 +235,9 @@ def relative_to(path: str, root: Optional[str], cwd: Optional[str]) -> Optional[
             base = str(Path(base).resolve())
         except Exception:
             pass
-        absolute = commun.normalize(commun.normalize(base) + "/" + path.replace("\\", "/"))
-    rn = commun.normalize(root)
-    if not commun.within(absolute, rn):
+        absolute = hook_common.normalize(hook_common.normalize(base) + "/" + path.replace("\\", "/"))
+    rn = hook_common.normalize(root)
+    if not hook_common.within(absolute, rn):
         return None
     return absolute[len(rn):].lstrip("/")
 
@@ -248,4 +248,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as e:
-        commun.refuse(f"internal error in the garde_lecture hook ({e!r})")
+        hook_common.refuse(f"internal error in the path_guard hook ({e!r})")
