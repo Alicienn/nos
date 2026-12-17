@@ -146,7 +146,7 @@ xychart-beta
 NOS publishes two container images via GitHub Container Registry (`.github/workflows/deploy-image.yml`), and both can also be built locally from the repository root:
 
 - **`nos-server`** ([`deploiement/docker/Dockerfile`](deploiement/docker/Dockerfile)) — minimal non-root (`nos:nos`) production image containing `nos-server` and the isolated Python 3.12 service worker runtime. No credentials, keys, or demo configs are baked in.
-- **`nos-demo`** ([`demo/conteneur/Dockerfile`](demo/conteneur/Dockerfile)) — self-contained evaluation lab packing `nos-server` alongside three simulated NETCONF routers (`pe-paris`, `pe-lyon`, `pe-lille`).
+- **`nos-demo`** ([`demo/container/Dockerfile`](demo/container/Dockerfile)) — self-contained evaluation lab packing `nos-server` alongside three simulated NETCONF routers (`pe-paris`, `pe-lyon`, `pe-lille`).
 
 <a id="docker-server"></a>
 ### 1. Production Server Container (`nos-server`)
@@ -257,7 +257,7 @@ bash deploiement/docker/test-cluster-failover.sh
 Want to test NOS in 30 seconds without external routers or certificates? Launch `nos-demo`:
 
 ```sh
-# Pull from ghcr.io (or build locally: docker build -t nos-demo:local -f demo/conteneur/Dockerfile .)
+# Pull from ghcr.io (or build locally: docker build -t nos-demo:local -f demo/container/Dockerfile .)
 docker run -d --name nos-demo -p 12024:2024 -p 18888:8888 ghcr.io/alicienn/nos-demo:latest
 
 # Open the interactive SSH CLI (password: demo)
