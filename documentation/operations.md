@@ -5,11 +5,10 @@ This page covers the functions of milestones J7 (operations) and J8 (scale).
 > **State.** The J7 functions are integrated and tested locally; their validation on the testbed is still to be
 > done. Milestone J8 is in progress. Configuration examples come from `testbed/config/j7.yaml` and
 > `testbed/config/j8.yaml`. The rule files that `j7.yaml` names (`nacm-j7.yaml`, `rules-j7.yaml`) are not in the
-> repository (`rules-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`
-> and `rules` at start-up (see [Configuration](configuration.md#operations-sections-j7)). The `waves` and
-> `direct_drifts` sections are accepted and not read: no server command launches a wave deployment, and the
-> daemon does not start the drift detection from the configuration. The `alarms.deduplication_s` key is accepted
-> and ignored too.
+> repository (`rules-j7.yaml` is now provided). The daemon reads the sections `nacm`, `audit`, `alarms`, `git`,
+> `rules` and `direct_drifts` at start-up (see [Configuration](configuration.md#operations-sections-j7)). The `waves`
+> section is accepted and not read yet (no server command launches a wave deployment). The `alarms.deduplication_s`
+> key is accepted and ignored too.
 
 ## Access rights (NACM, RFC 8341)
 
@@ -153,8 +152,11 @@ state from the history.
 
 ## Live drift detection
 
-The module subscribes to the changes of the device (YANG-Push over NETCONF, subscriptions over gNMI). If the
-device cannot do it, it falls back to periodic polling. Code: `crates/nos-devices/src/direct_drifts.rs`.
+When `direct_drifts:` is configured in `config.yaml` (enabled by default whenever the section is present, with
+`poll_interval_s: 300` by default and an optional `devices:` filter), `nos-server serve` runs a background drift
+monitor that periodically compares live devices against the store, raises `out-of-sync` alarms in the alarm table
+on out-of-band changes, and clears them once devices return in sync. Subscription-based YANG-Push / gNMI fallback
+building blocks live in `crates/nos-devices/src/direct_drifts.rs`.
 
 ## Safety rules
 

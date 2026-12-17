@@ -146,7 +146,7 @@ key (never the value). Reference example: `testbed/config/j7.yaml`. The function
 | `git` | `repository` (required), `branch` (`nos-config`), `flush_interval_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations and of the service instances to a local Git repository (woken immediately after every committed transaction, with periodic catch-up fallback). The section enables the export |
 | `rules` | `file`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `file` adds custom rules and may list `disabled: [mass-deletion, ...]` to selectively turn off standard rules (see [Operations](operations.md#safety-rules)); `active: false` disables all rules. In a rule, `exemption_right` is checked against the `nacm` section; `derogation_right` has no effect yet |
 | `waves` | `strategy`, `automatic_rollback` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
-| `direct_drifts` | free | Accepted and not read |
+| `direct_drifts` | `active` / `enabled` (bool, `true`), `poll_interval_s` / `period_s` (1 to 86400, `300`), `poll_interval_ms` (100 to 86400000), `devices` (list, all by default), `preferred_source` | Periodic live out-of-band drift detection in `nos-server serve`: raises `out-of-sync` alarms in the alarm table on drift and clears them once devices return in sync |
 
 Without a section, the module keeps its defaults: the audit log and the alarm table are always open with their
 default settings, and no Git export and no security rule is active.
