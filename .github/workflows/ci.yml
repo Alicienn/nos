@@ -183,6 +183,20 @@ jobs:
           name: couverture
           path: target/couverture.json
           if-no-files-found: ignore
+      - name: Nettoyage du cache couverture (< 10 Go)
+        if: always()
+        run: |
+          rm -rf target/couverture.json \
+            target/llvm-cov-target/*.profraw \
+            target/llvm-cov-target/*.profdata \
+            target/llvm-cov-target/debug/incremental \
+            target/llvm-cov-target/debug/.fingerprint/nos-*
+          find target/llvm-cov-target/debug/deps -maxdepth 1 -type f \
+            ! -name '*.rlib' ! -name '*.rmeta' ! -name '*.so' ! -name '*.a' ! -name '*.d' \
+            -delete 2>/dev/null || true
+          find target/llvm-cov-target/debug/deps -maxdepth 1 -name 'libnos_*' -delete 2>/dev/null || true
+          find target/llvm-cov-target/debug -maxdepth 1 -type f -delete 2>/dev/null || true
+          du -sh target || true
 
   mutation:
     runs-on: ubuntu-24.04
