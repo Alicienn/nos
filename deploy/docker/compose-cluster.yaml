@@ -2,61 +2,61 @@
 # does not yet expose a Raft configuration API; these nodes remain isolated.
 services:
   nos-1:
-    image: nos-server:essai
+    image: nos-server:test
     restart: unless-stopped
     environment:
       NOS_J4_DIR: /run/nos-tls
-      NOS_J6_PACKAGES: /opt/nos/paquets
-      NOS_J6_PACKAGES_TEST: /opt/nos/paquets-test
+      NOS_J6_PACKAGES: /opt/nos/packages
+      NOS_J6_PACKAGES_TEST: /opt/nos/packages-test
       NOS_J6_STATE: /var/lib/nos/compat
     volumes:
-      - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-1:/run/nos-tls:ro"
-      - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-1/config.yaml:/etc/nos/config.yaml:ro"
+      - "${NOS_DOCKER_TEST_DIR:?set NOS_DOCKER_TEST_DIR}/nos-1:/run/nos-tls:ro"
+      - "${NOS_DOCKER_TEST_DIR:?set NOS_DOCKER_TEST_DIR}/nos-1/config.yaml:/etc/nos/config.yaml:ro"
       - nos-1-data:/var/lib/nos
     ports:
       - "127.0.0.1:18888:8888"
       - "127.0.0.1:1830:830"
       - "127.0.0.1:12024:2024"
-    networks: [nos-prive]
+    networks: [nos-private]
 
   nos-2:
-    image: nos-server:essai
+    image: nos-server:test
     restart: unless-stopped
     environment:
       NOS_J4_DIR: /run/nos-tls
-      NOS_J6_PACKAGES: /opt/nos/paquets
-      NOS_J6_PACKAGES_TEST: /opt/nos/paquets-test
+      NOS_J6_PACKAGES: /opt/nos/packages
+      NOS_J6_PACKAGES_TEST: /opt/nos/packages-test
       NOS_J6_STATE: /var/lib/nos/compat
     volumes:
-      - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-2:/run/nos-tls:ro"
-      - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-2/config.yaml:/etc/nos/config.yaml:ro"
+      - "${NOS_DOCKER_TEST_DIR:?set NOS_DOCKER_TEST_DIR}/nos-2:/run/nos-tls:ro"
+      - "${NOS_DOCKER_TEST_DIR:?set NOS_DOCKER_TEST_DIR}/nos-2/config.yaml:/etc/nos/config.yaml:ro"
       - nos-2-data:/var/lib/nos
     ports:
       - "127.0.0.1:28888:8888"
       - "127.0.0.1:2830:830"
       - "127.0.0.1:22024:2024"
-    networks: [nos-prive]
+    networks: [nos-private]
 
   nos-3:
-    image: nos-server:essai
+    image: nos-server:test
     restart: unless-stopped
     environment:
       NOS_J4_DIR: /run/nos-tls
-      NOS_J6_PACKAGES: /opt/nos/paquets
-      NOS_J6_PACKAGES_TEST: /opt/nos/paquets-test
+      NOS_J6_PACKAGES: /opt/nos/packages
+      NOS_J6_PACKAGES_TEST: /opt/nos/packages-test
       NOS_J6_STATE: /var/lib/nos/compat
     volumes:
-      - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-3:/run/nos-tls:ro"
-      - "${NOS_DOCKER_TEST_DIR:?définir NOS_DOCKER_TEST_DIR}/nos-3/config.yaml:/etc/nos/config.yaml:ro"
+      - "${NOS_DOCKER_TEST_DIR:?set NOS_DOCKER_TEST_DIR}/nos-3:/run/nos-tls:ro"
+      - "${NOS_DOCKER_TEST_DIR:?set NOS_DOCKER_TEST_DIR}/nos-3/config.yaml:/etc/nos/config.yaml:ro"
       - nos-3-data:/var/lib/nos
     ports:
       - "127.0.0.1:38888:8888"
       - "127.0.0.1:3830:830"
       - "127.0.0.1:32024:2024"
-    networks: [nos-prive]
+    networks: [nos-private]
 
 networks:
-  nos-prive:
+  nos-private:
     internal: true
 
 volumes:

@@ -37,7 +37,7 @@ cargo check --workspace --all-targets
 ## Docker image
 
 ```sh
-docker build -t nos-server:trial -f deploiement/docker/Dockerfile .
+docker build -t nos-server:trial -f deploy/docker/Dockerfile .
 ```
 
 The image contains the binary, `docker-entrypoint.sh`, Python 3.12, `grpcio`, `protobuf` and the local Python
@@ -71,7 +71,7 @@ docker run -d --name nos \
   running daemon (`docker exec nos nos-server --config /etc/nos/config.yaml packages list`, routed via
   `server.control_socket`).
 
-The `/var/lib/nos` volume keeps the data. More details: `deploiement/docker/README.md`.
+The `/var/lib/nos` volume keeps the data. More details: `deploy/docker/README.md`.
 
 ## First start
 
