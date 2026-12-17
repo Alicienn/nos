@@ -2,12 +2,12 @@
 
 Chaque exigence du projet a un identifiant stable. Les specs et les tests citent ces identifiants ; le
 rapport de traçabilité (WP012) liste ce qui est couvert. Format contrôlé par
-`python3 outils/exigences/valider.py connaissances/exigences` (code 0 si tout est valide, 1 s'il y a des
+`python3 tools/exigences/valider.py connaissances/exigences` (code 0 si tout est valide, 1 s'il y a des
 erreurs, une ligne par erreur `fichier:ligne: raison`, 2 pour une erreur d'usage).
 
 | Dossier ou fichier | Contenu | Écrit par |
 |---|---|---|
-| `rfc/RFC<n>.md` | MUST et SHOULD des quinze RFC (générés, ne pas modifier à la main) | `outils/exigences/extraire.py` (WP009) |
+| `rfc/RFC<n>.md` | MUST et SHOULD des quinze RFC (générés, ne pas modifier à la main) | `tools/exigences/extraire.py` (WP009) |
 | `brief.md` | décisions du brief, une phrase chacune | WP009 |
 | `nso/*.md` | identifiants stables des contrats de compatibilité | tests synthétiques du projet |
 | `gnmi.md` | spécification gNMI (`gNMI-spec-<section>-<MUST\|SHOULD>-<k>`) | WP129, à J5 |
@@ -41,7 +41,7 @@ suivi de ` p. <n>` : la page RFC où figure le mot-clé (citation).
    découpage en phrases ; la page conservée est celle du mot-clé. La numérotation `k` ne dépend pas du
    découpage en phrases, seulement de l'ordre des mots-clés.
 
-`python3 outils/exigences/extraire.py` réécrit les quinze fichiers ; `--verifier` recalcule tout en mémoire
+`python3 tools/exigences/extraire.py` réécrit les quinze fichiers ; `--verifier` recalcule tout en mémoire
 et sort avec le code 1 si un fichier commité diffère de la sortie de l'outil (fichier modifié, manquant ou en trop).
 
 ## 2. Exigences du brief
@@ -82,7 +82,7 @@ Le registre est défini par les tests synthétiques et les implémentations du p
 
 ## 4. Références de groupe
 
-Utilisées dans les specs et les tableaux ; développées par `outils/exigences/ids.py` (`developper`).
+Utilisées dans les specs et les tableaux ; développées par `tools/exigences/ids.py` (`developper`).
 
 | Référence | Sens |
 |---|---|

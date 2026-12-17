@@ -17,7 +17,7 @@ target/
 .venv*
 
 # Liste générée des tests en attente (§1.11 du catalogue)
-outils/ci/tests_en_attente.txt
+tools/ci/tests_en_attente.txt
 
 # Generated and local build artifacts
 *.jar

@@ -29,7 +29,7 @@ Conséquence : une grande partie de `TypeFeuille`, `identite*`, `InfoModule::{fo
 
 ## 2 bis. Liaison libyang (décision : option A)
 
-Ce qui manque à `yang3` s'écrit dans **un module de liaison unique et privé**, `crates/nos-yang/src/liaison.rs`, seul endroit de la crate où `unsafe` est permis (brief, « Interdits » : `unsafe` seulement dans les liaisons vers libyang, avec validation humaine). WP110 l'écrit (`liaison.rs` et la ligne `mod liaison;` de `lib.rs` sont dans ses `owns`, `review_required: true`). Le contrôle `outils/ci/surete_unsafe.py` vérifie que `unsafe` reste dans `liaison.rs` et que chaque bloc est précédé de `// SÛRETÉ :`. `contexte.rs`, `schema.rs`, `bibliotheque.rs` restent sans `unsafe`.
+Ce qui manque à `yang3` s'écrit dans **un module de liaison unique et privé**, `crates/nos-yang/src/liaison.rs`, seul endroit de la crate où `unsafe` est permis (brief, « Interdits » : `unsafe` seulement dans les liaisons vers libyang, avec validation humaine). WP110 l'écrit (`liaison.rs` et la ligne `mod liaison;` de `lib.rs` sont dans ses `owns`, `review_required: true`). Le contrôle `tools/ci/surete_unsafe.py` vérifie que `unsafe` reste dans `liaison.rs` et que chaque bloc est précédé de `// SÛRETÉ :`. `contexte.rs`, `schema.rs`, `bibliotheque.rs` restent sans `unsafe`.
 
 **Déclarations C** : `yang3::ffi`, qui ré-exporte `libyang3-sys` (la crate `-sys` dont `yang3` dépend déjà, même version). Aucune nouvelle dépendance.
 
@@ -173,6 +173,6 @@ I1 `ContexteYang` immuable et partageable entre fils (mêmes chemins, même empr
 
 ## 11. Points ouverts et questions
 
-**Décisions de l'orchestrateur.** Q1 : option A, voir §2 bis (`liaison.rs` et `lib.rs` sont dans les `owns` de WP110, `review_required: true`, contrôle `outils/ci/surete_unsafe.py`). Q2 : `sha2` utilisé, ajouté à `Cargo.toml` par l'orchestrateur. Q3 : règle des modules internes acceptée, **à vérifier au banc sur les modèles du SR OS** (révisions des types IETF différentes de celles de libyang). Q4 : `nom_typedef()` garde `module:nom`, la liaison permet de l'établir. Aides `pub` + `#[doc(hidden)]` acceptées pour le squelette ; **WP110 doit les restreindre à `pub(crate)`** une fois utilisées.
+**Décisions de l'orchestrateur.** Q1 : option A, voir §2 bis (`liaison.rs` et `lib.rs` sont dans les `owns` de WP110, `review_required: true`, contrôle `tools/ci/surete_unsafe.py`). Q2 : `sha2` utilisé, ajouté à `Cargo.toml` par l'orchestrateur. Q3 : règle des modules internes acceptée, **à vérifier au banc sur les modèles du SR OS** (révisions des types IETF différentes de celles de libyang). Q4 : `nom_typedef()` garde `module:nom`, la liaison permet de l'établir. Aides `pub` + `#[doc(hidden)]` acceptées pour le squelette ; **WP110 doit les restreindre à `pub(crate)`** une fois utilisées.
 
 **Ouvert** : performances de compilation de ~35 Mo de YANG (mesure à prévoir) ; `instance-identifier` non normalisé par M1 ; `obligatoire` non transitif ; pas de lecture du texte des `when` / `must` ; un seul datastore dans `bibliotheque_xml`.

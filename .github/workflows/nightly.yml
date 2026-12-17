@@ -1,5 +1,5 @@
 # Nightly checks (WP020): full mutation testing, long fuzzing, bulk benchmarks, pending machine tests.
-# Checked by outils/ci/verifier_workflows.py. See outils/ci/README.md.
+# Checked by tools/ci/verifier_workflows.py. See tools/ci/README.md.
 name: nightly
 
 on:
@@ -61,11 +61,11 @@ jobs:
       - name: Full workspace mutation testing
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
-          filter="$(python3 outils/ci/filtre_nextest.py)"
+          filter="$(python3 tools/ci/filtre_nextest.py)"
           # cargo mutants returns 2 (missed mutants) or 3 (timeouts): seuils.py evaluates per crate.
           cargo mutants --workspace --test-tool=nextest --output target/mutants -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
           case "${status:-0}" in 0|2|3) ;; *) echo "cargo mutants failed (exit code ${status})"; exit 1 ;; esac
-          python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
+          python3 tools/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
       - uses: actions/upload-artifact@v4.6.2
         if: always()
         with:
@@ -143,7 +143,7 @@ jobs:
           if-no-files-found: ignore
 
   machine-pending:
-    # Tests waiting on a dedicated Linux machine (outils/verif-rouge/tests_attente_machine.txt, CATALOGUE §6 item 40):
+    # Tests waiting on a dedicated Linux machine (tools/verif-rouge/tests_attente_machine.txt, CATALOGUE §6 item 40):
     # excluded from per-PR CI and executed here on native Linux (no WSL2 mirrored networking).
     runs-on: ubuntu-24.04
     timeout-minutes: 60

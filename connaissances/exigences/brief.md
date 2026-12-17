@@ -3,7 +3,7 @@
 Décisions de `BRIEF-AGENTS.md` reformulées en une phrase chacune, avec un identifiant `BRIEF-<THEME>-<n>`
 (WP009). Les numéros sont fixés par la table de la spec de WP009 et le CATALOGUE §1.8 : ne jamais les
 renuméroter. Toutes les exigences sont de niveau MUST. Le format est contrôlé par
-`python3 outils/exigences/valider.py connaissances/exigences`.
+`python3 tools/exigences/valider.py connaissances/exigences`.
 
 | id | theme | exigence | rubrique du brief |
 |---|---|---|---|

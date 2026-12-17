@@ -1,5 +1,5 @@
 # Signed release (WP020): nos-server binaries for Linux x86_64 and arm64, CycloneDX SBOM, SHA256SUMS,
-# keyless cosign signatures (GitHub OIDC identity). Checked by outils/ci/verifier_workflows.py.
+# keyless cosign signatures (GitHub OIDC identity). Checked by tools/ci/verifier_workflows.py.
 # The release is created as a draft: a human reviews and publishes it.
 name: release
 

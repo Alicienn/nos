@@ -138,11 +138,11 @@ set. The hardest device to undo is committed last. The details are in
 
 ## Checking the documentation
 
-The five pages of `adapters/docs/` are checked by `outils/adapters/check_docs.py` (links, YAML blocks, forbidden
+The five pages of `adapters/docs/` are checked by `tools/adapters/check_docs.py` (links, YAML blocks, forbidden
 names, English prose):
 
 ```sh
-python3 outils/adapters/check_docs.py
+python3 tools/adapters/check_docs.py
 ```
 
 The adapters have their own tests; see `adapters/README.md`.

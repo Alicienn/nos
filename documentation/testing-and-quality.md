@@ -8,8 +8,8 @@ test is worth anything.
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-bash outils/verif-rouge/tests_complets.sh --workspace     # the whole workspace
-bash outils/verif-rouge/tests_complets.sh -p nos-data     # a single crate
+bash tools/verif-rouge/tests_complets.sh --workspace     # the whole workspace
+bash tools/verif-rouge/tests_complets.sh -p nos-data     # a single crate
 cargo test --workspace --doc                              # documentation examples
 ```
 
@@ -24,13 +24,13 @@ Python tests of the `ncs` library:
 
 ```sh
 pip install pytest grpcio protobuf
-bash outils/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests
+bash tools/verif-rouge/tests_complets.sh --py crates/nos-compat/python/tests
 ```
 
 Tests of the repository tools:
 
 ```sh
-python3 -m pytest -q outils
+python3 -m pytest -q tools
 ```
 
 Tests of the Python adapters (see `adapters/README.md`):
@@ -70,7 +70,7 @@ Examples of properties that are checked:
 ```sh
 # Coverage
 cargo llvm-cov nextest --workspace --json --summary-only --output-path target/coverage.json
-python3 outils/ci/seuils.py couverture target/coverage.json
+python3 tools/ci/seuils.py couverture target/coverage.json
 
 # Mutation, on the changed lines
 cargo mutants --in-diff <file.diff>
@@ -99,8 +99,8 @@ The report lists what is covered and what is not. An uncovered MUST requirement 
 milestone.
 
 ```sh
-python3 outils/tracabilite/rapport.py --jalon J4
-python3 outils/tracabilite/rapport.py --toutes
+python3 tools/tracabilite/rapport.py --jalon J4
+python3 tools/tracabilite/rapport.py --toutes
 ```
 
 ## End-to-end scenarios
@@ -175,4 +175,4 @@ and the messages of the Python bridge (protobuf). The corpus never goes into the
 | `nightly.yml` | every night | full mutation, long fuzz, big measures, testbed |
 | `release.yml` | every `v*` tag | x86_64 and arm64 binaries, SBOM, signatures, draft release |
 
-The measures and the testbed need dedicated runners (`self-hosted`). The details are in `outils/ci/README.md`.
+The measures and the testbed need dedicated runners (`self-hosted`). The details are in `tools/ci/README.md`.

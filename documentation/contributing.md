@@ -8,8 +8,8 @@ agents alike. The reference texts are [BRIEF-AGENTS.md](../BRIEF-AGENTS.md) and 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-bash outils/verif-rouge/tests_complets.sh --workspace
-python3 outils/juridique/verifier_proprete.py
+bash tools/verif-rouge/tests_complets.sh --workspace
+python3 tools/juridique/verifier_proprete.py
 ```
 
 Work on Linux or WSL2. Agents never run on native Windows.
@@ -104,12 +104,12 @@ reject:
 - decompiler output.
 
 ```sh
-python3 outils/juridique/verifier_proprete.py            # files tracked by git
-python3 outils/juridique/verifier_proprete.py --arbre    # also the files not yet tracked
+python3 tools/juridique/verifier_proprete.py            # files tracked by git
+python3 tools/juridique/verifier_proprete.py --arbre    # also the files not yet tracked
 ```
 
 Project documentation belongs in `documentation/`. Runtime output, credentials and generated files are not source
-material and must not be committed. The complete rules are documented in `outils/juridique/README.md`.
+material and must not be committed. The complete rules are documented in `tools/juridique/README.md`.
 
 ## Commit messages
 
