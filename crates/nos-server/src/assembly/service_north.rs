@@ -2117,4 +2117,113 @@ impl ServerCore {
             nodes,
         }))
     }
+
+    /// Executes `/restconf/operations/nos-server:commit-queue-list` or `commit-queue-action`.
+    pub(super) async fn execute_commit_queue_rpc(
+        &self,
+        identity: &nos_north::tls::Identity,
+        name: &str,
+        entry: &nos_data::codec_json::OperationTree,
+    ) -> Result<Option<nos_data::codec_json::OperationTree>, NorthError> {
+        use nos_data::codec_json::{NodeOperation, OperationDirection, OperationTree};
+        use nos_data::value::DataValue;
+        use nos_north::tls::CommitQueueOperation;
+        use nos_yang::schema::NodeKind;
+
+        let schema_path = nos_data::path::DataPath::from_steps(
+            entry
+                .operation
+                .steps()
+                .iter()
+                .map(|step| nos_data::path::Step::simple(step.module.as_deref(), &step.name))
+                .collect(),
+        );
+        let rpc_node = entry.schema.node(&schema_path.to_string()).map_err(|_| {
+            super::unconnected_operation_error("commit-queue RPC schema unavailable")
+        })?;
+        let output_node = rpc_node
+            .children()
+            .into_iter()
+            .find(|node| node.kind() == NodeKind::Output)
+            .ok_or_else(|| {
+                super::unconnected_operation_error("commit-queue RPC output unavailable")
+            })?;
+        let leaf_id = |leaf_name: &str| {
+            output_node
+                .children()
+                .into_iter()
+                .find(|node| node.name() == leaf_name)
+                .map(|node| node.id())
+                .ok_or_else(|| {
+                    super::unconnected_operation_error("commit-queue RPC output leaf missing")
+                })
+        };
+
+        let (operation, out_leaf) = if name == "commit-queue-list" {
+            (CommitQueueOperation::List, "output")
+        } else {
+            let root = nos_north::tls::NorthboundTarget::Server(nos_data::path::DataPath::root());
+            nos_north::tls::Core::authorize_may_write(self, identity, &root)?;
+            let action = super::operation_values(entry, "action")
+                .first()
+                .map(DataValue::canonical_form)
+                .ok_or_else(|| {
+                    super::unconnected_operation_error("missing required leaf 'action'")
+                })?;
+            let item_id = super::operation_values(entry, "id")
+                .first()
+                .and_then(|v| v.canonical_form().parse::<u64>().ok());
+            let require_id = || {
+                item_id.ok_or_else(|| {
+                    super::unconnected_operation_error("missing required leaf 'id' for action")
+                })
+            };
+            let devices = super::operation_values(entry, "device")
+                .into_iter()
+                .map(|v| {
+                    DeviceId::new(&v.canonical_form()).map_err(|_| {
+                        super::unconnected_operation_error("invalid device identifier in input")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let timeout = super::operation_values(entry, "timeout-s")
+                .first()
+                .and_then(|v| v.canonical_form().parse::<u64>().ok())
+                .map(std::time::Duration::from_secs)
+                .unwrap_or_else(|| std::time::Duration::from_secs(30));
+            let op = match action.as_str() {
+                "lock" => CommitQueueOperation::Lock(require_id()?),
+                "unlock" => CommitQueueOperation::Unlock(require_id()?),
+                "delete" => CommitQueueOperation::Delete(require_id()?),
+                "prune" => CommitQueueOperation::Prune {
+                    id: require_id()?,
+                    devices,
+                },
+                "purge" => CommitQueueOperation::Purge(devices),
+                "clear" => CommitQueueOperation::Clear,
+                "wait-until-completed" => CommitQueueOperation::Wait {
+                    id: require_id()?,
+                    timeout,
+                },
+                "wait-until-empty" => CommitQueueOperation::WaitEmpty { timeout },
+                _ => {
+                    return Err(super::unconnected_operation_error(
+                        "unknown commit-queue action",
+                    ));
+                }
+            };
+            (op, "result")
+        };
+
+        let text = self.commit_queue_operation_internal(operation).await?;
+        Ok(Some(OperationTree {
+            schema: Arc::clone(&entry.schema),
+            operation: entry.operation.clone(),
+            direction: OperationDirection::Output,
+            nodes: vec![NodeOperation::Leaf {
+                node: leaf_id(out_leaf)?,
+                value: DataValue::Chain(text),
+            }],
+        }))
+    }
 }
