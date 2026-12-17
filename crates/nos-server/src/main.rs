@@ -455,6 +455,14 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         )?),
         None => None,
     };
+    let direct_drifts = settings_j7.direct_drifts.as_ref().map(|dd| {
+        tracing::info!(
+            poll_interval_ms = dd.poll_interval.as_millis() as u64,
+            filtered_devices = dd.devices.len(),
+            "live direct drift polling active"
+        );
+        nos_server::operations_j7::start_direct_drifts(std::sync::Arc::clone(&base), dd)
+    });
     // LSA: a top node mounts its lower nodes and runs the two-stage queue; a lower node only serves
     // `nos-lsa` (already part of its core). Without the `lsa:` section nothing is built.
     let lsa_top = match j4.lsa.as_ref() {
@@ -811,6 +819,9 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&j4.j8.server.control_socket);
     }
     core.mark_stop();
+    if let Some(dd) = direct_drifts {
+        dd.stop().await;
+    }
     if let Some(export) = git_export
         && let Err(error) = export.stop().await
     {

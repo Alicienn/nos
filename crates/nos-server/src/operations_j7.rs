@@ -29,6 +29,19 @@ const RULES_FILE_MAX_BYTES: u64 = 1024 * 1024;
 const RULE_TEXT_MAX_BYTES: usize = 4096;
 /// Bounds of `git.flush_interval_ms`.
 const GIT_INTERVAL_MS: std::ops::RangeInclusive<u64> = 10..=60_000;
+/// Bounds of `direct_drifts.poll_interval_s`.
+const DRIFTS_INTERVAL_S: std::ops::RangeInclusive<u64> = 1..=86_400;
+/// Bounds of `direct_drifts.poll_interval_ms`.
+const DRIFTS_INTERVAL_MS: std::ops::RangeInclusive<u64> = 100..=86_400_000;
+
+/// Settings of periodic live drift detection (`direct_drifts` section).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectDriftsSettings {
+    /// Interval between two full drift sweeps.
+    pub poll_interval: Duration,
+    /// Optional device name allowlist (empty = monitor all inventory devices).
+    pub devices: Vec<String>,
+}
 
 /// Settings of the Git export (`git` section).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +65,8 @@ pub struct SettingsJ7 {
     pub git: Option<GitSettings>,
     /// Security rules in force; `None` when the section is absent or `active: false`.
     pub rules: Option<RuleSet>,
+    /// Periodic live drift detection; `None` when the section is absent or `active: false`.
+    pub direct_drifts: Option<DirectDriftsSettings>,
     /// Sections or keys that are accepted but have no function behind them. The caller logs them.
     pub warnings: Vec<String>,
 }
@@ -63,6 +78,7 @@ impl Default for SettingsJ7 {
             alarms: nos_devices::alarms::AlarmSettings::by_default(),
             git: None,
             rules: None,
+            direct_drifts: None,
             warnings: Vec::new(),
         }
     }
@@ -98,6 +114,20 @@ struct RulesYaml {
     active: Option<bool>,
     #[serde(default, alias = "disable")]
     disabled: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectDriftsYaml {
+    #[serde(alias = "enabled")]
+    active: Option<bool>,
+    #[serde(alias = "period_s")]
+    poll_interval_s: Option<u64>,
+    poll_interval_ms: Option<u64>,
+    #[serde(default)]
+    devices: Vec<String>,
+    #[serde(rename = "preferred_source", alias = "source_preferee")]
+    _preferred_source: Option<String>,
 }
 
 /// Keys of the `waves` section: read for validation only, nothing consumes them yet.
@@ -246,6 +276,35 @@ impl SettingsJ7 {
             let section: RulesYaml = read_section("rules", value)?;
             if section.active.unwrap_or(true) {
                 settings.rules = Some(rule_set(section.file.as_deref(), &section.disabled)?);
+            }
+        }
+        if let Some(value) = j7.direct_drifts.as_ref() {
+            let section: DirectDriftsYaml = read_section("direct_drifts", value)?;
+            if section.active.unwrap_or(true) {
+                let poll_interval = if let Some(ms) = section.poll_interval_ms {
+                    if !DRIFTS_INTERVAL_MS.contains(&ms) {
+                        bail!(
+                            "invalid `direct_drifts` section: poll_interval_ms must be between {} and {}",
+                            DRIFTS_INTERVAL_MS.start(),
+                            DRIFTS_INTERVAL_MS.end()
+                        );
+                    }
+                    Duration::from_millis(ms)
+                } else {
+                    let secs = section.poll_interval_s.unwrap_or(300);
+                    if !DRIFTS_INTERVAL_S.contains(&secs) {
+                        bail!(
+                            "invalid `direct_drifts` section: poll_interval_s must be between {} and {}",
+                            DRIFTS_INTERVAL_S.start(),
+                            DRIFTS_INTERVAL_S.end()
+                        );
+                    }
+                    Duration::from_secs(secs)
+                };
+                settings.direct_drifts = Some(DirectDriftsSettings {
+                    poll_interval,
+                    devices: section.devices,
+                });
             }
         }
         if let Some(value) = j7.waves.as_ref() {
@@ -499,6 +558,90 @@ pub fn start_git_export(server: Arc<Server>, settings: &GitSettings) -> Result<G
     Ok(GitExportHandle { file, poller })
 }
 
+/// Handle of the running periodic live drift detector. Calling [`Self::stop`] cancels the task.
+pub struct DirectDriftsHandle {
+    poller: tokio::task::JoinHandle<()>,
+}
+
+impl DirectDriftsHandle {
+    /// Stops the periodic live drift polling loop.
+    pub async fn stop(self) {
+        self.poller.abort();
+        let _ = self.poller.await;
+    }
+}
+
+/// Runs a single live drift detection sweep across inventory devices (optionally filtered by
+/// `filter_devices`), raising `out-of-sync` alarms in [`Server::alarm_table`] for drifted devices
+/// and clearing them once devices return in sync. Returns the number of drifted devices detected.
+pub async fn poll_direct_drifts_once(server: &Server, filter_devices: &[String]) -> usize {
+    use nos_connect::notifications::DateTime;
+    use nos_devices::alarms::{AlarmKey, AlarmSeverity, AlarmSignal, AlarmType, ManagedObject};
+    use nos_devices::drifts::SyncState;
+    use nos_north::commands::Engine;
+
+    let Ok(devices) = Engine::list_devices(server).await else {
+        return 0;
+    };
+    let mut drifted = 0usize;
+    for device in devices {
+        if !filter_devices.is_empty()
+            && !filter_devices
+                .iter()
+                .any(|allowed| allowed == device.id.as_str())
+        {
+            continue;
+        }
+        let key = AlarmKey {
+            device: device.id.clone(),
+            managed_object: ManagedObject::Text("running".to_owned()),
+            alarm_type: AlarmType::OutOfSync,
+            specific_problem: String::new(),
+        };
+        match Engine::verify_drifts(server, &device.id).await {
+            Ok(report) if report.state == SyncState::Drift => {
+                drifted += 1;
+                let _ = server.alarm_table().raise(AlarmSignal {
+                    key,
+                    severity: AlarmSeverity::Warning,
+                    text: "out-of-band configuration drift detected".to_owned(),
+                    event_time: DateTime::now(),
+                });
+            }
+            Ok(report) if report.state == SyncState::InPhase => {
+                let _ = server
+                    .alarm_table()
+                    .erase(&key, DateTime::now(), "device is back in sync");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(device = %device.id, %error, "direct drift poll skipped device");
+            }
+        }
+    }
+    drifted
+}
+
+/// Starts the background periodic live drift detection task.
+pub fn start_direct_drifts(
+    server: Arc<Server>,
+    settings: &DirectDriftsSettings,
+) -> DirectDriftsHandle {
+    let interval = settings.poll_interval;
+    let devices = settings.devices.clone();
+    let poller = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Skip the immediate tick at boot so devices can finish initial sync.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let _ = poll_direct_drifts_once(server.as_ref(), &devices).await;
+        }
+    });
+    DirectDriftsHandle { poller }
+}
+
 /// Actor recorded for an author name; `None` when the name is not usable.
 pub fn actor_for_author(author: &str) -> Option<ActorIdentity> {
     ActorIdentity::new_value(author, EntryListener::Cli).ok()
@@ -732,6 +875,207 @@ mod tests {
         }
 
         handle.stop().await.expect("git export stopped cleanly");
+        sim.stop().await;
+        drop(server);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn direct_drifts_yaml_validates_defaults_bounds_and_disable() {
+        let default_j7 = ConfigurationJ7 {
+            direct_drifts: Some(
+                yaml_serde::from_str("source_preferee: yang-push\n").expect("valid yaml"),
+            ),
+            ..ConfigurationJ7::default()
+        };
+        let parsed = SettingsJ7::from_configuration(&default_j7).expect("default direct_drifts");
+        let dd = parsed.direct_drifts.expect("enabled by default");
+        assert_eq!(dd.poll_interval, Duration::from_secs(300));
+        assert!(dd.devices.is_empty());
+
+        let custom_j7 = ConfigurationJ7 {
+            direct_drifts: Some(
+                yaml_serde::from_str("poll_interval_ms: 250\ndevices: [r1]\n")
+                    .expect("custom yaml"),
+            ),
+            ..ConfigurationJ7::default()
+        };
+        let dd_custom = SettingsJ7::from_configuration(&custom_j7)
+            .expect("custom direct_drifts")
+            .direct_drifts
+            .expect("custom enabled");
+        assert_eq!(dd_custom.poll_interval, Duration::from_millis(250));
+        assert_eq!(dd_custom.devices, vec!["r1".to_owned()]);
+
+        let disabled_j7 = ConfigurationJ7 {
+            direct_drifts: Some(yaml_serde::from_str("active: false\n").expect("disabled yaml")),
+            ..ConfigurationJ7::default()
+        };
+        assert!(
+            SettingsJ7::from_configuration(&disabled_j7)
+                .expect("disabled ok")
+                .direct_drifts
+                .is_none()
+        );
+
+        for bad in ["poll_interval_s: 0\n", "poll_interval_ms: 50\n"] {
+            let j7 = ConfigurationJ7 {
+                direct_drifts: Some(yaml_serde::from_str(bad).expect("yaml")),
+                ..ConfigurationJ7::default()
+            };
+            assert!(SettingsJ7::from_configuration(&j7).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn direct_drifts_poll_raises_and_clears_out_of_sync_alarm() {
+        use nos_testkit::sim_netconf::{Authentication, ConfigSimulator, ModuleYang, Simulator};
+        use nos_testkit::sim_store::{Datastore, NodeXml};
+
+        let var_u = "CARGO_PKG_NAME";
+        let var_p = "CARGO_MANIFEST_DIR";
+        let user = std::env::var(var_u).expect("user env");
+        let secret = std::env::var(var_p).expect("secret env");
+
+        let sim_yang = r#"module demo-drift {
+  yang-version 1.1;
+  namespace "urn:demo:drift";
+  prefix dd;
+  revision 2026-11-17;
+  container box {
+    leaf label { type string; }
+  }
+}"#;
+        let mut sim_cfg = ConfigSimulator::new_j2(
+            "sim-drift",
+            Authentication::Password {
+                user,
+                password: secret,
+            },
+        );
+        sim_cfg
+            .capabilities_additional
+            .push("urn:demo:drift?module=demo-drift&revision=2026-11-17".to_owned());
+        sim_cfg.modules.push(ModuleYang {
+            name: "demo-drift".to_owned(),
+            revision: "2026-11-17".to_owned(),
+            namespace_names: "urn:demo:drift".to_owned(),
+            text: sim_yang.to_owned(),
+        });
+        sim_cfg.config_initial = Some(Arc::new(
+            NodeXml::parse(
+                "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><box xmlns=\"urn:demo:drift\"><label>clean</label></box></data>",
+            )
+            .expect("initial xml"),
+        ));
+        let sim = Simulator::start(sim_cfg).await.expect("simulator started");
+
+        let root = std::env::temp_dir().join(format!("nos-j7-drift-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profiles = root.join("profiles");
+        let prof_dir = profiles.join("demo-sim");
+        std::fs::create_dir_all(&prof_dir).expect("prof dir");
+        std::fs::write(
+            prof_dir.join("profil.yaml"),
+            "name: demo-sim\nbrand: demo\nmodel: sim\nfamily: demo\nsupport_level: simulateur\nrecognition: ['urn:demo:drift*']\nmodules: { source: get-schema, departure: [demo-drift] }\ntarget_datastore: candidate\nacquire_lock: true\nvalidate_before_commit: true\nread_filters: ['<box xmlns=\"urn:demo:drift\"/>']\n",
+        )
+        .expect("profil written");
+
+        let server = Arc::new(
+            Server::open(&Configuration {
+                data: root.join("data"),
+                cache_schemas: root.join("cache"),
+                profiles,
+                ..Configuration::default()
+            })
+            .expect("server opened"),
+        );
+
+        let r1 = nos_store::engine::DeviceId::new("r1").expect("r1");
+        server
+            .add_device(
+                Device::new(
+                    "r1",
+                    "127.0.0.1",
+                    "demo-sim",
+                    CredentialsSource::Environment {
+                        user: var_u.to_owned(),
+                        password: var_p.to_owned(),
+                    },
+                    &sim.fingerprint_host_key(),
+                )
+                .expect("device")
+                .with_port(sim.address().port()),
+                "alice",
+            )
+            .await
+            .expect("add device");
+        Engine::load_models(server.as_ref(), &r1, "alice")
+            .await
+            .expect("load models");
+        Engine::sync_from(server.as_ref(), &r1, "alice")
+            .await
+            .expect("sync from");
+
+        // In-sync initially -> 0 drifted.
+        assert_eq!(poll_direct_drifts_once(server.as_ref(), &[]).await, 0);
+
+        // Out-of-band modification directly on the simulator.
+        sim.replace_config(
+            Datastore::Running,
+            NodeXml::parse(
+                "<data xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><box xmlns=\"urn:demo:drift\"><label>rogue</label></box></data>",
+            )
+            .expect("rogue xml"),
+        );
+
+        // Filtered out when `devices` does not include `r1`.
+        assert_eq!(
+            poll_direct_drifts_once(server.as_ref(), &["other".to_owned()]).await,
+            0
+        );
+
+        // Background monitor detects drift and raises `out-of-sync` alarm.
+        let handle = start_direct_drifts(
+            Arc::clone(&server),
+            &DirectDriftsSettings {
+                poll_interval: Duration::from_millis(100),
+                devices: vec!["r1".to_owned()],
+            },
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let snap = server.alarm_table().snapshot().expect("alarm snapshot");
+            if snap.alarms.iter().any(|a| {
+                a.key.device == r1
+                    && a.key.alarm_type == nos_devices::alarms::AlarmType::OutOfSync
+                    && !a.is_erased
+            }) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for out-of-sync alarm"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        handle.stop().await;
+
+        // Reconcile via `sync-from` -> next sweep clears the alarm.
+        Engine::sync_from(server.as_ref(), &r1, "alice")
+            .await
+            .expect("re-sync");
+        assert_eq!(poll_direct_drifts_once(server.as_ref(), &[]).await, 0);
+        let snap_after = server.alarm_table().snapshot().expect("alarm snapshot");
+        assert!(
+            snap_after.alarms.iter().any(|a| {
+                a.key.device == r1
+                    && a.key.alarm_type == nos_devices::alarms::AlarmType::OutOfSync
+                    && a.is_erased
+            }),
+            "out-of-sync alarm should be cleared after sync-from"
+        );
+
         sim.stop().await;
         drop(server);
         let _ = std::fs::remove_dir_all(root);
