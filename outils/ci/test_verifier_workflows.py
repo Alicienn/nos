@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tests for `verifier_workflows.py`: static check of ci.yml, nuit.yml and release.yml (WP020)."""
+"""Tests for `verifier_workflows.py`: static check of ci.yml, nightly.yml, release.yml and deploy-image.yml (WP020)."""
 
 from __future__ import annotations
 
@@ -48,12 +48,12 @@ def test_delivered_workflows():
 # exigence: BRIEF-TEST-1, BRIEF-TEST-2, BRIEF-TEST-3, BRIEF-TEST-4, BRIEF-TEST-6
 def test_commands_of_the_seven_test_types_are_in_the_workflows():
     ci = open(os.path.join(WORKFLOWS, "ci.yml"), encoding="utf-8").read()
-    nuit = open(os.path.join(WORKFLOWS, "nuit.yml"), encoding="utf-8").read()
+    nightly = open(os.path.join(WORKFLOWS, "nightly.yml"), encoding="utf-8").read()
     assert "tests_complets.sh --workspace" in ci  # unit, property, failure tests (nextest)
     assert "tracabilite/rapport.py --toutes" in ci  # RFC conformance
-    assert "tests_complets.sh --profile banc --workspace" not in nuit
-    assert "nos-scenario tests/end-to-end" not in nuit
-    assert "-max_total_time=600" in nuit  # long fuzzing
+    assert "tests_complets.sh --profile banc --workspace" not in nightly
+    assert "nos-scenario tests/end-to-end" not in nightly
+    assert "-max_total_time=600" in nightly  # long fuzzing
 
 
 # exigence: BRIEF-SEC-4
@@ -66,7 +66,7 @@ def test_workflow_unpinned_action(tmp_path):
 
 # exigence: BRIEF-SEC-4
 def test_workflow_major_version_only_action_rejected(tmp_path):
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("actions/cache@v4.2.3", "actions/cache@v4", 1)})
+    d = copy_workflows(tmp_path, **{"nightly.yml": lambda t: t.replace("actions/cache@v4.2.3", "actions/cache@v4", 1)})
     code, output = check_workflows(d)
     assert code == 1 and "actions/cache@v4" in output
 
@@ -99,20 +99,20 @@ def test_workflow_forbidden_secret(tmp_path):
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_secret_outside_env_in_nuit(tmp_path):
+def test_workflow_secret_outside_env_in_nightly(tmp_path):
     d = copy_workflows(
         tmp_path,
-        **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
+        **{"nightly.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.NOS_SIM_MOT_DE_PASSE }}", 1)},
     )
     code, output = check_workflows(d)
-    assert code == 1 and "secret forbidden in nuit.yml" in output
+    assert code == 1 and "secret forbidden in nightly.yml" in output
 
 
 # exigence: BRIEF-SEC-4
-def test_workflow_unknown_secret_in_nuit(tmp_path):
+def test_workflow_unknown_secret_in_nightly(tmp_path):
     d = copy_workflows(
         tmp_path,
-        **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.OTHER_SECRET }}", 1)},
+        **{"nightly.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --bulk --machine nos-mesures-1 --key ${{ secrets.OTHER_SECRET }}", 1)},
     )
     code, output = check_workflows(d)
     assert code == 1 and "OTHER_SECRET" in output
@@ -132,7 +132,7 @@ def test_workflow_missing_command(tmp_path):
     assert code == 1
     assert "nos-bench --small" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--bulk", "--xxxx")})
+    d2 = copy_workflows(tmp_path / "b", **{"nightly.yml": lambda t: t.replace("--bulk", "--xxxx")})
     code, output = check_workflows(d2)
     assert code == 1
     assert "nos-bench --bulk" in output
@@ -154,7 +154,7 @@ def test_workflow_missing_test_and_threshold_commands(tmp_path):
     code, output = check_workflows(d)
     assert code == 1 and "seuils.py couverture" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("--workspace --test-tool=nextest", "--test-tool=nextest")})
+    d2 = copy_workflows(tmp_path / "b", **{"nightly.yml": lambda t: t.replace("--workspace --test-tool=nextest", "--test-tool=nextest")})
     code, output = check_workflows(d2)
     assert code == 1 and "cargo mutants --workspace" in output
 
@@ -193,7 +193,7 @@ def test_workflow_permissions(tmp_path):
     code, output = check_workflows(d)
     assert code == 1 and "permissions" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"nuit.yml": lambda t: t.replace("permissions:\n  contents: read", "permissions:\n  contents: write", 1)})
+    d2 = copy_workflows(tmp_path / "b", **{"nightly.yml": lambda t: t.replace("permissions:\n  contents: read", "permissions:\n  contents: write", 1)})
     code, output = check_workflows(d2)
     assert code == 1 and "permissions" in output
 
@@ -211,7 +211,7 @@ def test_workflow_self_hosted_without_fork_guard(tmp_path):
     d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(SELF_HOSTED_GUARD, "")})
     code, output = check_workflows(d)
     assert code == 1
-    assert "self-hosted" in output and "mesures-petit" in output
+    assert "self-hosted" in output and "bench-small" in output
 
 
 # exigence: BRIEF-SEC-4
@@ -227,7 +227,7 @@ def test_workflow_tools_at_fixed_version(tmp_path):
 
 # exigence: BRIEF-TEST-7
 def test_workflow_nightly_without_date(tmp_path):
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("cargo +nightly-2026-10-01 fuzz build", "cargo +nightly fuzz build", 1)})
+    d = copy_workflows(tmp_path, **{"nightly.yml": lambda t: t.replace("cargo +nightly-2026-10-01 fuzz build", "cargo +nightly fuzz build", 1)})
     code, output = check_workflows(d)
     assert code == 1
     assert "nightly" in output
@@ -270,7 +270,7 @@ def test_command_in_an_echo_or_a_string_does_not_count(tmp_path):
 # exigence: BRIEF-PERF-10
 def test_command_outside_a_run_line_does_not_count(tmp_path):
     # the command is now only in the step name
-    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true").replace("- name: Mesures petit volume", "- name: nos-bench --small --machine nos-mesures-1")})
+    d = copy_workflows(tmp_path, **{"ci.yml": lambda t: t.replace(BENCH, "          true").replace("- name: Small-scale benchmarks", "- name: nos-bench --small --machine nos-mesures-1")})
     code, output = check_workflows(d)
     assert code == 1 and "nos-bench --small" in output
 
@@ -291,21 +291,21 @@ def test_command_in_the_wrong_job(tmp_path):
 
 
 # exigence: BRIEF-TEST-7
-def test_expected_jobs_of_nuit_and_release(tmp_path):
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("  fuzz-long:", "  fuzz-other:")})
+def test_expected_jobs_of_nightly_and_release(tmp_path):
+    d = copy_workflows(tmp_path, **{"nightly.yml": lambda t: t.replace("  fuzz-long:", "  fuzz-other:")})
     code, output = check_workflows(d)
     assert code == 1 and "job missing: fuzz-long" in output
 
-    d2 = copy_workflows(tmp_path / "b", **{"release.yml": lambda t: t.replace("  publier:", "  other:")})
+    d2 = copy_workflows(tmp_path / "b", **{"release.yml": lambda t: t.replace("  publish:", "  other:")})
     code, output = check_workflows(d2)
-    assert code == 1 and "job missing: publier" in output
+    assert code == 1 and "job missing: publish" in output
 
 
 # exigence: BRIEF-TEST-7
-def test_nuit_command_in_the_wrong_job(tmp_path):
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --xxx")})
+def test_nightly_command_in_the_wrong_job(tmp_path):
+    d = copy_workflows(tmp_path, **{"nightly.yml": lambda t: t.replace("nos-bench --bulk --machine nos-mesures-1", "nos-bench --xxx")})
     code, output = check_workflows(d)
-    assert code == 1 and "mesures-gros" in output
+    assert code == 1 and "bench-large" in output
 
 
 # exigence: BRIEF-TEST-7
@@ -350,8 +350,8 @@ def test_self_hosted_condition_of_the_job_not_of_a_step(tmp_path):
     def step_only(t):
         t = t.replace(SELF_HOSTED_GUARD, "")
         return t.replace(
-            "      - name: Mesures petit volume\n",
-            "      - name: Mesures petit volume\n        if: github.event.pull_request.head.repo.full_name == github.repository\n",
+            "      - name: Small-scale benchmarks\n",
+            "      - name: Small-scale benchmarks\n        if: github.event.pull_request.head.repo.full_name == github.repository\n",
         )
 
     d = copy_workflows(tmp_path, **{"ci.yml": step_only})
@@ -388,20 +388,20 @@ def test_release_does_not_run_on_self_hosted(tmp_path):
 # exigence: BRIEF-SEC-4
 def test_nightly_has_no_lab_credentials(tmp_path):
     secret = "        env:\n          LAB_USER: ${{ secrets.LAB_USER }}\n"
-    d = copy_workflows(tmp_path, **{"nuit.yml": lambda t: t.replace("      - name: Mesures gros volume\n", "      - name: Mesures gros volume\n" + secret, 1)})
+    d = copy_workflows(tmp_path, **{"nightly.yml": lambda t: t.replace("      - name: Bulk benchmarks\n", "      - name: Bulk benchmarks\n" + secret, 1)})
     code, output = check_workflows(d)
-    assert code == 1 and "secret forbidden in nuit.yml" in output
+    assert code == 1 and "secret forbidden in nightly.yml" in output
 
 
 # exigence: BRIEF-SEC-4
 def test_release_permissions_per_job(tmp_path):
     d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: read\n    strategy", "    strategy", 1)})
     code, output = check_workflows(d)
-    assert code == 1 and "construire" in output and "contents: read" in output
+    assert code == 1 and "build" in output and "contents: read" in output
 
     d2 = copy_workflows(tmp_path / "b", **{"release.yml": lambda t: t.replace("    permissions:\n      contents: read\n    strategy", "    permissions:\n      contents: write\n    strategy", 1)})
     code, output = check_workflows(d2)
-    assert code == 1 and "construire" in output
+    assert code == 1 and "build" in output
 
 
 # exigence: BRIEF-SEC-4
@@ -452,7 +452,7 @@ def test_injection_in_a_with_field(tmp_path):
 
 
 # exigence: BRIEF-SEC-4
-def test_release_publier_requires_id_token_for_keyless_signature(tmp_path):
+def test_release_publish_requires_id_token_for_keyless_signature(tmp_path):
     d = copy_workflows(tmp_path, **{"release.yml": lambda t: t.replace("    permissions:\n      contents: write\n      id-token: write\n", "    permissions:\n      contents: write\n", 1)})
     code, output = check_workflows(d)
     assert code == 1 and "id-token: write" in output
@@ -465,17 +465,17 @@ def test_runs_on_computed_by_an_unguarded_expression(tmp_path):
     assert code == 1 and "runs-on computed" in output
 
 
-def test_deployer_image_triggers_on_branch_updates_and_tags(tmp_path):
-    d = copy_workflows(tmp_path, **{"deployer-image.yml": lambda t: t.replace("    branches: [master, main]\n", "", 1)})
+def test_deploy_image_triggers_on_branch_updates_and_tags(tmp_path):
+    d = copy_workflows(tmp_path, **{"deploy-image.yml": lambda t: t.replace("    branches: [master, main]\n", "", 1)})
     code, output = check_workflows(d)
-    assert code == 1 and "deployer-image.yml" in output and "branches" in output
+    assert code == 1 and "deploy-image.yml" in output and "branches" in output
 
 
-def test_deployer_image_permissions_restricted_to_packages(tmp_path):
+def test_deploy_image_permissions_restricted_to_packages(tmp_path):
     d = copy_workflows(
         tmp_path,
-        **{"deployer-image.yml": lambda t: t.replace("  contents: read\n  packages: write", "  contents: write\n  packages: write", 1)},
+        **{"deploy-image.yml": lambda t: t.replace("  contents: read\n  packages: write", "  contents: write\n  packages: write", 1)},
     )
     code, output = check_workflows(d)
-    assert code == 1 and "deployer-image.yml" in output and "permissions" in output
+    assert code == 1 and "deploy-image.yml" in output and "permissions" in output
 
