@@ -135,11 +135,16 @@ fn certificate_test() -> Result<NodeCertificates, Box<dyn Error>> {
 }
 
 fn test_addresses() -> Result<Vec<String>, Box<dyn Error>> {
-    let mut addresses = Vec::new();
+    // Keep all listeners bound until all 3 ports are reserved so Linux cannot
+    // hand back the same ephemeral port on the next iteration.
+    let mut listeners = Vec::with_capacity(3);
+    let mut addresses = Vec::with_capacity(3);
     for _ in 0..3 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         addresses.push(listener.local_addr()?.to_string());
+        listeners.push(listener);
     }
+    drop(listeners);
     Ok(addresses)
 }
 
