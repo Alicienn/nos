@@ -13,7 +13,7 @@
 //!
 //! The hardware test suite is kept in the local lab copy. This
 //! list exists because the line `done_when` of the spec only looks for the names `b01` to
-//! `b08` in `profil_juniper.rs` and `pannes_profil_juniper.rs`:
+//! `b08` in `profil_juniper.rs` and `failures_juniper_profile.rs`:
 //! - fn b01_connexion_ssh_hello_Junos
 //! - fn b02_recuperation_schemas_get_schema
 //! - fn b03_lecture_idempotente_config
