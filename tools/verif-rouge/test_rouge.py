@@ -525,7 +525,7 @@ def pending_list(repo: Path) -> list:
     p = subprocess.run([sys.executable, str(PENDING), "--racine", str(repo)], stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, text=True)
     assert p.returncode == 0, output(p)
-    text = (repo / "outils" / "ci" / "tests_en_attente.txt").read_text()
+    text = (repo / "tools" / "ci" / "tests_en_attente.txt").read_text()
     return text.split()
 
 
@@ -543,7 +543,7 @@ def test_pending_tests_without_t_report(tmp_path):
 
 
 def test_pending_snapshot_fallback(tmp_path):
-    snapshot = tmp_path / "outils" / "verif-rouge" / "tests_en_attente.txt"
+    snapshot = tmp_path / "tools" / "verif-rouge" / "tests_en_attente.txt"
     snapshot.parent.mkdir(parents=True)
     snapshot.write_text("tests/example.rs\n", encoding="utf-8")
     assert tests_en_attente.compute(str(tmp_path)) == ["tests/example.rs"]
@@ -551,7 +551,7 @@ def test_pending_snapshot_fallback(tmp_path):
 
 def test_pending_snapshot_matches_local_notes():
     root = Path(__file__).resolve().parents[2]
-    snapshot = root / "outils" / "verif-rouge" / "tests_en_attente.txt"
+    snapshot = root / "tools" / "verif-rouge" / "tests_en_attente.txt"
     assert snapshot.read_text(encoding="utf-8").splitlines() == tests_en_attente.compute(str(root))
 
 

@@ -430,7 +430,7 @@ def test_write_worktree_nested_under_claude(tmp_path):
     wt = tmp_path / "repo" / ".claude" / "worktrees" / "agent-x"
     wt.mkdir(parents=True)
     (wt / ".git").write_text("gitdir: x\n", encoding="utf-8")
-    ok = read_hook_wt("Edit", {"file_path": str(wt / "outils" / "juridique" / "rules.py")}, wt)
+    ok = read_hook_wt("Edit", {"file_path": str(wt / "tools" / "juridique" / "rules.py")}, wt)
     assert ok.returncode == 0, ok.stderr
     ok = read_hook_wt("Write", {"file_path": "crates/nos-data/src/diff.rs", "content": ""}, wt)
     assert ok.returncode == 0, ok.stderr

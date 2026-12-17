@@ -158,7 +158,7 @@ def compute_scope(root: Path, milestone: int, known: list[str], res: Result) -> 
     """Scope from local spec headers or the public snapshot when local specs are absent."""
     packages = root / "agentwork" / "packages"
     if not packages.is_dir():
-        snapshot = root / "outils" / "tracabilite" / "perimetres" / f"J{milestone}.txt"
+        snapshot = root / "tools" / "tracabilite" / "perimetres" / f"J{milestone}.txt"
         if snapshot.is_file():
             for identifier in snapshot.read_text(encoding="utf-8").splitlines():
                 identifier = identifier.strip()

@@ -245,7 +245,7 @@ def test_no_allow_nor_unsafe_in_sources():
             assert "#![allow" not in text, f
             if c != "nos-yang":  # unsafe is only allowed in the libyang bindings
                 # the word in a comment or in a string literal is not unsafe code (same scanner as the CI check)
-                spec = importlib.util.spec_from_file_location("surete_unsafe", REPO / "outils" / "ci" / "surete_unsafe.py")
+                spec = importlib.util.spec_from_file_location("surete_unsafe", REPO / "tools" / "ci" / "surete_unsafe.py")
                 su = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(su)
                 code = "\n".join(su.code_lines(text))

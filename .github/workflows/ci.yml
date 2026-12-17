@@ -114,7 +114,7 @@ jobs:
           key: outils-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
       - uses: actions/setup-python@v5.4.0
         with:
@@ -123,7 +123,7 @@ jobs:
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: Workspace tests (excluding banc_* and pending tests)
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           tools/verif-rouge/tests_complets.sh --workspace
       - name: Python tests for nos-compat (from J6 onward)
         if: hashFiles('crates/nos-compat/python/tests/**') != ''
@@ -161,7 +161,7 @@ jobs:
           key: outils-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
           cargo install --locked --root "$HOME/.nos-outils" cargo-llvm-cov --version 0.6.16
       - uses: actions/setup-python@v5.4.0
@@ -171,7 +171,7 @@ jobs:
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: Line coverage (excluding pending tests)
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           filter="$(python3 tools/ci/filtre_nextest.py)"
           mkdir -p target
           cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json --no-tests=pass ${filter:+-E "$filter"}
@@ -233,7 +233,7 @@ jobs:
           restore-keys: outils-mut-${{ runner.os }}-${{ runner.arch }}-
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
           cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
       - uses: actions/setup-python@v5.4.0
@@ -256,7 +256,7 @@ jobs:
       - name: Mutation testing on modified lines
         if: steps.diff.outputs.empty != 'true'
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           filter="$(python3 tools/ci/filtre_nextest.py)"
           # cargo mutants returns 2 (missed mutants) or 3 (timeouts): seuils.py evaluates per crate.
           cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --jobs 2 --timeout-multiplier 2.0 --workspace -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
@@ -291,15 +291,15 @@ jobs:
           key: outils-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Build fuzz targets
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           cargo +nightly-2026-10-01 fuzz build
       - name: 60s per target (corpus in target/fuzz-corpus)
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           status=0
           for f in fuzz/fuzz_targets/*.rs; do
             target="$(basename "$f" .rs)"
@@ -367,7 +367,7 @@ jobs:
           key: outils-out-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
       - uses: actions/setup-python@v5.4.0
         with:
@@ -375,7 +375,7 @@ jobs:
       - run: pip install pytest==8.3.4 pyyaml==6.0.2 markitdown==0.1.2 pdfminer.six==20240706
       - name: Tooling tests
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           python3 -m pytest -q tools
       - name: Publication checks
         run: python3 tools/juridique/verifier_proprete.py

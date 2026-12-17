@@ -5,7 +5,7 @@ import ids_specs
 
 def test_j1_reads_public_snapshot_without_local_packages(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    snapshot = tmp_path / "outils" / "tracabilite" / "perimetres" / "J1.txt"
+    snapshot = tmp_path / "tools" / "tracabilite" / "perimetres" / "J1.txt"
     snapshot.parent.mkdir(parents=True)
     snapshot.write_text("NSO-DEVICE-TEST-01\n", encoding="utf-8")
     requirements = tmp_path / "requirements"
@@ -19,7 +19,7 @@ def test_j1_prefers_local_packages_to_public_snapshot(tmp_path, monkeypatch, cap
     packages = tmp_path / "agentwork" / "packages"
     packages.mkdir(parents=True)
     (packages / "WP101-spec.md").write_text("NSO-DEVICE-LOCAL-01\n", encoding="utf-8")
-    snapshot = tmp_path / "outils" / "tracabilite" / "perimetres" / "J1.txt"
+    snapshot = tmp_path / "tools" / "tracabilite" / "perimetres" / "J1.txt"
     snapshot.parent.mkdir(parents=True)
     snapshot.write_text("NSO-DEVICE-SNAPSHOT-01\n", encoding="utf-8")
     requirements = tmp_path / "requirements"

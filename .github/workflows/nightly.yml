@@ -50,7 +50,7 @@ jobs:
           key: outils-nightly-mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/nightly.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
           cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
       - uses: actions/setup-python@v5.4.0
@@ -60,7 +60,7 @@ jobs:
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: Full workspace mutation testing
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           filter="$(python3 tools/ci/filtre_nextest.py)"
           # cargo mutants returns 2 (missed mutants) or 3 (timeouts): seuils.py evaluates per crate.
           cargo mutants --workspace --test-tool=nextest --output target/mutants -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
@@ -93,15 +93,15 @@ jobs:
           key: outils-nightly-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/nightly.yml') }}
       - name: Tools (pinned versions)
         run: |
-          echo "$HOME/.nos-tools/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
       - name: Build fuzz targets
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           cargo +nightly-2026-10-01 fuzz build
       - name: 10 minutes per target (corpus in target/fuzz-corpus)
         run: |
-          export PATH="$HOME/.nos-tools/bin:$PATH"
+          export PATH="$HOME/.nos-outils/bin:$PATH"
           status=0
           for f in fuzz/fuzz_targets/*.rs; do
             target="$(basename "$f" .rs)"

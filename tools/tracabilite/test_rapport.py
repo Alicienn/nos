@@ -277,7 +277,7 @@ def test_milestone_snapshots_match_local_specs():
         result = rapport.Result(f"J{milestone}")
         known = rapport.load_requirements(root, result)
         rapport.compute_scope(root, milestone, known, result)
-        snapshot = root / "outils" / "tracabilite" / "perimetres" / f"J{milestone}.txt"
+        snapshot = root / "tools" / "tracabilite" / "perimetres" / f"J{milestone}.txt"
         assert snapshot.read_text(encoding="utf-8").splitlines() == sorted(result.scope, key=rapport.id_key)
 
 

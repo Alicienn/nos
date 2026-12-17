@@ -35,7 +35,7 @@ def compute(root: str) -> List[str]:
     packages = os.path.join(root, "agentwork", "packages")
     reports = os.path.join(root, "agentwork", "reports")
     if not os.path.isdir(packages):
-        snapshot = os.path.join(root, "outils", "verif-rouge", "tests_en_attente.txt")
+        snapshot = os.path.join(root, "tools", "verif-rouge", "tests_en_attente.txt")
         if not os.path.isfile(snapshot):
             return []
         with open(snapshot, encoding="utf-8") as f:
@@ -81,7 +81,7 @@ def ecrire(root: str) -> List[str]:
     """Compute and write tools/ci/tests_en_attente.txt; return the list."""
     # Name kept: called from tools/ci/filtre_nextest.py and from tests_complets.py.
     lst = compute(root)
-    target = os.path.join(root, "outils", "ci", "tests_en_attente.txt")
+    target = os.path.join(root, "tools", "ci", "tests_en_attente.txt")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8", newline="\n") as f:
         f.write("".join(t + "\n" for t in lst))

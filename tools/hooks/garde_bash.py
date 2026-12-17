@@ -51,7 +51,7 @@ ALLOWED_ASSIGNMENTS = {"RUST_LOG", "RUST_BACKTRACE", "CARGO_TERM_COLOR", "NEXTES
 FIXED_VALUE_ASSIGNMENTS = {"RUSTDOCFLAGS": {"-D warnings", "-Dwarnings"}}
 ALLOWED_SCRIPT_PREFIXES = ("tools/",)
 PYTEST_ROOTS = ("tools/", "crates/", "testbed/", "tests/")
-PYTEST_BARE_ROOTS = ("outils", "crates", "testbed", "tests")
+PYTEST_BARE_ROOTS = ("tools", "crates", "testbed", "tests")
 EXACT_SCRIPTS = {"agentwork/scripts/prepare-worktree.sh"}
 WRITE_PROTECTED_ZONES = (".claude/", "tools/hooks/", ".git/", ".private/")
 RE_ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
