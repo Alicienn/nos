@@ -1,7 +1,7 @@
 //! Locked acceptance tests (WP1002T): the `nos-lower` device profile, i.e. a lower NOS node seen
 //! by an upper NOS node as an ordinary NETCONF device (contract WP1001, section 3).
 //!
-//! The profile read is the one of the repository, `profils/nos-lower/` (written by WP1003). The
+//! The profile read is the one of the repository, `profiles/nos-lower/` (written by WP1003). The
 //! simulator of `nos-testkit` plays a lower node and serves invented YANG modules only: a service
 //! model `example-rfs-vlan` that imports `example-rfs-types`, plus invented "internal" modules
 //! (`tailf-example-ext`, `nos-lsa`, `ietf-example-inet`) that the upper node must not implement.
@@ -85,7 +85,7 @@ fn root_repository() -> PathBuf {
 
 fn registry() -> ProfileRegistry {
     ok(
-        ProfileRegistry::from_directory(&root_repository().join("profils")),
+        ProfileRegistry::from_directory(&root_repository().join("profiles")),
         "profile registry",
     )
 }
@@ -485,7 +485,7 @@ async fn nlp_missing_monitoring_capability_is_reported() {
 // exigence: BRIEF-SEC-1
 #[test]
 fn nlp_profile_file_holds_no_secret() {
-    let path = root_repository().join("profils/nos-lower/profil.yaml");
+    let path = root_repository().join("profiles/nos-lower/profil.yaml");
     let text = ok(std::fs::read_to_string(&path), "nos-lower profile.yaml");
     let forbidden = [
         "password",

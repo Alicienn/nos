@@ -25,7 +25,7 @@ RUN groupadd --system nos \
 
 COPY --from=builder /src/target/release/nos-server /usr/local/bin/nos-server
 COPY --from=builder /src/target/release/nos-sim /usr/local/bin/nos-sim
-COPY profils /opt/nos-demo/profils
+COPY profiles /opt/nos-demo/profils
 COPY demo/profiles/demo-router/profil.yaml /opt/nos-demo/demo-router/profil.yaml
 COPY demo/yang/demo-router.yang /opt/nos-demo/demo-router.yang
 COPY testbed/scripts/certificats-j4.sh /opt/nos-demo/certificats-j4.sh

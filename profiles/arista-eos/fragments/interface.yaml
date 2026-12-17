@@ -4,5 +4,5 @@ interfaces:
     - name: Ethernet1
       config:
         name: Ethernet1
-        description: exemple-conformance
+        description: example-conformance
         enabled: true

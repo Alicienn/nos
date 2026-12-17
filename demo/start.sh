@@ -18,7 +18,7 @@ rm -rf "$run_dir"
 mkdir -p "$run_dir"; chmod 700 "$run_dir"
 "$root_dir/testbed/scripts/certificats-j4.sh" "$run_dir"
 mkdir -p "$run_dir/data" "$run_dir/cache" "$run_dir/profiles"
-cp -R "$root_dir/profils/." "$run_dir/profiles/"
+cp -R "$root_dir/profiles/." "$run_dir/profiles/"
 mkdir -p "$run_dir/profiles/demo-router"
 cp "$root_dir/demo/profiles/demo-router/profil.yaml" "$run_dir/profiles/demo-router/profil.yaml"
 python3 - "$run_dir/profiles/registre.yaml" <<'PY'

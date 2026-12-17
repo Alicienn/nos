@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static check of the repository's GitHub Actions workflows (WP020).
 
-Usage: verifier_workflows.py <workflows folder>   (ci.yml, nuit.yml and release.yml expected)
+Usage: verifier_workflows.py <workflows folder>   (ci.yml, nightly.yml, release.yml and deploy-image.yml expected)
 
 Text reading only (standard library, no YAML, no network). Comments (whole-line or end-of-line) are ignored.
 One violation per line: `file<TAB>rule<TAB>detail`.
@@ -19,10 +19,10 @@ Rules (FIXED in the WP020 spec):
   injection          no `${{ github.event.* }}`, `github.head_ref`, `inputs.*`... in a `run:` line;
   pinned-action      every third-party action is pinned to `vX.Y.Z` or to a 40-character SHA;
   trigger            never `pull_request_target`; expected triggers present;
-  permissions        `permissions:` at workflow level, `contents: read` only (ci, nuit); release: `construire`
+  permissions        `permissions:` at workflow level, `contents: read` only (ci, nightly); release: `build`
                      read-only;
   self-hosted        the `if:` of the self-hosted job rejects PRs from third-party repositories;
-  secret             ci.yml, nuit.yml and release.yml only read GITHUB_TOKEN;
+  secret             ci.yml, nightly.yml and release.yml only read GITHUB_TOKEN;
   pinned-tool        `cargo install` and `pip install` at an exact version, no `curl|wget ... | sh`;
   nightly, toolchain
                      the nightly toolchain carries a date; no `rustup default stable` or unpinned toolchain.
@@ -35,25 +35,25 @@ import re
 import sys
 from typing import Dict, List, Optional, Tuple
 
-FILES = ("ci.yml", "nuit.yml", "release.yml", "deployer-image.yml")
+FILES = ("ci.yml", "nightly.yml", "release.yml", "deploy-image.yml")
 NIGHTLY_DATE = r"nightly-\d{4}-\d{2}-\d{2}"
 
 EXPECTED_JOBS: Dict[str, Tuple[str, ...]] = {
     "ci.yml": (
         "format-lint",
         "tests",
-        "couverture",
+        "coverage",
         "mutation",
-        "fuzz-court",
+        "fuzz-short",
         "python",
-        "outils",
-        "tracabilite",
-        "scenarios-verifier",
-        "mesures-petit",
+        "tools",
+        "traceability",
+        "verify-scenarios",
+        "bench-small",
     ),
-    "nuit.yml": ("mutation-complete", "fuzz-long", "mesures-gros"),
-    "release.yml": ("construire", "publier"),
-    "deployer-image.yml": ("image",),
+    "nightly.yml": ("mutation-full", "fuzz-long", "bench-large"),
+    "release.yml": ("build", "publish"),
+    "deploy-image.yml": ("image",),
 }
 
 
@@ -87,14 +87,14 @@ COMMANDS: Dict[str, List[Command]] = {
         ),
         ("tests", "command", "cargo test --workspace --doc", _literal("cargo test --workspace --doc"), "run"),
         (
-            "couverture",
+            "coverage",
             "command",
             "cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json",
             _literal("cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json"),
             "run",
         ),
         (
-            "couverture",
+            "coverage",
             "command",
             "python3 outils/ci/seuils.py couverture target/couverture.json",
             _literal("python3 outils/ci/seuils.py couverture target/couverture.json"),
@@ -114,53 +114,53 @@ COMMANDS: Dict[str, List[Command]] = {
             _literal("python3 outils/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json"),
             "run",
         ),
-        ("fuzz-court", "command", "cargo +nightly-YYYY-MM-DD fuzz build", R_FUZZ_BUILD, "run"),
+        ("fuzz-short", "command", "cargo +nightly-YYYY-MM-DD fuzz build", R_FUZZ_BUILD, "run"),
         (
-            "fuzz-court",
+            "fuzz-short",
             "command",
             "cargo +nightly-YYYY-MM-DD fuzz run <target> target/fuzz-corpus/<target> -- -max_total_time=60",
             r"cargo \+" + NIGHTLY_DATE + r" fuzz run \S+ \S*target/fuzz-corpus/\S+ -- -max_total_time=60(?![0-9])",
             "run",
         ),
-        ("fuzz-court", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
+        ("fuzz-short", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
         ("python", "command", "python3 -m coverage run (Python coverage)", r"python3 -m coverage run", "run"),
         ("python", "command", "python3 outils/verif-rouge/mutation_python.py (mutmut)", _literal("python3 outils/verif-rouge/mutation_python.py"), "run"),
-        ("outils", "command", "python3 -m pytest -q outils", _literal("python3 -m pytest -q outils"), "run"),
-        ("outils", "command", "python3 outils/juridique/verifier_proprete.py", _literal("python3 outils/juridique/verifier_proprete.py"), "run"),
-        ("outils", "command", "python3 outils/hooks/verifier_settings.py", _literal("python3 outils/hooks/verifier_settings.py"), "run"),
+        ("tools", "command", "python3 -m pytest -q outils", _literal("python3 -m pytest -q outils"), "run"),
+        ("tools", "command", "python3 outils/juridique/verifier_proprete.py", _literal("python3 outils/juridique/verifier_proprete.py"), "run"),
+        ("tools", "command", "python3 outils/hooks/verifier_settings.py", _literal("python3 outils/hooks/verifier_settings.py"), "run"),
         (
-            "outils",
+            "tools",
             "command",
             "python3 outils/exigences/valider.py connaissances/exigences",
             _literal("python3 outils/exigences/valider.py connaissances/exigences"),
             "run",
         ),
-        ("outils", "command", "python3 outils/exigences/extraire.py --verifier", _literal("python3 outils/exigences/extraire.py --verifier"), "run"),
+        ("tools", "command", "python3 outils/exigences/extraire.py --verifier", _literal("python3 outils/exigences/extraire.py --verifier"), "run"),
         (
-            "tracabilite",
+            "traceability",
             "command",
             "python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md",
             _literal("python3 outils/tracabilite/rapport.py --toutes --sortie target/tracabilite.md"),
             "run",
         ),
         (
-            "scenarios-verifier",
+            "verify-scenarios",
             "command",
             "cargo run -p nos-testkit --bin nos-scenario -- --verify tests/end-to-end",
             _literal("cargo run -p nos-testkit --bin nos-scenario -- --verify tests/end-to-end"),
             "run",
         ),
-        ("mesures-petit", "command", "nos-bench --small --machine <name>", r"nos-bench --small --machine \S+", "run"),
+        ("bench-small", "command", "nos-bench --small --machine <name>", r"nos-bench --small --machine \S+", "run"),
     ],
-    "nuit.yml": [
+    "nightly.yml": [
         (
-            "mutation-complete",
+            "mutation-full",
             "command",
             "cargo mutants --workspace --test-tool=nextest --output target/mutants (without --in-diff)",
             r"cargo mutants(?![^\n]*--in-diff)[^\n]*--workspace[^\n]*--test-tool=nextest[^\n]*--output target/mutants",
             "run",
         ),
-        ("mutation-complete", "command", "python3 outils/ci/seuils.py mutation <outcomes.json>", R_THRESHOLDS_MUT, "run"),
+        ("mutation-full", "command", "python3 outils/ci/seuils.py mutation <outcomes.json>", R_THRESHOLDS_MUT, "run"),
         ("fuzz-long", "command", "cargo +nightly-YYYY-MM-DD fuzz build", R_FUZZ_BUILD, "run"),
         (
             "fuzz-long",
@@ -170,17 +170,17 @@ COMMANDS: Dict[str, List[Command]] = {
             "run",
         ),
         ("fuzz-long", "command", "fuzz/fuzz_targets", _literal("fuzz/fuzz_targets"), "run"),
-        ("mesures-gros", "command", "nos-bench --bulk --machine <name>", r"nos-bench --bulk --machine \S+", "run"),
+        ("bench-large", "command", "nos-bench --bulk --machine <name>", r"nos-bench --bulk --machine \S+", "run"),
     ],
     "release.yml": [
-        ("construire", "command", "cargo build --release -p nos-server", r"cargo build --release\b.*-p nos-server\b", "run"),
-        ("construire", "command", "x86_64-unknown-linux-gnu", _literal("x86_64-unknown-linux-gnu"), "text"),
-        ("construire", "command", "aarch64-unknown-linux-gnu", _literal("aarch64-unknown-linux-gnu"), "text"),
-        ("construire", "sbom", "CycloneDX or SPDX SBOM (cargo cyclonedx, syft...)", r"cargo[ -]cyclonedx|\bsyft\b|cargo[ -]sbom|spdx-sbom", "run"),
-        ("publier", "command", "SHA256SUMS", _literal("SHA256SUMS"), "run"),
-        ("publier", "signature", "signature of the binaries, the SBOM and the checksums (cosign sign-blob)", r"cosign sign-blob", "run"),
+        ("build", "command", "cargo build --release -p nos-server", r"cargo build --release\b.*-p nos-server\b", "run"),
+        ("build", "command", "x86_64-unknown-linux-gnu", _literal("x86_64-unknown-linux-gnu"), "text"),
+        ("build", "command", "aarch64-unknown-linux-gnu", _literal("aarch64-unknown-linux-gnu"), "text"),
+        ("build", "sbom", "CycloneDX or SPDX SBOM (cargo cyclonedx, syft...)", r"cargo[ -]cyclonedx|\bsyft\b|cargo[ -]sbom|spdx-sbom", "run"),
+        ("publish", "command", "SHA256SUMS", _literal("SHA256SUMS"), "run"),
+        ("publish", "signature", "signature of the binaries, the SBOM and the checksums (cosign sign-blob)", r"cosign sign-blob", "run"),
     ],
-    "deployer-image.yml": [
+    "deploy-image.yml": [
         ("image", "command", "docker/build-push-action", _literal("docker/build-push-action@"), "text"),
         ("image", "command", "deploiement/docker/Dockerfile", _literal("deploiement/docker/Dockerfile"), "text"),
         ("image", "command", "demo/container/Dockerfile", _literal("demo/container/Dockerfile"), "text"),
@@ -190,13 +190,13 @@ COMMANDS: Dict[str, List[Command]] = {
 # Expected triggers: (label, regex on the multi-line text).
 TRIGGERS: Dict[str, List[Tuple[str, str]]] = {
     "ci.yml": [("pull_request", r"(?m)^\s*pull_request:"), ("push", r"(?m)^\s*push:")],
-    "nuit.yml": [
+    "nightly.yml": [
         ("schedule", r"(?m)^\s*schedule:"),
         ("cron", r"(?m)^\s*-\s*cron:"),
         ("workflow_dispatch", r"(?m)^\s*workflow_dispatch:"),
     ],
     "release.yml": [("push", r"(?m)^\s*push:"), ("tags", r"(?m)^\s*tags:"), ("tag v*", r"""['"]v\*['"]""")],
-    "deployer-image.yml": [
+    "deploy-image.yml": [
         ("push", r"(?m)^\s*push:"),
         ("branches", r"(?m)^\s*branches:\s*\[[^\]]*\b(master|main)\b"),
         ("tags", r"(?m)^\s*tags:"),
@@ -472,10 +472,10 @@ def check_file(name: str, text: str, r: Report) -> None:
         r.add(name, "permissions", "`permissions:` missing at workflow level")
     elif isinstance(perms, str):
         r.add(name, "permissions", f"`permissions: {perms}`: write an explicit block")
-    elif name in ("ci.yml", "nuit.yml"):
+    elif name in ("ci.yml", "nightly.yml"):
         if perms != {"contents": "read"}:
             r.add(name, "permissions", f"only `contents: read` is allowed, found: {perms}")
-    elif name == "deployer-image.yml":
+    elif name == "deploy-image.yml":
         if perms != {"contents": "read", "packages": "write"}:
             r.add(name, "permissions", f"expected `contents: read` and `packages: write`, found: {perms}")
     else:
@@ -483,7 +483,7 @@ def check_file(name: str, text: str, r: Report) -> None:
         for k, v in perms.items():
             if k not in allowed_perms or v not in allowed_perms[k]:
                 r.add(name, "permissions", f"permission not allowed for the release: {k}: {v}")
-    if name in ("ci.yml", "nuit.yml"):
+    if name in ("ci.yml", "nightly.yml"):
         for no, l in lines:
             if re.match(r"^\s+[A-Za-z-]+:\s*write(-all)?\s*$", l) or "write-all" in l:
                 r.add(name, "permissions", f"write permission forbidden: {l.strip()}")
@@ -491,11 +491,11 @@ def check_file(name: str, text: str, r: Report) -> None:
         for jid, body in jobs.items():
             ch = job_fields(body)
             pj = permissions_block(*ch["permissions"]) if "permissions" in ch else None
-            if jid == "construire" and pj != {"contents": "read"}:
-                r.add(name, "permissions", f"the construire job must declare `permissions: contents: read` (found: {pj})")
-            if jid == "publier" and (not isinstance(pj, dict) or pj.get("id-token") != "write"):
-                r.add(name, "permissions", f"the publier job signs keylessly: it must declare `id-token: write` (found: {pj})")
-            if jid != "construire" and isinstance(pj, dict):
+            if jid == "build" and pj != {"contents": "read"}:
+                r.add(name, "permissions", f"the build job must declare `permissions: contents: read` (found: {pj})")
+            if jid == "publish" and (not isinstance(pj, dict) or pj.get("id-token") != "write"):
+                r.add(name, "permissions", f"the publish job signs keylessly: it must declare `id-token: write` (found: {pj})")
+            if jid != "build" and isinstance(pj, dict):
                 for k, v in pj.items():
                     if k not in ("contents", "id-token") or v not in ("read", "write"):
                         r.add(name, "permissions", f"permission not allowed in job {jid}: {k}: {v}")
@@ -511,7 +511,7 @@ def check_file(name: str, text: str, r: Report) -> None:
                     r.add(name, "self-hosted", f"runs-on computed by an unguarded expression in job {jid}: {runs_on.strip()}")
         if "self-hosted" not in runs_on:
             continue
-        if name in ("release.yml", "deployer-image.yml"):
+        if name in ("release.yml", "deploy-image.yml"):
             r.add(name, "self-hosted", f"job {jid} must not run on self-hosted")
         elif has_pr:
             cond = ch.get("if", ("", []))[0]
@@ -531,7 +531,7 @@ def check_file(name: str, text: str, r: Report) -> None:
             if secret == "GITHUB_TOKEN":
                 continue
             r.add(name, "secret", f"secret forbidden in {name}: {secret}")
-        if name == "nuit.yml" and not RE_ENV_SECRET.match(l):
+        if name == "nightly.yml" and not RE_ENV_SECRET.match(l):
             if re.search(r"NOS_(BANC|SIM)_[A-Z0-9_]*(MOT_DE_PASSE|LICENCE|UTILISATEUR)", l) and RE_SECRET_SHOWN.search(l):
                 r.add(name, "secret", f"testbed secret written or displayed: {l.strip()}")
 
@@ -550,9 +550,10 @@ def check_file(name: str, text: str, r: Report) -> None:
             r.add(name, "toolchain", f"Rust toolchain not pinned by rust-toolchain.toml: {l}")
         if re.search(r"\bcargo \+(stable|beta)\b", l):
             r.add(name, "toolchain", f"Rust toolchain not pinned: {l}")
-    for no, l in lines:
+    for l in all_run:
         if re.search(r"\bnightly\b(?!-\d{4}-\d{2}-\d{2})", l):
             r.add(name, "nightly", f"nightly toolchain without a fixed date: {l.strip()}")
+    for no, l in lines:
         if re.match(r"^\s*toolchain:\s*['\"]?(stable|beta|nightly)", l):
             r.add(name, "toolchain", f"Rust toolchain not pinned: {l.strip()}")
 
@@ -582,7 +583,7 @@ def main(argv: List[str]) -> int:
     if r.lines:
         print(f"FAILURE: {len(r.lines)} violation(s)")
         return 1
-    print("OK: ci.yml, nuit.yml, release.yml and deployer-image.yml are compliant.")
+    print("OK: ci.yml, nightly.yml, release.yml and deploy-image.yml are compliant.")
     return 0
 
 

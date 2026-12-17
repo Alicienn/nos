@@ -340,7 +340,7 @@ fn prf_existing_netconf_gnmi_and_cli_profiles_load_unchanged() {
     // The loader must accept an adapter profile next to the existing ones.
     let adapter = loaded(&good_yaml(), "adapter profile");
     assert_eq!(adapter.transport_principal().name(), "adapter");
-    let profiles = root_repository().join("profils");
+    let profiles = root_repository().join("profiles");
     for (folder, transport) in [
         ("nokia-sros", "netconf"),
         ("arista-eos", "gnmi"),

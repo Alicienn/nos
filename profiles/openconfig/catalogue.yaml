@@ -1,23 +1,23 @@
 # OpenConfig dependency catalogue. No YANG schema is embedded.
 # The modules are resolved later by the fixed-revision model loader (WP501 §8.2).
 source:
-  type: depot-git
+  type: git-repo
   url: https://github.com/openconfig/public.git
-  revision: à-définir-par-le-loader-de-modèles
+  revision: to-be-pinned-by-model-loader
 modules:
   interfaces:
     name: openconfig-interfaces
-    revision_yang: à-définir-par-la-révision-du-dépôt
+    revision_yang: to-be-pinned-by-repo-revision
   vlan:
     name: openconfig-vlan
-    revision_yang: à-définir-par-la-révision-du-dépôt
+    revision_yang: to-be-pinned-by-repo-revision
   bgp:
     name: openconfig-network-instance
-    revision_yang: à-définir-par-la-révision-du-dépôt
-  routage-statique:
+    revision_yang: to-be-pinned-by-repo-revision
+  static-routing:
     name: openconfig-network-instance
-    revision_yang: à-définir-par-la-révision-du-dépôt
-  modules-augment:
+    revision_yang: to-be-pinned-by-repo-revision
+  augment-modules:
     - openconfig-if-ip
     - openconfig-if-ethernet
     - openconfig-local-routing

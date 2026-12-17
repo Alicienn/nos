@@ -7,7 +7,7 @@ network-instances:
           - vlan-id: 100
             config:
               vlan-id: 100
-              name: exemple-vlan100
+              name: example-vlan100
               status: ACTIVE
 interfaces:
   interface:
