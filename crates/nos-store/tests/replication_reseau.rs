@@ -380,7 +380,15 @@ async fn catch_up_run(count: u64) -> Result<bool, Box<dyn std::error::Error>> {
 #[tokio::test]
 // exigence: NSO-HA-RAFT-17
 async fn rr_catch_up_by_snapshot_node_lagging() -> TestResult {
-    let identical_items = catch_up_run(12_000).await?;
+    // Raft triggers a snapshot at `LogsSinceLast(2_000)`, so 2_500 entries
+    // already exercise real snapshot catch-up without spending >5 min in CI;
+    // set `NOS_STRESS_TESTS=1` to run the full 12_000-entry stress loop.
+    let count = if std::env::var_os("NOS_STRESS_TESTS").is_some() {
+        12_000
+    } else {
+        2_500
+    };
+    let identical_items = catch_up_run(count).await?;
     assert!(
         identical_items,
         "the lagging node must catch up via snapshot"
