@@ -12,6 +12,11 @@ on:
   push:
     branches: [master, main]
     tags: ["v*"]
+    paths-ignore:
+      - "README.md"
+      - "**/README.md"
+      - "documentation/**"
+      - "CHANGELOG.md"
   workflow_dispatch:
     inputs:
       tag:
