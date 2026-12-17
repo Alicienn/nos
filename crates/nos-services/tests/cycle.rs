@@ -1,7 +1,7 @@
 //! Locked tests (WP316T): lifecycle of a service (`CycleServices::compute`, `schedule`,
 //! `apply`) on protocol simulators, failures included (contract WP302 §5).
 //!
-//! Setup: that of `crates/nos-txn/tests/pannes_annexe.rs` (WP325T). Each test that needs the
+//! Setup: that of `crates/nos-txn/tests/failures_annex.rs` (WP325T). Each test that needs the
 //! simulators re-runs the binary on its own (credentials set by
 //! `Command::env`). The pure-calculation tests (`compute`) open no simulator.
 //!
