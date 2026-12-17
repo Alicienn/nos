@@ -18715,7 +18715,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Server::open(&configuration).expect("server");
@@ -18817,7 +18817,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Server::open(&configuration).expect("server initialized without connector");
@@ -19017,7 +19017,7 @@ mod tests {
             Server::open(&Configuration {
                 data: folder.join("data"),
                 cache_schemas: folder.join("cache"),
-                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
                 packages: None,
                 substitute: None,
                 ..Configuration::default()
@@ -19061,7 +19061,7 @@ mod tests {
             Server::open(&Configuration {
                 data: folder.join("data"),
                 cache_schemas: folder.join("cache"),
-                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
                 packages: None,
                 substitute: None,
                 ..Configuration::default()
@@ -19629,7 +19629,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("donnees"),
             cache_schemas: folder.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Arc::new(Server::open(&configuration).expect("test server opened"));
@@ -20324,7 +20324,7 @@ mod tests {
         let config = Configuration {
             data: folder.join("donnees"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Server::open(&config).expect("server opened");
@@ -20447,7 +20447,7 @@ mod tests {
         let config = Configuration {
             data: folder.clone(),
             cache_schemas: cache.clone(),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Server::open(&config).expect("new store opened");
@@ -20478,7 +20478,7 @@ mod tests {
         let config = Configuration {
             data: folder.join("donnees"),
             cache_schemas: cache,
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             packages: None,
             substitute: None,
             ..Configuration::default()
@@ -20543,7 +20543,7 @@ mod tests {
         let server = Server::open(&Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             packages: None,
             substitute: None,
             ..Configuration::default()
@@ -20580,7 +20580,7 @@ mod tests {
         let config = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             packages: None,
             substitute: None,
             ..Configuration::default()
@@ -20726,7 +20726,7 @@ mod tests {
             Server::open(&Configuration {
                 data: folder.join("data"),
                 cache_schemas: folder.join("cache"),
-                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
                 packages: None,
                 substitute: None,
                 ..Configuration::default()
@@ -21191,7 +21191,7 @@ mod tests {
         let config = Configuration {
             data: folder.clone(),
             cache_schemas: cache.clone(),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Server::open(&config).expect("new store opened");
@@ -21253,7 +21253,7 @@ mod tests {
         let config = Configuration {
             data: root_temp.join("donnees"),
             cache_schemas: root_temp.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
 
@@ -21424,7 +21424,7 @@ mod tests {
         let config = Configuration {
             data: root_temp.join("donnees"),
             cache_schemas: root_temp.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
 
@@ -21528,7 +21528,7 @@ mod tests {
         let config = Configuration {
             data: root_temp.join("donnees"),
             cache_schemas: root_temp.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
 
@@ -21621,7 +21621,7 @@ mod tests {
         let config = Configuration {
             data: root_temp.join("donnees"),
             cache_schemas: root_temp.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
 
@@ -21762,7 +21762,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Server::open(&configuration).expect("server opened");
@@ -21798,7 +21798,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             transactions: crate::config::ServerSettings {
                 lock_timeout: std::time::Duration::from_millis(2),
                 ..Default::default()
@@ -21845,7 +21845,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("data"),
             cache_schemas: folder.join("cache"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         {
@@ -21967,7 +21967,7 @@ mod tests {
             let configuration = Configuration {
                 data: folder.join("donnees"),
                 cache_schemas: folder.join("cache-schemas"),
-                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
                 ..Configuration::default()
             };
             let server = Arc::new(Server::open(&configuration).expect("test server opened"));
@@ -22751,7 +22751,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("donnees"),
             cache_schemas: folder.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Arc::new(Server::open(&configuration).expect("test server opened"));
@@ -22910,7 +22910,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("donnees"),
             cache_schemas: folder.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Arc::new(Server::open(&configuration).expect("server opened"));
@@ -23196,7 +23196,7 @@ mod tests {
         let configuration = Configuration {
             data: folder.join("donnees"),
             cache_schemas: folder.join("cache-schemas"),
-            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+            profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
             ..Configuration::default()
         };
         let server = Arc::new(Server::open(&configuration).expect("server opened"));
@@ -23381,7 +23381,7 @@ mod tests {
             Server::open(&Configuration {
                 data: folder.join("data"),
                 cache_schemas: folder.join("cache"),
-                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
                 ..Configuration::default()
             })
             .expect("server opened"),
@@ -23491,7 +23491,7 @@ mod tests {
             Server::open(&Configuration {
                 data: folder.join("data"),
                 cache_schemas: folder.join("cache"),
-                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profils"),
+                profiles: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../profiles"),
                 packages: Some(pkg_root.clone()),
                 ..Configuration::default()
             })
