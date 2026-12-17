@@ -9,7 +9,7 @@
 <br/>
 
 [![CI](https://github.com/Alicienn/nos/actions/workflows/ci.yml/badge.svg)](https://github.com/Alicienn/nos/actions/workflows/ci.yml)
-[![Docker Images](https://github.com/Alicienn/nos/actions/workflows/deployer-image.yml/badge.svg)](https://github.com/Alicienn/nos/actions/workflows/deployer-image.yml)
+[![Docker Images](https://github.com/Alicienn/nos/actions/workflows/deploy-image.yml/badge.svg)](https://github.com/Alicienn/nos/actions/workflows/deploy-image.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-0ea5e9.svg)](LICENSE)
 [![Rust 1.99.1 (2024)](https://img.shields.io/badge/Rust-1.99.1_%C2%B7_Edition_2024-f97316.svg)](rust-toolchain.toml)
 [![Memory Safety](https://img.shields.io/badge/unsafe-forbidden-10b981.svg)](Cargo.toml)
@@ -143,7 +143,7 @@ xychart-beta
 <a id="quick-start"></a>
 ## <img src="documentation/assets/icons/container.svg" width="20" height="20" align="absmiddle" alt=""> Quick Start (Docker Server)
 
-NOS publishes two container images via GitHub Container Registry (`.github/workflows/deployer-image.yml`), and both can also be built locally from the repository root:
+NOS publishes two container images via GitHub Container Registry (`.github/workflows/deploy-image.yml`), and both can also be built locally from the repository root:
 
 - **`nos-server`** ([`deploiement/docker/Dockerfile`](deploiement/docker/Dockerfile)) — minimal non-root (`nos:nos`) production image containing `nos-server` and the isolated Python 3.12 service worker runtime. No credentials, keys, or demo configs are baked in.
 - **`nos-demo`** ([`demo/conteneur/Dockerfile`](demo/conteneur/Dockerfile)) — self-contained evaluation lab packing `nos-server` alongside three simulated NETCONF routers (`pe-paris`, `pe-lyon`, `pe-lille`).
@@ -470,7 +470,7 @@ Most of the code, tests, and specifications in NOS are written by AI coding agen
 | `deploiement/docker/` | Production `nos-server` Dockerfile, entrypoint, and 3-node OpenRaft HA Compose stack |
 | `demo/` | Local and containerized 3-router interactive demo (`pe-paris`, `pe-lyon`, `pe-lille`) |
 | `adapters/` | Southbound Python adapter SDK (`sdk-python`) and SNMP, REST, and example adapters |
-| `profils/` | Declarative multi-vendor device profiles (Nokia SR OS, Juniper Junos, Arista EOS) |
+| `profiles/` | Declarative multi-vendor device profiles (Nokia SR OS, Juniper Junos, Arista EOS, Cisco IOS-XR/XE, Nokia SR Linux) |
 | `contrats/` | Human-governed inter-module trait contracts |
 | `bench/` | Carrier performance objectives (`objectifs.yaml`), benchmark scenarios, and recorded baselines |
 | `tests/end-to-end/` | Declarative YAML end-to-end verification scenarios replayed by `nos-scenario` |

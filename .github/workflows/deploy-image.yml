@@ -1,12 +1,12 @@
-# Construit les images Docker de NOS et les publie dans le registre GitHub (ghcr.io), en privé comme le dépôt :
-#   - ghcr.io/<propriétaire>/nos-server : le serveur seul (deploiement/docker/Dockerfile) ;
-#   - ghcr.io/<propriétaire>/nos-demo   : la démo tout-en-un, serveur + routeurs simulés (demo/conteneur/Dockerfile).
-# Déclenchement :
-#   - automatique à chaque mise à jour de `master` ou `main` : images `<branche>`, `sha-<court>` et `latest` ;
-#   - automatique à chaque étiquette de version poussée (`git tag v1.2.3 && git push origin v1.2.3`) :
-#     images `1.2.3`, `sha-<court>` et `latest` ;
-#   - manuel (onglet Actions > « Déployer l'image » > Run workflow, ou `gh workflow run deployer-image.yml`).
-name: Déployer l'image
+# Builds NOS Docker images and publishes them to GitHub Container Registry (ghcr.io):
+#   - ghcr.io/<owner>/nos-server : standalone server (deploiement/docker/Dockerfile);
+#   - ghcr.io/<owner>/nos-demo   : all-in-one demo with server + simulated routers (demo/conteneur/Dockerfile).
+# Triggers:
+#   - automatic on every push to `master` or `main`: `<branch>`, `sha-<short>`, and `latest` tags;
+#   - automatic on every version tag (`git tag v1.2.3 && git push origin v1.2.3`):
+#     `1.2.3`, `sha-<short>`, and `latest` tags;
+#   - manual (Actions tab > "Deploy image" > Run workflow, or `gh workflow run deploy-image.yml`).
+name: Deploy image
 
 on:
   push:
@@ -14,12 +14,12 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      etiquette:
-        description: "Étiquette de l'image (ex. 0.9.0, essai)"
+      tag:
+        description: "Image tag (e.g. 0.9.0, test)"
         required: true
-        default: "essai"
+        default: "test"
       latest:
-        description: "Mettre aussi l'étiquette latest"
+        description: "Also publish the latest tag"
         type: boolean
         default: false
 
@@ -28,7 +28,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: deployer-image-${{ github.ref }}
+  group: deploy-image-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -42,45 +42,45 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - nom: nos-server
+          - name: nos-server
             dockerfile: deploiement/docker/Dockerfile
-          - nom: nos-demo
+          - name: nos-demo
             dockerfile: demo/conteneur/Dockerfile
     env:
-      ETIQUETTE_MANUELLE: ${{ inputs.etiquette }}
-      LATEST_MANUEL: ${{ inputs.latest }}
-      NOM: ${{ matrix.nom }}
+      MANUAL_TAG: ${{ inputs.tag }}
+      MANUAL_LATEST: ${{ inputs.latest }}
+      IMAGE_NAME: ${{ matrix.name }}
       DOCKERFILE: ${{ matrix.dockerfile }}
     steps:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      - name: Place disque du runner
+      - name: Free runner disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && df -h /
-      - name: Dockerfile présent
+      - name: Verify Dockerfile exists
         run: test -s "$DOCKERFILE"
-      - name: Étiquettes de l'image
+      - name: Compute image tags
         run: |
-          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')/$NOM"
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')/$IMAGE_NAME"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-              etiquette="${GITHUB_REF_NAME#v}"
+              tag="${GITHUB_REF_NAME#v}"
             else
-              etiquette="$GITHUB_REF_NAME"
+              tag="$GITHUB_REF_NAME"
             fi
             latest=true
           else
-            etiquette="$ETIQUETTE_MANUELLE"
-            latest="$LATEST_MANUEL"
+            tag="$MANUAL_TAG"
+            latest="$MANUAL_LATEST"
           fi
-          printf '%s' "$etiquette" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
-          court="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
+          printf '%s' "$tag" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          short="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
           {
-            echo "ETIQUETTES<<FIN"
-            echo "$image:$etiquette"
-            echo "$image:sha-$court"
+            echo "IMAGE_TAGS<<EOF"
+            echo "$image:$tag"
+            echo "$image:sha-$short"
             if [ "$latest" = "true" ]; then echo "$image:latest"; fi
-            echo "FIN"
+            echo "EOF"
           } >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3.7.1
       - uses: docker/login-action@v3.3.0
@@ -93,17 +93,17 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           push: true
-          tags: ${{ env.ETIQUETTES }}
-          cache-from: type=gha,scope=${{ matrix.nom }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.nom }}
+          tags: ${{ env.IMAGE_TAGS }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-      - name: Résumé
+      - name: Summary
         run: |
           {
-            echo "### $NOM"
+            echo "### $IMAGE_NAME"
             echo '```'
-            printf '%s\n' "$ETIQUETTES"
+            printf '%s\n' "$IMAGE_TAGS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

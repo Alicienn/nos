@@ -58,17 +58,17 @@ write its configuration. **It is not code**, and it holds no secret and no YANG 
 | `arista-eos` | Arista EOS (EOS 4.30 and later) | gNMI over TLS, OpenConfig | `communautaire` |
 | `nos-lower` | A NOS node seen as a device by a top node | NETCONF | `communautaire` |
 
-The `profils/openconfig/` folder holds the catalogue of the OpenConfig layer (interfaces, BGP, VLAN, static
+The `profiles/openconfig/` folder holds the catalogue of the OpenConfig layer (interfaces, BGP, VLAN, static
 routing).
 
 The three support levels are `certifie` (hardware-validated), `simulateur` (tested on a simulator) and
-`communautaire` (not verified). The registry `profils/registre.yaml` keeps all the profiles at the
+`communautaire` (not verified). The registry `profiles/registre.yaml` keeps all the profiles at the
 `communautaire` level until the hardware validation is completed and recorded. The `nos-lower` profile is
 explained in [Layered architecture](lsa.md).
 
 ### Format
 
-A profile is stored in `profils/<name>/profil.yaml`. The folder carries the name of the profile.
+A profile is stored in `profiles/<name>/profil.yaml`. The folder carries the name of the profile.
 
 ```yaml
 # Invented device, no real brand
@@ -116,7 +116,7 @@ timeouts:
 | `timeouts` | Connection and response delays (defaults 10 s and 60 s) | no |
 
 Newer profiles add `transport` (type and port), `write_strategy`, `quirks`, `openconfig` and
-`conformance_kit.fragments`: see `profils/juniper-junos/profil.yaml` and `profils/arista-eos/profil.yaml`.
+`conformance_kit.fragments`: see `profiles/juniper-junos/profil.yaml` and `profiles/arista-eos/profil.yaml`.
 The `transport` type is `netconf`, `gnmi`, `cli` or `adapter`. A profile with `type: adapter` hands the device
 to an external adapter: see [Southbound adapters](adapters.md). A profile with `type: gnmi` is served by the
 built-in `gnmi` adapter, which must be present in the `adapters` folder: without it the device is refused (see
@@ -134,9 +134,9 @@ The full contract is in `contrats/nos-connect/connect.md`, section 6.
 
 ## Adding a device from a new brand
 
-1. Create `profils/<name>/profil.yaml` and a `README.md` that says how to prepare the device.
-2. Add configuration fragments in `profils/<name>/fragments/` for the conformance kit.
-3. Register the profile in `profils/registre.yaml`, at the `communautaire` level.
+1. Create `profiles/<name>/profil.yaml` and a `README.md` that says how to prepare the device.
+2. Add configuration fragments in `profiles/<name>/fragments/` for the conformance kit.
+3. Register the profile in `profiles/registre.yaml`, at the `communautaire` level.
 4. Pass the **conformance kit**: every profile must pass it to be accepted.
 
 ```sh

@@ -172,7 +172,7 @@ and the messages of the Python bridge (protobuf). The corpus never goes into the
 | Workflow | When | Content |
 |---|---|---|
 | `ci.yml` | pushes and pull requests | format, Clippy, tests, coverage, mutation of the diff, short fuzz, tools, traceability, scenarios, small measures |
-| `nuit.yml` | every night | full mutation, long fuzz, big measures, testbed |
+| `nightly.yml` | every night | full mutation, long fuzz, big measures, testbed |
 | `release.yml` | every `v*` tag | x86_64 and arm64 binaries, SBOM, signatures, draft release |
 
 The measures and the testbed need dedicated runners (`self-hosted`). The details are in `outils/ci/README.md`.

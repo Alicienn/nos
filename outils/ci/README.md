@@ -6,9 +6,9 @@ apply the per-crate thresholds and check the workflows themselves.
 | File | Role |
 |---|---|
 | `.github/workflows/ci.yml` | on every PR and every merge into `main` |
-| `.github/workflows/nuit.yml` | every night (02:17 UTC) and by hand |
+| `.github/workflows/nightly.yml` | every night (02:17 UTC) and by hand |
 | `.github/workflows/release.yml` | on every `v*` tag |
-| `.github/workflows/deployer-image.yml` | on every push to `master`/`main`, every `v*` tag, and by hand (builds & pushes `nos-server` and `nos-demo` to GHCR) |
+| `.github/workflows/deploy-image.yml` | on every push to `master`/`main`, every `v*` tag, and by hand (builds & pushes `nos-server` and `nos-demo` to GHCR) |
 | `seuils.py` | `seuils.py couverture <llvm-cov.json>` / `seuils.py mutation <outcomes.json>` / `seuils.py seuil <couverture\|mutation> <crate>` |
 | `verifier_workflows.py` | `verifier_workflows.py .github/workflows`: static check of the four workflows |
 | `filtre_nextest.py` | prints the nextest filter that excludes the pending tests (CATALOGUE §1.11) |
@@ -19,25 +19,25 @@ apply the per-crate thresholds and check the workflows themselves.
 |---|---|---|
 | `format-lint` | GitHub | `cargo fmt --check`, `cargo clippy -D warnings` |
 | `tests` | GitHub | `tests_complets.sh --workspace` (without `banc_*`, without pending tests), Python tests of `nos-compat` (as soon as the folder exists), documentation tests |
-| `couverture` | GitHub | `cargo llvm-cov nextest`, then `seuils.py couverture` |
+| `coverage` | GitHub | `cargo llvm-cov nextest`, then `seuils.py couverture` |
 | `mutation` | GitHub | `cargo mutants --in-diff` (the PR diff), then `seuils.py mutation` |
-| `fuzz-court` | GitHub | dated Rust nightly (only here), 60 s per target of `fuzz/fuzz_targets/` |
+| `fuzz-short` | GitHub | dated Rust nightly (only here), 60 s per target of `fuzz/fuzz_targets/` |
 | `python` | GitHub | `coverage.py` and `mutmut` on the modified Python files (nothing to measure before J6) |
-| `outils` | GitHub | tests of `outils/`, publication checks, agent settings, requirements |
-| `tracabilite` | GitHub | traceability report published as an artifact (blocks only on a citation error) |
-| `scenarios-verifier` | GitHub | `nos-scenario --verifier tests/end-to-end` (skipped while the folder is empty) |
-| `mesures-petit` | **self-hosted** `[self-hosted, linux, mesures]`, opt-in avec `MESURES_RUNNER_ENABLED=true` | `nos-bench --small --machine nos-mesures-1`; code 1 = regression of more than 5 %, code 3 = incompatible reference |
+| `tools` | GitHub | tests of `outils/`, publication checks, agent settings, requirements |
+| `traceability` | GitHub | traceability report published as an artifact (blocks only on a citation error) |
+| `verify-scenarios` | GitHub | `nos-scenario --verify tests/end-to-end` (skipped while the folder is empty) |
+| `bench-small` | **self-hosted** `[self-hosted, linux, mesures]`, opt-in with `MESURES_RUNNER_ENABLED=true` | `nos-bench --small --machine nos-mesures-1`; code 1 = regression of more than 5 %, code 3 = incompatible reference |
 
-## Jobs of `nuit.yml`
+## Jobs of `nightly.yml`
 
-`mutation-complete` (the whole workspace, `seuils.py mutation`), `fuzz-long` (10 min per target, dated nightly),
-and `mesures-gros` (**self-hosted** `mesures`, `nos-bench --bulk`).
+`mutation-full` (the whole workspace, `seuils.py mutation`), `fuzz-long` (10 min per target, dated nightly),
+and `bench-large` (**self-hosted** `mesures`, `nos-bench --bulk`).
 
 ## `release.yml`
 
-`construire` (matrix: `x86_64-unknown-linux-gnu` on `ubuntu-24.04`, `aarch64-unknown-linux-gnu` on the native ARM
+`build` (matrix: `x86_64-unknown-linux-gnu` on `ubuntu-24.04`, `aarch64-unknown-linux-gnu` on the native ARM
 runner `ubuntu-24.04-arm`): `cargo build --release -p nos-server`, CycloneDX SBOM (`cargo-cyclonedx`).
-`publier`: `SHA256SUMS`, keyless `cosign sign-blob` signature of each binary, the SBOM and the checksum file
+`publish`: `SHA256SUMS`, keyless `cosign sign-blob` signature of each binary, the SBOM and the checksum file
 (one `*.sigstore.json` per file), then a GitHub release **as a draft** (a human reviews and publishes it).
 
 Verify a release:
@@ -62,7 +62,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 - **Tools installed by `cargo install --locked --version X`** in `~/.nos-outils`, cached by GitHub; the cache
   changes when the workflow changes.
 - **Rust toolchain**: `rustup toolchain install` without arguments reads `rust-toolchain.toml` (pinned stable). Only
-  `fuzz-court` and `fuzz-long` install `nightly-2026-10-01` (never a bare `nightly`).
+  `fuzz-short` and `fuzz-long` install `nightly-2026-10-01` (never a bare `nightly`).
 
 ## To be provided by a human
 
@@ -70,15 +70,15 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 
 | Labels | For | Prerequisites |
 |---|---|---|
-| `self-hosted, linux, mesures` | `mesures-petit`, `mesures-gros` | stable, dedicated machine (same machine name in the references: `nos-mesures-1`), `rustup`, `git`, cmake, clang, protoc |
-| `self-hosted, linux, banc` | `banc` of `nuit.yml` | Docker, containerlab, `rustup`, `git`, cmake, clang, protoc, a user allowed to run the testbed (see `testbed/README.md`) |
+| `self-hosted, linux, mesures` | `bench-small`, `bench-large` | stable, dedicated machine (same machine name in the references: `nos-mesures-1`), `rustup`, `git`, cmake, clang, protoc |
+| `self-hosted, linux, banc` | `banc` of `nightly.yml` | Docker, containerlab, `rustup`, `git`, cmake, clang, protoc, a user allowed to run the testbed (see `testbed/README.md`) |
 
 Repository secrets (night only, read through `env:`; no secret in `ci.yml` or `release.yml`, which only use
 `GITHUB_TOKEN`): `NOS_SIM_UTILISATEUR`, `NOS_SIM_MOT_DE_PASSE` (`j0-sim` topology). Only the listed simulator credentials are used by the nightly topology workflow.
 
 Repository variable: set `MESURES_RUNNER_ENABLED` to `true` only while the runner labelled
 `self-hosted, linux, mesures` is registered and online. If the variable is absent or has another value,
-`mesures-petit` is skipped so that an unavailable private runner cannot leave the public CI pending.
+`bench-small` is skipped so that an unavailable private runner cannot leave the public CI pending.
 
 Repository setting: require approval before running the workflows of PRs from outside contributors; never
 attach a self-hosted runner to a public repository without this rule.
@@ -86,7 +86,7 @@ attach a self-hosted runner to a public repository without this rule.
 ## Re-running
 
 - A PR: re-run the job from the "Actions" tab, or push an empty commit.
-- The night: "Actions" tab > `nuit` > "Run workflow".
+- The night: "Actions" tab > `nightly` > "Run workflow".
 - A release: delete and recreate the `v*` tag (or delete the draft release, then re-run the workflow).
 - Locally: `python3 outils/ci/seuils.py couverture target/couverture.json` after
   `cargo llvm-cov nextest --workspace --json --summary-only --output-path target/couverture.json`; likewise for
@@ -101,8 +101,8 @@ string (end-of-line comments ignored). Rejected: `continue-on-error: true`, `|| 
 `rustup update`, `rustup toolchain install stable` and a nightly without a date; a self-hosted job of `ci.yml` whose
 **job-level** `if:` does not contain
 `github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`;
-testbed secrets outside the `env:` of the `avec-banc.sh` steps; `construire` of `release.yml` otherwise than with
-`contents: read`. The expected jobs of `nuit.yml` and `release.yml` are checked like those of `ci.yml`.
+testbed secrets outside the `env:` of the `avec-banc.sh` steps; `build` of `release.yml` otherwise than with
+`contents: read`. The expected jobs of `nightly.yml` and `release.yml` are checked like those of `ci.yml`.
 
 Limits of the static check (text reading, no interpretation of the shell or of GitHub expressions): a heredoc or a
 script called from a file escapes the check of its lines; a logically false condition written other than `false`,
