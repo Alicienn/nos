@@ -63,6 +63,22 @@ const NOS_SERVER_MODULE: &str = r#"module nos-server {
       leaf modifications { type string; }
     }
   }
+  rpc commit-queue-list {
+    output {
+      leaf output { type string; }
+    }
+  }
+  rpc commit-queue-action {
+    input {
+      leaf action { type string; mandatory true; }
+      leaf id { type uint64; }
+      leaf-list device { type string; }
+      leaf timeout-s { type uint64; }
+    }
+    output {
+      leaf result { type string; }
+    }
+  }
 }"#;
 
 /// Project-owned model for post-commit and device-notification actions.
@@ -989,5 +1005,21 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            served
+                .schema
+                .node("/nos-server:commit-queue-list")
+                .expect("commit-queue-list rpc")
+                .kind(),
+            NodeKind::Rpc
+        );
+        assert_eq!(
+            served
+                .schema
+                .node("/nos-server:commit-queue-action")
+                .expect("commit-queue-action rpc")
+                .kind(),
+            NodeKind::Rpc
+        );
     }
 }

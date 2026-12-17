@@ -471,11 +471,15 @@ pub fn start_git_export(server: Arc<Server>, settings: &GitSettings) -> Result<G
     );
     let task_file = Arc::clone(&file);
     let interval = settings.flush_interval;
+    let notify = server.git_export_notifier();
     let poller = tokio::spawn(async move {
         let mut last_seen: u64 = 0;
         let mut ticker = tokio::time::interval(interval);
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = notify.notified() => {}
+            }
             let Ok(Some(last)) = server.last_commit_number() else {
                 continue;
             };
@@ -708,7 +712,8 @@ mod tests {
         let git_settings = GitSettings {
             repository: repo_dir.clone(),
             branch: "nos-config".to_owned(),
-            flush_interval: Duration::from_millis(20),
+            // Long polling interval proves post-commit `git_export_notify` wakes the exporter immediately.
+            flush_interval: Duration::from_secs(60),
         };
         let handle =
             start_git_export(Arc::clone(&server), &git_settings).expect("git export started");

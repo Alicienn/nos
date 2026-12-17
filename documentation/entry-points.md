@@ -98,6 +98,8 @@ instances:
 | `/restconf/operations/nos-server:service-redeploy` | `point`, `key`, optional `dry-run` (`bool`) | Recompute and reapply the service instance (or preview the plan when `dry-run` is `true`) |
 | `/restconf/operations/nos-server:service-undeploy` | `point`, `key`, optional `dry-run` (`bool`) | Remove the device configuration owned by the service instance (or preview the removal plan when `dry-run` is `true`) |
 | `/restconf/operations/nos-server:service-get-modifications` | `point`, `key` | Return the masked configuration modifications owned by the service instance |
+| `/restconf/operations/nos-server:commit-queue-list` | *(none)* | List active commit-queue items |
+| `/restconf/operations/nos-server:commit-queue-action` | `action` (`lock`\|`unlock`\|`delete`\|`prune`\|`purge`\|`clear`\|`wait-until-completed`\|`wait-until-empty`), optional `id`, `device`, `timeout-s` | Manage commit-queue items directly over RESTCONF |
 
 ```sh
 curl --cacert ca.pem -u admin -X POST \
