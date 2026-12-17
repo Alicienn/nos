@@ -6838,6 +6838,37 @@ impl ServerCore {
         if action == LsaAction::SyncFrom {
             self.keep_cluster_write()?;
         }
+        if let Some(top) = self.server.lsa_top()
+            && top.role() == crate::config::LsaRole::Middle
+        {
+            let lower_action = match action {
+                LsaAction::SyncFrom => nos_devices::lsa_sync::LowerDeviceActionKind::SyncFrom,
+                LsaAction::CheckSync => nos_devices::lsa_sync::LowerDeviceActionKind::CheckSync,
+                LsaAction::CompareConfig => {
+                    nos_devices::lsa_sync::LowerDeviceActionKind::CompareConfig
+                }
+            };
+            let forwarded = top.forward_devices_action(lower_action, &devices).await;
+            return Ok(forwarded
+                .into_iter()
+                .map(|r| {
+                    let status = match r.status {
+                        nos_devices::lsa_sync::LowerSyncStatus::InSync => LsaDeviceStatus::InSync,
+                        nos_devices::lsa_sync::LowerSyncStatus::OutOfSync => {
+                            LsaDeviceStatus::OutOfSync
+                        }
+                        nos_devices::lsa_sync::LowerSyncStatus::Locked => LsaDeviceStatus::Locked,
+                        nos_devices::lsa_sync::LowerSyncStatus::Unknown => LsaDeviceStatus::Error,
+                    };
+                    LsaDeviceResult {
+                        device: r.device,
+                        status,
+                        diff: r.diff_text,
+                        reason: r.reason,
+                    }
+                })
+                .collect());
+        }
         let names = if devices.is_empty() {
             let all = self.server.list_devices().await?;
             if all.is_empty() {

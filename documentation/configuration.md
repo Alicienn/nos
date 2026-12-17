@@ -170,8 +170,8 @@ Without a `cluster` section the server runs alone. With it, mutual TLS between n
 
 | Key | Role | Default |
 |---|---|---|
-| `role` | `top` or `lower` | required |
-| `map` | Path of the placement map. Required with `top`, refused with `lower` | none |
+| `role` | `top`, `middle`, or `lower` | required |
+| `map` | Path of the placement map. Required with `top` and `middle`, refused with `lower` | none |
 | `connect_timeout_s` | Connection timeout to a lower node, 1 to 600 | `10` |
 | `request_timeout_s` | Request timeout to a lower node, 1 to 3600 | `60` |
 | `poll_interval_ms` | How often the top node polls the status of a queue item, 10 to 60000 | `500` |
