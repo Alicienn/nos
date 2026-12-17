@@ -49,10 +49,21 @@ pub struct ConfigurationJ4 {
 /// Role played by this server in a layered (LSA) deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LsaRole {
-    /// Top node: places services on lower nodes and mounts them as `nos-lower` devices.
+    /// Top node: places services on lower/middle nodes and mounts them as `nos-lower` devices.
     Top,
-    /// Lower node: serves the `nos-lsa` NETCONF extension to a top node.
+    /// Intermediate node in a multi-layer LSA hierarchy: serves the `nos-lsa` NETCONF extension
+    /// northbound while dispatching services and forwarding LSA RPCs to child nodes via `lsa.map`.
+    Middle,
+    /// Leaf lower node: serves the `nos-lsa` NETCONF extension to an upper node and manages
+    /// network devices directly.
     Lower,
+}
+
+impl LsaRole {
+    /// Returns `true` when this role dispatches downward through `lsa.map` (`top` or `middle`).
+    pub const fn has_top_wiring(self) -> bool {
+        matches!(self, LsaRole::Top | LsaRole::Middle)
+    }
 }
 
 /// Validated `lsa:` section of the configuration. It never holds a secret: the credentials of the
@@ -61,7 +72,7 @@ pub enum LsaRole {
 pub struct LsaConfig {
     /// Role of this server.
     pub role: LsaRole,
-    /// Path of the placement map (`lsa.yaml`); present exactly when the role is `top`.
+    /// Path of the placement map (`lsa.yaml`); present when the role is `top` or `middle`.
     pub map: Option<PathBuf>,
     /// Timeout, in seconds, to open a NETCONF session to a lower node.
     pub connect_timeout_s: u64,
@@ -483,12 +494,15 @@ pub fn parse_lsa_section(value: &yaml_serde::Value) -> Result<LsaConfig> {
     let raw: LsaYaml = yaml_serde::from_value(value.clone()).context("lsa: invalid section")?;
     let role = match raw.role.as_str() {
         "top" => LsaRole::Top,
+        "middle" => LsaRole::Middle,
         "lower" => LsaRole::Lower,
-        _ => bail!("lsa.role must be top or lower"),
+        _ => bail!("lsa.role must be top, middle or lower"),
     };
     match (role, &raw.map) {
-        (LsaRole::Top, None) => bail!("lsa.map is required with the top role"),
-        (LsaRole::Top, Some(path)) if path.as_os_str().is_empty() => {
+        (LsaRole::Top | LsaRole::Middle, None) => {
+            bail!("lsa.map is required with the top or middle role")
+        }
+        (LsaRole::Top | LsaRole::Middle, Some(path)) if path.as_os_str().is_empty() => {
             bail!("lsa.map must not be empty")
         }
         (LsaRole::Lower, Some(_)) => bail!("lsa.map is not allowed with the lower role"),
@@ -2782,8 +2796,21 @@ mod lsa_config_tests {
 
     // requirement: NSO-HA-LSA-01
     #[test]
+    fn lsa_wiring_config_middle_requires_map() {
+        let config = parse_lsa_section(&section("role: middle\nmap: /etc/nos/lsa-mid.yaml\n"))
+            .expect("valid middle section");
+        assert_eq!(config.role, LsaRole::Middle);
+        assert!(config.role.has_top_wiring());
+        assert_eq!(config.map, Some(PathBuf::from("/etc/nos/lsa-mid.yaml")));
+        assert!(parse_lsa_section(&section("role: middle\n")).is_err());
+        assert!(parse_lsa_section(&section("role: middle\nmap: \"\"\n")).is_err());
+    }
+
+    // requirement: NSO-HA-LSA-01
+    #[test]
     fn lsa_wiring_config_invalid_sections_are_refused() {
         for text in [
+            "role: unknown\n",
             "role: middle\n",
             "role: top\n",
             "role: top\nmap: \"\"\n",

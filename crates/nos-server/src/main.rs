@@ -463,10 +463,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         );
         nos_server::operations_j7::start_direct_drifts(std::sync::Arc::clone(&base), dd)
     });
-    // LSA: a top node mounts its lower nodes and runs the two-stage queue; a lower node only serves
-    // `nos-lsa` (already part of its core). Without the `lsa:` section nothing is built.
+    // LSA: a top or middle node mounts its child nodes and runs the multi-stage queue; a middle or
+    // lower node serves `nos-lsa` (already part of its core). Without `lsa:` nothing is built.
     let lsa_top = match j4.lsa.as_ref() {
-        Some(lsa) if lsa.role == config::LsaRole::Top => {
+        Some(lsa) if lsa.role.has_top_wiring() => {
             let settings = nos_server::lsa_wiring::lsa_settings(lsa, &j4.j8.commit_queue)?;
             let targets: Arc<dyn nos_server::lsa_wiring::LowerTargets> = base.clone();
             let top = nos_server::lsa_wiring::TopWiring::open(
@@ -477,7 +477,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 j4.j8.cluster.as_ref().map(|cluster| cluster.name.as_str()),
             )?;
             base.attach_lsa_top(Arc::clone(&top));
-            tracing::info!(nodes = top.map().nodes().len(), "LSA: top role active");
+            tracing::info!(
+                role = ?lsa.role,
+                nodes = top.map().nodes().len(),
+                "LSA: upper/middle dispatch active"
+            );
             Some(top)
         }
         Some(_) => {

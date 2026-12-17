@@ -7,22 +7,27 @@
 
 ## What it is
 
-The layered service architecture (LSA, *Layered Service Architecture*) lets one NOS drive other NOS nodes. It
-splits the orchestration in two independent levels:
+The layered service architecture (LSA, *Layered Service Architecture*) lets one NOS drive other NOS nodes across
+**two or more independent levels** (`top` → `middle` → … → `lower`):
 
-- **Top node** (customer-facing services): an ordinary `nos-server` started with `lsa.role: top`. Its inventory
-  holds **only lower nodes**, never a network device directly. It carries the customer-facing service models and
-  instances, the placement map, the service dispatcher, the two-stage commit queue and the synchronisation
-  between stages.
-- **Lower node** (resource-facing services): an ordinary `nos-server` started with `lsa.role: lower`. It has its
-  own service models, its own inventory of network devices and its own cluster.
+- **Top node** (customer-facing services): an ordinary `nos-server` started with `lsa.role: top` and an `lsa.map`.
+  Its inventory holds **only child NOS nodes** (`nos-lower` profile), never a network device directly. It carries the
+  top-level service models and instances, the placement map, the service dispatcher, the multi-stage commit queue and
+  the synchronisation across stages.
+- **Middle node** (optional, any depth — domain or regional orchestration): an ordinary `nos-server` started with
+  `lsa.role: middle` and its own `lsa.map`. It acts as **both** a lower node for the layer above it (serving the
+  `nos-lsa` NETCONF RPCs `commit-queued`, `queue-item-status`, `queue-item-rollback` and `lsa-devices-action`) and an
+  upper dispatcher for its own child nodes (`middle` or `lower`). Its inventory holds only child `nos-lower` nodes.
+- **Lower node** (resource-facing services): an ordinary `nos-server` started with `lsa.role: lower` and no `lsa.map`.
+  It has its own service models, its own inventory of network devices and its own cluster.
 
-There is one level only: `top` drives `lower`, and a lower node is never the top of a third level. Each stage
-forms its own, independent cluster. The only link between stages is NETCONF over SSH.
+Any number of `middle` layers can be chained between `top` and `lower` (for example, a 3-layer
+`Global CFS → Domain/Regional CFS → RFS/Devices` hierarchy). Each stage forms its own independent cluster, and the
+only link between stages is NETCONF over SSH.
 
-A lower node is declared in the inventory of the top node like any NETCONF device, with the `nos-lower`
-profile (`profils/nos-lower/profil.yaml`). That profile recognises a node that announces the `nos-lsa`
-capability, keeps only the **service models** of the lower node as implemented modules, and downloads them with
+A child node (`middle` or `lower`) is declared in the inventory of its parent node like any NETCONF device, with the
+`nos-lower` profile (`profils/nos-lower/profil.yaml`). That profile recognises a node that announces the `nos-lsa`
+capability, keeps only the **service models** of the child node as implemented modules, and downloads them with
 `get-schema`.
 
 ## Configuration
@@ -39,7 +44,9 @@ lsa:
   deep_by_default: false
 ```
 
-A lower node uses `role: lower` and no `map`. Without an `lsa` section the server is unchanged. Complete
+A `middle` node uses `role: middle` with its own `map` pointing to its child nodes; a leaf `lower` node uses
+`role: lower` and no `map`. In multi-layer topologies, size `request_timeout_s` at upper layers larger than the
+layers below so deep cascades have time to settle. Without an `lsa` section the server is unchanged. Complete
 examples: `testbed/config/j10-top.yaml`, `testbed/config/j10-lower-1.yaml` and `testbed/config/j10-lower-2.yaml`.
 
 The credentials used to reach the lower nodes are never in this file nor in the map. They are in the inventory of
@@ -101,12 +108,14 @@ cannot share a transaction. They are applied package by package; each package is
 fails, the earlier ones are undone with the inverse request (best effort: if the undo itself fails, the error
 says how many instances stay applied).
 
-## The two-stage commit queue
+## The multi-stage commit queue and recursive deep sync
 
-The top node deposits a durable queue item, submits one sub-transaction to each lower node touched, and follows
-their progress. A lower node serves, in the `nos-lsa` NETCONF module, the RPCs `commit-queued`,
-`queue-item-status`, `queue-item-rollback` and `lsa-devices-action`. The module is announced in the NETCONF
-`<hello>` and served by `get-schema`.
+The upper node (`top` or `middle`) deposits a durable queue item, submits one sub-transaction to each child node
+touched, and follows their progress. Every `middle` and `lower` node serves, in the `nos-lsa` NETCONF module, the
+RPCs `commit-queued`, `queue-item-status`, `queue-item-rollback` and `lsa-devices-action`. On a `middle` node, these
+RPCs forward recursively through its own `lsa.map` and `LsaQueue` to its child nodes, aggregating status, rollbacks
+and `check-sync` / `compare-config` / `sync-from` results all the way down to the leaf devices. The module is
+announced in the NETCONF `<hello>` and served by `get-schema`.
 
 - Two items that touch different lower nodes progress in parallel. An item waits for an older item that touches
   one of its nodes.

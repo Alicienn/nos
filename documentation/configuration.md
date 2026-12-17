@@ -143,7 +143,7 @@ key (never the value). Reference example: `testbed/config/j7.yaml`. The function
 | `nacm` | `enable_nacm`, `cmd_read_default`, `cmd_exec_default`, `data_read_default`, `data_write_default`, `data_exec_default`, `groups`, `rules` (command rules and data rules): see [Operations](operations.md#access-rights-nacm-rfc-8341) | Who may run the device commands, who may read and write the data, and which rights (rule exemption, session close) a group holds |
 | `audit` | `record_values` (bool, `true`), `page_max` (1 to 1000, `1000`), `quota_bytes` (> 0, no limit) | Audit log: values kept or not, largest page, size limit of the attachments |
 | `alarms` | `history_max` (1 to 32, `32`), `deduplication_s` | Changes kept per alarm. `deduplication_s` is accepted and ignored (a warning is logged): the table deduplicates by alarm key without a time window |
-| `git` | `repository` (required), `branch` (`nos-config`), `flush_interval_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations and of the service instances to a local Git repository. The section enables the export |
+| `git` | `repository` (required), `branch` (`nos-config`), `flush_interval_ms` (10 to 60000, `1000`) | Asynchronous export of the device configurations and of the service instances to a local Git repository (woken immediately after every committed transaction, with periodic catch-up fallback). The section enables the export |
 | `rules` | `file`, `active` (`true`) | Security rules checked before every application. The section enables the standard rules; `file` adds custom rules and may list `disabled: [mass-deletion, ...]` to selectively turn off standard rules (see [Operations](operations.md#safety-rules)); `active: false` disables all rules. In a rule, `exemption_right` is checked against the `nacm` section; `derogation_right` has no effect yet |
 | `waves` | `strategy`, `automatic_rollback` | Accepted and ignored (a warning is logged): no server command launches a wave deployment yet |
 | `direct_drifts` | `active` / `enabled` (bool, `true`), `poll_interval_s` / `period_s` (1 to 86400, `300`), `poll_interval_ms` (100 to 86400000), `devices` (list, all by default), `preferred_source` | Periodic live out-of-band drift detection in `nos-server serve`: raises `out-of-sync` alarms in the alarm table on drift and clears them once devices return in sync |
@@ -170,8 +170,8 @@ Without a `cluster` section the server runs alone. With it, mutual TLS between n
 
 | Key | Role | Default |
 |---|---|---|
-| `role` | `top` or `lower` | required |
-| `map` | Path of the placement map. Required with `top`, refused with `lower` | none |
+| `role` | `top`, `middle`, or `lower` | required |
+| `map` | Path of the placement map. Required with `top` and `middle`, refused with `lower` | none |
 | `connect_timeout_s` | Connection timeout to a lower node, 1 to 600 | `10` |
 | `request_timeout_s` | Request timeout to a lower node, 1 to 3600 | `60` |
 | `poll_interval_ms` | How often the top node polls the status of a queue item, 10 to 60000 | `500` |
