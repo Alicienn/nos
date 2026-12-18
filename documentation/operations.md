@@ -207,8 +207,26 @@ an ancestor of it (deleting `/system` covers `/system/interface[name='mgmt']`). 
 that is already used up, and an unrelated path such as `/vlans/...` does not match.
 
 `exemption_right` names a right (see [Rights](#rights)). A user who holds it may commit a plan that the rule blocks.
-`derogation_right` is read but has no effect yet: a waiver needs the proposal workflow, which no server command
-runs.
+`derogation_right` names the right required to attach a waiver to a change proposal (`nos-server proposal waive`).
+
+### Four-eyes proposals (`nos-server proposal`)
+
+Change proposals (`crates/nos-txn/src/proposals.rs`) let an operator stage a device configuration change, compute its
+plan and fingerprint, attach peer review comments or rule waivers, and require approval from a distinct reviewer
+(`validator != author`, holding `nos:valider-proposition` when NACM is enabled) before deployment:
+
+```sh
+nos-server proposal create --title "Update pe-1" --device pe-1 --file pe1.xml --author alice
+nos-server proposal plan <id> --actor alice
+nos-server proposal submit <id> --actor alice
+nos-server proposal comment <id> --text "Checked BGP peers" --author bob
+nos-server proposal waive <id> --rule <rule-name> --reason "Approved maintenance" --actor bob
+nos-server proposal approve <id> --fingerprint <hex> --validator bob
+nos-server proposal deploy <id> --actor bob
+nos-server proposal list [--status <status>] [--json]
+nos-server proposal show <id> [--json]
+nos-server proposal reject <id> --reason "Window closed" --actor bob
+```
 
 `touch` takes `pattern` and `operations`; `forbidden_value` takes `pattern` and `values`;
 `mass_deletion` takes `threshold` (percent, 1 to 100); `fleet_without_waves` takes `threshold` (devices). Any other

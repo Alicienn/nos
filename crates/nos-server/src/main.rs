@@ -244,6 +244,12 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
                     cluster: None,
                 };
                 control.execute(&command, &mut output, &mut errors).await
+            } else if nos_server::proposals_wiring::is_proposal_command(&command) {
+                let control = nos_server::proposals_wiring::ProposalControl {
+                    server: &server,
+                    cluster: server.cluster_node(),
+                };
+                control.execute(&command, &mut output, &mut errors).await
             } else if j6 {
                 let stdin = std::io::stdin();
                 let mut entry = stdin.lock();
@@ -1416,6 +1422,8 @@ fn subcommand_requests_help(command: &[String]) -> Option<String> {
                     format!("{GENERATE_PROFILE_USAGE}\n")
                 } else if is_onboarding_command(command) {
                     help_onboarding()
+                } else if nos_server::proposals_wiring::is_proposal_command(command) {
+                    nos_server::proposals_wiring::PROPOSAL_USAGE.to_owned()
                 } else if is_j8_command(command) {
                     let mut out = Vec::new();
                     let mut err = Vec::new();
@@ -1565,6 +1573,14 @@ fn spawn_control_socket_server(
                             1
                         }
                     }
+                } else if nos_server::proposals_wiring::is_proposal_command(&request.command) {
+                    let control = nos_server::proposals_wiring::ProposalControl {
+                        server: srv.as_ref(),
+                        cluster: srv.cluster_node(),
+                    };
+                    control
+                        .execute(&request.command, &mut stdout_buf, &mut stderr_buf)
+                        .await
                 } else if is_packages_command(&request.command) {
                     execute_packages(
                         &request.command,
