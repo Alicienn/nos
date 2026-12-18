@@ -221,8 +221,17 @@ confirmed only if the health checks pass. No wave starts before the previous one
 current wave is cancelled, then the waves already confirmed are undone, from the most recent to the oldest. Code:
 `crates/nos-txn/src/waves.rs`.
 
-The `waves` section (`strategy`, `automatic_rollback`) is accepted and ignored for now: the daemon has no
-command that launches a wave deployment, so nothing reads the default policy. A warning is logged at start-up.
+The `waves` section (`strategy`: `canary`, `fixed:<N>`, or `percent:<1..100>`; `automatic_rollback`: `true`/`false`)
+sets the default policy for wave deployments and `nos-server wave ...` commands:
+
+```sh
+nos-server wave plan [--strategy canary|fixed:5|percent:25] [--devices pe-1,pe-2,...] [--json]
+nos-server wave list [--json]
+nos-server wave status <id> [--json]
+nos-server wave pause <id>
+nos-server wave resume <id>
+nos-server wave cancel <id>
+```
 
 ## AI assistants (MCP)
 

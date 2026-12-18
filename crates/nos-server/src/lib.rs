@@ -15,3 +15,4 @@ pub mod operations_j7;
 pub mod server_schema;
 pub mod update;
 pub mod users_sync;
+pub mod waves_wiring;
