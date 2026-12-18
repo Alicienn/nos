@@ -1,6 +1,6 @@
 # Entry points
 
-The `nos-server serve` daemon opens four entry points. They all go through the same core: the same request
+The `nos-server serve` daemon opens four entry points, plus an optional read-only MCP endpoint for AI assistants. They all go through the same core: the same request
 gives the same result whichever entry point is used (scenario `05_quatre_portes_meme_resultat`).
 
 | Entry point | Transport | Default port | Code |
@@ -9,6 +9,7 @@ gives the same result whichever entry point is used (scenario `05_quatre_portes_
 | JSON-RPC | HTTPS, path `/jsonrpc` | 8888 | `crates/nos-north/src/jsonrpc.rs` |
 | NETCONF | SSH | 830 | `crates/nos-north/src/netconf_server/` |
 | Interactive CLI | SSH | 2024 | `crates/nos-north/src/cli_interactive/` |
+| MCP (AI assistants, off by default) | HTTPS, path `/mcp` | 8888 | `crates/nos-north/src/mcp/` |
 
 ## Authentication
 
@@ -252,6 +253,12 @@ at `commit`), `no devices device <id>`, and the immediate actions
 **names** of environment variables, never as values. `show devices list` (also `do show devices list` in
 configuration mode) writes the inventory as a table: name, address, port and profile; the synchronisation
 column shows `-` because the state is only known after a connection (use `check-sync`).
+
+## MCP (AI assistants)
+
+`POST /mcp` serves the Model Context Protocol (revision `2026-07-28`) to AI assistants: read tools and plan previews,
+never a change. It accepts only OAuth Bearer tokens issued for its own URL, and its mode can be changed at runtime.
+See [MCP endpoint](mcp.md).
 
 ## Notifications
 

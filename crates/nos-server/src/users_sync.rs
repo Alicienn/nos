@@ -24,7 +24,7 @@ use crate::{assembly::now, cluster::ClusterNode};
 pub const USERS_ANNEX_KEY: &str = "aaa/users_v1";
 
 /// Converts a store replication error on a user mutation into the canonical northbound error.
-fn map_store_error(error: StorageError) -> NorthError {
+pub(crate) fn map_store_error(error: StorageError) -> NorthError {
     match error {
         StorageError::LeaderStep { known_leader } => {
             let leader = known_leader.unwrap_or_else(|| "unknown".to_owned());

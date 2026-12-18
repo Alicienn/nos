@@ -197,6 +197,22 @@ inventory. Without an `lsa` section, the server behaves as a stand-alone node. S
 Delays are between 1 second and one day. Without an `adapters` section, no external adapter is started. See
 [Southbound adapters](adapters.md).
 
+### AI assistants: `mcp`
+
+| Key | Role | Default |
+|---|---|---|
+| `mode` | `disabled`, `read` or `propose`: the highest mode allowed (the ceiling) | section absent: `disabled` |
+| `resource` | Public `https` URL of the endpoint, ending in `/mcp`; tokens must carry it in `aud` | required when enabled |
+| `authorization_servers` | Authorization servers advertised to clients | the `authentication.oidc.issuer` |
+| `scopes` | `read` and `propose` scope names | `nos:read`, `nos:propose` |
+| `allowed_origins` | Origins accepted when a request carries `Origin` | none |
+| `rate_limit` | `requests_per_minute` (120) and `burst` (30), per user | in brackets |
+| `max_concurrent_calls` | Tool calls in progress, all users together | `32` |
+| `max_result_bytes` | Largest tool result | `262144` |
+
+An enabled mode needs `listeners.restconf` and `authentication.oidc` (`enabled: true`). `SIGHUP` reloads the section without a
+restart. `nos-server mcp mode` lowers the mode at runtime on the whole cluster. See [MCP endpoint](mcp.md).
+
 ## Environment variables
 
 ### Server

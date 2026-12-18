@@ -582,4 +582,102 @@ impl Authenticator for CompositeAuthenticator {
     fn supports_bearer(&self) -> bool {
         self.oidc.is_some()
     }
+
+    fn verify_bearer_for_audience(
+        &self,
+        token: &str,
+        audience: &str,
+        address: IpAddr,
+        listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        let Some(oidc) = self.oidc.as_ref().cloned() else {
+            return Err(NorthError::Authentication {
+                reason: "OIDC bearer authentication is not enabled".to_owned(),
+            });
+        };
+        let trimmed = token.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > MAX_JWT_BYTES
+            || !trimmed.is_ascii()
+            || audience.trim().is_empty()
+        {
+            self.observer.observe_request(
+                AaaProviderKind::Oidc,
+                AaaOutcomeMetric::Denied,
+                Duration::ZERO,
+            );
+            return Err(NorthError::Authentication {
+                reason: "invalid bearer token format or length".to_owned(),
+            });
+        }
+
+        // The audience is part of the cache key: a token cached for one resource is never
+        // reused for another one (RFC 8707), nor for the listener-wide audience.
+        let now_wall = SystemTime::now();
+        let cache_start = Instant::now();
+        if let Some(cached) =
+            self.cache
+                .lookup("oidc-resource", audience, trimmed.as_bytes(), now_wall)
+        {
+            self.observer.observe_request(
+                AaaProviderKind::Oidc,
+                AaaOutcomeMetric::CacheHit,
+                cache_start.elapsed(),
+            );
+            return Ok(cached.to_identity(address, listener));
+        }
+
+        let Some(_permit) = self.limiter.try_acquire(PERMIT_ACQUIRE_TIMEOUT) else {
+            return Err(NorthError::Authentication {
+                reason: "AAA concurrency limit reached".to_owned(),
+            });
+        };
+
+        let start = Instant::now();
+        let tok_owned = zeroize::Zeroizing::new(trimmed.to_owned());
+        let audience_owned = audience.to_owned();
+        let outcome = self.run_async(async move {
+            oidc.verify_token_for_audience(tok_owned.as_str(), &audience_owned, address, listener)
+                .await
+        })?;
+        let elapsed = start.elapsed();
+
+        match outcome {
+            ProviderOutcome::Authenticated {
+                identity,
+                expires_at,
+            } => {
+                self.observer.observe_request(
+                    AaaProviderKind::Oidc,
+                    AaaOutcomeMetric::Success,
+                    elapsed,
+                );
+                self.cache.store(
+                    "oidc-resource",
+                    audience,
+                    trimmed.as_bytes(),
+                    &identity,
+                    expires_at,
+                    SystemTime::now(),
+                );
+                Ok(identity)
+            }
+            ProviderOutcome::Denied { reason } => {
+                self.observer.observe_request(
+                    AaaProviderKind::Oidc,
+                    AaaOutcomeMetric::Denied,
+                    elapsed,
+                );
+                Err(NorthError::Authentication { reason })
+            }
+            ProviderOutcome::Unreachable { reason } => {
+                self.observer.observe_request(
+                    AaaProviderKind::Oidc,
+                    AaaOutcomeMetric::Unreachable,
+                    elapsed,
+                );
+                Err(NorthError::Authentication { reason })
+            }
+        }
+    }
 }

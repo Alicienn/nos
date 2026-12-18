@@ -13,7 +13,7 @@ The repository is a Cargo workspace. Each module is a crate. The result is a sin
 | M5 | `nos-devices` | Inventory, encrypted credentials, synchronisation, drift detection, alarms, fleet, placement of devices on lower nodes |
 | M6 | `nos-connect` | NETCONF and gNMI connectors, device profiles, OpenConfig, CLI plugin interface |
 | M7 | `nos-services` | XML templates, service memory, life cycle, partial recomputation, preview, dispatch across stages |
-| M8 | `nos-north` | Entry points: RESTCONF, NETCONF server (with the `nos-lsa` module), JSON-RPC, interactive CLI, NACM, TLS |
+| M8 | `nos-north` | Entry points: RESTCONF, NETCONF server (with the `nos-lsa` module), JSON-RPC, interactive CLI, MCP endpoint for AI assistants, NACM, TLS |
 | M9 | `nos-compat` | Loading of NSO packages, compatibility models, bridge to the Python API |
 | — | `nos-adapter` | Southbound adapters: the `nos.adapter.v1` protocol, packages, supervisor, built-in `cli`, `tl1` and `restconf` adapters |
 | — | `nos-server` | The binary: assembly, configuration, observability, cluster, update, wiring of the layered architecture |

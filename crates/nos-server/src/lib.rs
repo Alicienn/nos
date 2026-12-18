@@ -8,6 +8,7 @@ pub mod config;
 pub mod kickers;
 mod lsa_durable;
 pub mod lsa_wiring;
+pub mod mcp_wiring;
 pub mod nacm_equipements;
 pub mod observability;
 pub mod operations_j7;

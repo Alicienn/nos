@@ -237,7 +237,14 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
     let command_start = std::time::Instant::now();
     let code = tokio::select! {
         code = async {
-            if j6 {
+            if nos_server::mcp_wiring::is_mcp_command(&command) {
+                let control = nos_server::mcp_wiring::McpControl {
+                    runtime: None,
+                    store: server.shared_store(),
+                    cluster: None,
+                };
+                control.execute(&command, &mut output, &mut errors).await
+            } else if j6 {
                 let stdin = std::io::stdin();
                 let mut entry = stdin.lock();
                 execute_packages(&command, &server, &mut entry, &mut output, &mut errors).await.value()
@@ -507,6 +514,21 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     base.attach_user_authenticator(base_users, Arc::clone(&local_authenticator));
     let authenticator =
         nos_server::aaa_wiring::build_authenticator_with_local(&j4, local_authenticator)?;
+    // MCP endpoint: the configured mode is the ceiling; the replicated operator override lowers
+    // it at runtime (`nos-server mcp mode`), and SIGHUP reloads the configured section.
+    let mcp_runtime = Arc::new(nos_north::mcp::McpRuntime::new(
+        j4.mcp.clone(),
+        Arc::new(observability::ServerMcpObserver),
+    ));
+    mcp_runtime.set_override(nos_server::mcp_wiring::read_override(&base.shared_store()));
+    if mcp_runtime.effective_mode().is_enabled() {
+        tracing::info!(
+            target: "nos::mcp",
+            mode = mcp_runtime.effective_mode().name(),
+            resource = %j4.mcp.resource,
+            "MCP endpoint enabled"
+        );
+    }
 
     let cluster_node = if let Some(cluster) = &j4.j8.cluster {
         let authority = read_pem_j8(&cluster.authority)?;
@@ -553,6 +575,8 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
         let schemas_provider: Arc<dyn nos_store::format::SchemasProvider + Send + Sync> =
             base.clone();
         let base_on_apply = Arc::clone(&base);
+        let mcp_on_apply = Arc::clone(&mcp_runtime);
+        let store_on_apply = base.shared_store();
         let node = Arc::new(
             nos_server::cluster::ClusterNode::start_with_schemas(
                 nos_server::cluster::ConfigNode {
@@ -564,6 +588,8 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 Some(schemas_provider),
                 Some(Arc::new(move |_| {
                     base_on_apply.reload_replicated_state();
+                    mcp_on_apply
+                        .set_override(nos_server::mcp_wiring::read_override(&store_on_apply));
                 })),
                 Arc::new(LeaderTasksServer {
                     server: Arc::clone(&base),
@@ -630,6 +656,11 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
                 listener,
                 Arc::clone(&base),
                 Arc::clone(&cluster_admin),
+                Some(Arc::new(nos_server::mcp_wiring::McpControl {
+                    runtime: Some(Arc::clone(&mcp_runtime)),
+                    store: base.shared_store(),
+                    cluster: cluster_node.clone(),
+                })),
             )),
             Err(error) if !j4.control_socket_explicit => {
                 tracing::warn!(
@@ -757,7 +788,9 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
     limits.max_requests_per_session = j4.limits.jsonrpc_requests_per_session;
     limits.inactivity_jsonrpc = std::time::Duration::from_secs(restconf.jsonrpc_session_timeout_s);
     let core_trait: Arc<dyn nos_north::tls::Core> = core.clone();
-    let context = Arc::new(ListenersContext::new(core_trait, authenticator, limits));
+    let context = Arc::new(
+        ListenersContext::new(core_trait, authenticator, limits).with_mcp(Arc::clone(&mcp_runtime)),
+    );
     let ssh_keys = |c: &config::SshJ4| {
         vec![HostKey {
             algorithm: "ssh-ed25519".to_owned(),
@@ -786,6 +819,7 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             _ = signal_interrupt.recv() => break,
             _ = signal_terminate.recv() => break,
             _ = signal_hangup.recv() => {
+                nos_server::mcp_wiring::reload_policy(std::path::Path::new(&path), &mcp_runtime);
                 if let Some(top) = &lsa_top {
                     // An invalid map is refused and the old one stays active.
                     match top.reload() {
@@ -1409,7 +1443,7 @@ fn help_cli() -> String {
     let _ = help_j2;
     let _ = help_j3;
     format!(
-        "{}\n{}\nAdditional global options :\n  --config <file.yaml>  Read paths and control socket from a J4-J8 YAML configuration\n  --packages <folder>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\nDaemon and validation commands :\n  nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>]\n  nos-server --verify-config <file.yaml>\n  nos-server --version\n",
+        "{}\n{}\nAdditional global options :\n  --config <file.yaml>  Read paths and control socket from a J4-J8 YAML configuration\n  --packages <folder>   Load service packages at startup\n  --service-substitute <file> Load the declarative service substitute\n\nDaemon and validation commands :\n  nos-server serve --config <file.yaml> [--data <folder>] [--schema-cache <folder>] [--profiles <folder>]\n  nos-server --verify-config <file.yaml>\n  nos-server --version\n\nMCP endpoint (AI assistants) :\n  nos-server mcp status\n  nos-server mcp mode <disabled|read|propose> [--reason <text>]\n  nos-server mcp mode --clear [--reason <text>]\n",
         help_packages(),
         help_onboarding()
     )
@@ -1492,6 +1526,7 @@ fn spawn_control_socket_server(
     listener: tokio::net::UnixListener,
     server: Arc<Server>,
     cluster_admin: Arc<ServerClusterAdmin>,
+    mcp: Option<Arc<nos_server::mcp_wiring::McpControl>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -1500,6 +1535,7 @@ fn spawn_control_socket_server(
             };
             let srv = Arc::clone(&server);
             let admin = Arc::clone(&cluster_admin);
+            let mcp = mcp.clone();
             tokio::spawn(async move {
                 let Some(raw_req) = tokio::time::timeout(
                     std::time::Duration::from_secs(15),
@@ -1517,7 +1553,19 @@ fn spawn_control_socket_server(
                     std::io::Cursor::new(request.stdin.unwrap_or_default().into_bytes());
                 let mut stdout_buf = Vec::new();
                 let mut stderr_buf = Vec::new();
-                let code = if is_packages_command(&request.command) {
+                let code = if nos_server::mcp_wiring::is_mcp_command(&request.command) {
+                    match &mcp {
+                        Some(control) => {
+                            control
+                                .execute(&request.command, &mut stdout_buf, &mut stderr_buf)
+                                .await
+                        }
+                        None => {
+                            stderr_buf.extend_from_slice(b"error: MCP control is not available\n");
+                            1
+                        }
+                    }
+                } else if is_packages_command(&request.command) {
                     execute_packages(
                         &request.command,
                         srv.as_ref(),
@@ -2317,7 +2365,8 @@ mod tests {
             String::new(),
             Default::default(),
         ));
-        let ctrl_task = spawn_control_socket_server(listener, Arc::clone(&live_server), ctrl_admin);
+        let ctrl_task =
+            spawn_control_socket_server(listener, Arc::clone(&live_server), ctrl_admin, None);
 
         // While `live_server` holds `store.redb` open, CLI commands route via `server.control_socket`!
         for subcmd in [

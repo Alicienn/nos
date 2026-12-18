@@ -22,6 +22,8 @@ pub struct CachedAuthEntry {
     pub method: Method,
     /// Normalized external NACM groups attached to the identity.
     pub external_groups: Vec<String>,
+    /// OAuth 2.0 scopes granted by the verified Bearer token (empty for other methods).
+    pub scopes: Vec<String>,
     /// Effective deadline `min(inserted_at + ttl, token_exp)`.
     pub expires_at: SystemTime,
 }
@@ -31,6 +33,7 @@ impl CachedAuthEntry {
     pub fn to_identity(&self, address: IpAddr, listener: Listener) -> Identity {
         Identity::new_value(&self.username, self.method, address, listener)
             .with_external_groups(self.external_groups.clone())
+            .with_scopes(self.scopes.clone())
     }
 }
 
@@ -193,6 +196,7 @@ impl AaaCache {
                 username: identity.name.clone(),
                 method: identity.method,
                 external_groups: identity.external_groups().to_vec(),
+                scopes: identity.scopes().to_vec(),
                 expires_at,
             },
         );
