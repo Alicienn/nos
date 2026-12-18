@@ -110,6 +110,44 @@ pub fn apply_text_filters(mut text: String, filters: &[OutputFilter]) -> Result<
             OutputFilter::Tally => {
                 text = text.lines().count().to_string();
             }
+            OutputFilter::Head(limit) => {
+                text = text.lines().take(*limit).collect::<Vec<_>>().join("\r\n");
+            }
+            OutputFilter::Tail(limit) => {
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(*limit);
+                text = lines[start..].join("\r\n");
+            }
+            OutputFilter::Begin(pattern) => {
+                let lines: Vec<&str> = text.lines().collect();
+                if let Some(pos) = lines
+                    .iter()
+                    .position(|line| line.contains(pattern.as_str()))
+                {
+                    text = lines[pos..].join("\r\n");
+                } else {
+                    text.clear();
+                }
+            }
+            OutputFilter::Until(pattern) => {
+                let lines: Vec<&str> = text.lines().collect();
+                if let Some(pos) = lines
+                    .iter()
+                    .position(|line| line.contains(pattern.as_str()))
+                {
+                    text = lines[..=pos].join("\r\n");
+                } else {
+                    text = lines.join("\r\n");
+                }
+            }
+            OutputFilter::Linnum => {
+                text = text
+                    .lines()
+                    .enumerate()
+                    .map(|(idx, line)| format!("{}: {line}", idx + 1))
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+            }
             OutputFilter::WithoutPagination
             | OutputFilter::Pagination
             | OutputFilter::Display(_)
@@ -391,5 +429,45 @@ mod tests {
         );
         assert!(!forced_nomore.first_page.contains("--More--"));
         assert!(forced_nomore.remaining_pages.is_empty());
+    }
+
+    #[test]
+    fn head_tail_begin_until_and_linnum_filters_chain_cleanly() {
+        let sample = "alpha\nbeta\ngamma\ndelta\nepsilon".to_owned();
+
+        let head = apply_text_filters(sample.clone(), &[OutputFilter::Head(2)]).expect("head");
+        assert_eq!(head, "alpha\r\nbeta");
+
+        let tail = apply_text_filters(sample.clone(), &[OutputFilter::Tail(2)]).expect("tail");
+        assert_eq!(tail, "delta\r\nepsilon");
+
+        let begin = apply_text_filters(sample.clone(), &[OutputFilter::Begin("gamma".to_owned())])
+            .expect("begin");
+        assert_eq!(begin, "gamma\r\ndelta\r\nepsilon");
+
+        let begin_miss =
+            apply_text_filters(sample.clone(), &[OutputFilter::Begin("missing".to_owned())])
+                .expect("begin miss");
+        assert_eq!(begin_miss, "");
+
+        let until = apply_text_filters(sample.clone(), &[OutputFilter::Until("gamma".to_owned())])
+            .expect("until");
+        assert_eq!(until, "alpha\r\nbeta\r\ngamma");
+
+        let until_miss =
+            apply_text_filters(sample.clone(), &[OutputFilter::Until("missing".to_owned())])
+                .expect("until miss");
+        assert_eq!(until_miss, "alpha\r\nbeta\r\ngamma\r\ndelta\r\nepsilon");
+
+        let chained = apply_text_filters(
+            sample,
+            &[
+                OutputFilter::Begin("beta".to_owned()),
+                OutputFilter::Until("delta".to_owned()),
+                OutputFilter::Linnum,
+            ],
+        )
+        .expect("chained");
+        assert_eq!(chained, "1: beta\r\n2: gamma\r\n3: delta");
     }
 }
