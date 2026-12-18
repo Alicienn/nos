@@ -544,7 +544,12 @@ impl Server {
             .obtain(id)
             .map_err(error)?
             .ok_or_else(|| error(DeviceError::UnknownDevice { id: id.clone() }))?;
-        let timeouts = match self.profiles.obtain(&device.profile) {
+        let timeouts = match self
+            .profiles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .obtain(&device.profile)
+        {
             Some(profile) => {
                 if adapter_settings(profile).is_some() {
                     return Err(device_cli_error(format!(
@@ -659,6 +664,8 @@ impl Server {
                 .into_iter()
                 .filter(|dev| {
                     self.profiles
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
                         .obtain(&dev.profile)
                         .and_then(adapter_settings)
                         .is_none()
@@ -685,16 +692,16 @@ impl Server {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(bounded));
         let mut handles = Vec::with_capacity(targets.len());
         for dev in &targets {
-            let timeouts = self
-                .profiles
+            let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
+            let timeouts = profiles_guard
                 .obtain(&dev.profile)
                 .map(|p| p.timeouts)
                 .unwrap_or_default();
-            let is_adapter = self
-                .profiles
+            let is_adapter = profiles_guard
                 .obtain(&dev.profile)
                 .and_then(adapter_settings)
                 .is_some();
+            drop(profiles_guard);
             let host = dev.host.clone();
             let port = dev.port;
             let sem = Arc::clone(&semaphore);
@@ -2365,7 +2372,12 @@ impl nos_north::commands::OnboardingEngine for Server {
         port: u16,
         profile: &str,
     ) -> Result<String, NorthError> {
-        let timeouts = match self.profiles.obtain(profile) {
+        let timeouts = match self
+            .profiles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .obtain(profile)
+        {
             Some(prof) => {
                 if adapter_settings(prof).is_some() {
                     return Err(device_cli_error(format!(
