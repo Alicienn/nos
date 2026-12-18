@@ -620,6 +620,25 @@ mod tests {
         assert_eq!(decode_header_value("=?base64?***?="), None);
         assert_eq!(decode_base64("QQ"), Some(b"A".to_vec()));
         assert_eq!(decode_base64("Q"), None);
+        // The two symbols of the standard alphabet: "Pz8/" is "???" and "Pj4+" is ">>>".
+        assert_eq!(
+            decode_header_value("=?base64?Pz8/?="),
+            Some("???".to_owned())
+        );
+        assert_eq!(
+            decode_header_value("=?base64?Pj4+?="),
+            Some(">>>".to_owned())
+        );
+    }
+
+    // JSON-RPC 2.0 error codes are the negative reserved values.
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn internal_error_uses_the_reserved_code() {
+        let e = internal_error();
+        assert_eq!(e.code, -32603);
+        assert_eq!(e.message, "Internal error");
+        assert_eq!(e.data, None);
     }
 
     #[test]

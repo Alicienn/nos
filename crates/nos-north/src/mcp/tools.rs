@@ -1364,6 +1364,16 @@ fn output_plan() -> Value {
 mod tests {
     use super::*;
 
+    // The path arguments are bounded strings in the input schemas.
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn path_arguments_are_bounded_strings() {
+        let path = &input_get_data()["properties"]["path"];
+        assert_eq!(path["type"], json!("string"));
+        assert_eq!(path["maxLength"], json!(MAX_PATH_BYTES));
+        assert!(path["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+
     // MCP 2026-07-28: deterministic order, mode-dependent
     // exigence: BRIEF-TEST-1
     #[test]

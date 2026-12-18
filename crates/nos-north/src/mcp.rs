@@ -426,11 +426,11 @@ impl McpRuntime {
 
     fn mode_changed(&self, before: McpMode) {
         let after = self.effective_mode();
-        if after != before {
+        if let Some((from, to)) = mode_transition(before, after) {
             tracing::warn!(
                 target: "nos::mcp",
-                from = before.name(),
-                to = after.name(),
+                from = from.name(),
+                to = to.name(),
                 "MCP effective mode changed"
             );
         }
@@ -798,9 +798,48 @@ fn initialize_result(version: &'static str) -> Value {
     })
 }
 
+/// The `(from, to)` pair to log when the effective mode really changed, `None` otherwise.
+fn mode_transition(before: McpMode, after: McpMode) -> Option<(McpMode, McpMode)> {
+    (before != after).then_some((before, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A mode change is logged only when the effective mode differs.
+    // exigence: BRIEF-TEST-1
+    #[test]
+    fn mode_transition_only_on_a_real_change() {
+        assert_eq!(mode_transition(McpMode::Read, McpMode::Read), None);
+        assert_eq!(
+            mode_transition(McpMode::Read, McpMode::Disabled),
+            Some((McpMode::Read, McpMode::Disabled))
+        );
+    }
+
+    // Each authorization server must be an https URL, short, without control characters.
+    // exigence: BRIEF-SEC-1, BRIEF-TEST-1
+    #[test]
+    fn authorization_servers_must_be_short_https_urls() {
+        let ok = McpPolicy {
+            authorization_servers: vec!["https://idp.example/realms/noc".to_owned()],
+            ..McpPolicy::new(McpMode::Read, "https://nos.example.net:8888/mcp")
+        };
+        assert!(ok.validate().is_ok());
+        let long = format!("https://idp.example/{}", "a".repeat(2048));
+        for bad in [
+            "http://idp.example/realms/noc".to_owned(),
+            long,
+            "https://idp.example/\u{7}".to_owned(),
+        ] {
+            let p = McpPolicy {
+                authorization_servers: vec![bad.clone()],
+                ..ok.clone()
+            };
+            assert!(p.validate().is_err(), "{bad:?}");
+        }
+    }
 
     // MCP 2026-07-28: resource canonical URI
     // exigence: BRIEF-SEC-1, BRIEF-TEST-1
