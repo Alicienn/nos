@@ -2231,4 +2231,54 @@ mod tests {
             "{text}"
         );
     }
+
+    #[test]
+    fn server_mcp_observer_records_methods_outcomes_mode_and_throttling() {
+        use nos_north::mcp::{McpMode, McpObserver};
+
+        let obs = ServerMcpObserver;
+        for method in [
+            "server/discover",
+            "initialize",
+            "ping",
+            "tools/list",
+            "tools/call",
+            "http",
+            "custom/unknown",
+        ] {
+            obs.observe_request(
+                method,
+                Some("list_devices"),
+                "rate-limited!BAD",
+                std::time::Duration::from_millis(5),
+            );
+        }
+        obs.observe_mode(McpMode::Propose);
+        obs.observe_throttled("rate");
+        obs.observe_throttled("other");
+
+        let guard = measures_mcp()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for expected_method in [
+            "server/discover",
+            "initialize",
+            "ping",
+            "tools/list",
+            "tools/call",
+            "http",
+            "other",
+        ] {
+            assert!(
+                guard
+                    .requests
+                    .keys()
+                    .any(|(m, _, o)| m == expected_method && o == "rate-limited"),
+                "missing sanitized request entry for method {expected_method}"
+            );
+        }
+        assert_eq!(guard.mode, i64::from(McpMode::Propose.level()));
+        assert!(*guard.throttled.get("rate").unwrap_or(&0) >= 1);
+        assert!(*guard.throttled.get("concurrency").unwrap_or(&0) >= 1);
+    }
 }

@@ -426,7 +426,114 @@ mod tests {
         assert!(parse_mode_args(&[]).is_err());
         assert!(parse_mode_args(&["write"]).is_err());
         assert!(parse_mode_args(&["read", "--reason"]).is_err());
+        assert!(parse_mode_args(&["read", "--reason", ""]).is_err());
+        assert!(parse_mode_args(&["read", "--reason", &"a".repeat(257)]).is_err());
+        assert!(parse_mode_args(&["read", "--reason", "bad\nline"]).is_err());
         assert!(is_mcp_command(&["mcp".to_owned(), "status".to_owned()]));
         assert!(!is_mcp_command(&["cluster".to_owned()]));
+    }
+
+    #[tokio::test]
+    async fn mcp_control_status_mode_override_and_clear() {
+        let store = Arc::new(Store::in_memory().expect("in-memory store"));
+        let mut policy = McpPolicy::new(McpMode::Read, "https://nos.example/mcp");
+        policy.authorization_servers = vec!["https://idp.example".to_owned()];
+        let runtime = Arc::new(McpRuntime::new(
+            policy,
+            Arc::new(crate::observability::ServerMcpObserver),
+        ));
+        let control = McpControl {
+            runtime: Some(Arc::clone(&runtime)),
+            store: Arc::clone(&store),
+            cluster: None,
+        };
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = control
+            .execute(&["mcp".to_owned(), "status".to_owned()], &mut out, &mut err)
+            .await;
+        assert_eq!(code, 0);
+        let status_text = String::from_utf8(out).expect("utf8");
+        assert!(
+            status_text.contains("mcp effective-mode read"),
+            "{status_text}"
+        );
+        assert!(status_text.contains("mcp override none"), "{status_text}");
+
+        // Invalid subcommand returns usage error code 2.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = control
+            .execute(&["mcp".to_owned(), "bogus".to_owned()], &mut out, &mut err)
+            .await;
+        assert_eq!(code, 2);
+
+        // Set override to disabled with reason: persisted in annex and applied live.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = control
+            .execute(
+                &[
+                    "mcp".to_owned(),
+                    "mode".to_owned(),
+                    "disabled".to_owned(),
+                    "--reason".to_owned(),
+                    "maintenance".to_owned(),
+                ],
+                &mut out,
+                &mut err,
+            )
+            .await;
+        assert_eq!(code, 0);
+        assert_eq!(read_override(&store), Some(McpMode::Disabled));
+        assert_eq!(runtime.effective_mode(), McpMode::Disabled);
+        let out_text = String::from_utf8(out).expect("utf8");
+        assert!(
+            out_text.contains("mcp effective-mode disabled"),
+            "{out_text}"
+        );
+
+        // Clear override: annex cleared and configured read ceiling restored.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = control
+            .execute(
+                &["mcp".to_owned(), "mode".to_owned(), "--clear".to_owned()],
+                &mut out,
+                &mut err,
+            )
+            .await;
+        assert_eq!(code, 0);
+        assert_eq!(read_override(&store), None);
+        assert_eq!(runtime.effective_mode(), McpMode::Read);
+    }
+
+    #[test]
+    fn reload_policy_updates_runtime_from_yaml_and_keeps_previous_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "nos-mcp-reload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cfg_path = dir.join("config.yaml");
+        let mut initial = McpPolicy::new(McpMode::Read, "https://nos.example/mcp");
+        initial.authorization_servers = vec!["https://idp.example".to_owned()];
+        let runtime = McpRuntime::new(initial, Arc::new(crate::observability::ServerMcpObserver));
+        assert_eq!(runtime.policy().ceiling, McpMode::Read);
+
+        // Unreadable file keeps previous policy.
+        reload_policy(&cfg_path, &runtime);
+        assert_eq!(runtime.policy().ceiling, McpMode::Read);
+
+        // Valid config with mcp.mode: disabled updates runtime ceiling.
+        std::fs::write(&cfg_path, "version: 1\nmcp:\n  mode: disabled\n").expect("write config");
+        reload_policy(&cfg_path, &runtime);
+        assert_eq!(runtime.policy().ceiling, McpMode::Disabled);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
