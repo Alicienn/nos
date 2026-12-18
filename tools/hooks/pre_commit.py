@@ -1,8 +1,12 @@
-"""PreToolUse hook (Bash): `cargo fmt --check` and `cargo clippy -D warnings` are mandatory before `git commit` (WP001).
+"""PreToolUse hook (Bash): `cargo fmt --check` is mandatory before `git commit` (WP001).
 
 If a segment of the command (including the inner command of a `wsl -e bash -c '...'`) is `git commit`
 and a `Cargo.toml` exists at the root of the repository (or worktree) that contains `cwd`, the hook runs
-`cargo fmt --all -- --check` then `cargo clippy --all-targets -- -D warnings` and denies the commit if either fails.
+`cargo fmt --all -- --check` and denies the commit if it fails. Formatting compiles nothing.
+
+Builds, clippy and tests run in CI only (`.github/workflows/ci.yml`): a local build fills the disk with
+`target/` folders and the CI already runs `cargo clippy --workspace --all-targets -- -D warnings`
+and the whole test suite on every pull request.
 On Windows, cargo is run under WSL (`wsl.exe -e bash -c`), because the project never builds natively.
 """
 
@@ -16,18 +20,18 @@ from pathlib import Path
 from typing import List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import commun  # noqa: E402
-import garde_bash  # noqa: E402
+import hook_common  # noqa: E402
+import bash_guard  # noqa: E402
 
+# Only checks that compile nothing: clippy, builds and tests belong to the CI.
 CHECKS = [
     ("cargo fmt", "cargo fmt --all -- --check"),
-    ("cargo clippy", "cargo clippy --all-targets -- -D warnings"),
 ]
 
 
 def contains_commit(command: str) -> bool:
     try:
-        segments = garde_bash.split_command(command)
+        segments = bash_guard.split_command(command)
     except ValueError:
         return "git commit" in command
     for seg in segments:
@@ -37,7 +41,7 @@ def contains_commit(command: str) -> bool:
             if "git commit" in seg:
                 return True
             continue
-        while words and garde_bash.RE_ASSIGNMENT.match(words[0]):
+        while words and bash_guard.RE_ASSIGNMENT.match(words[0]):
             words = words[1:]
         if not words:
             continue
@@ -70,7 +74,7 @@ def root(cwd: Optional[str]) -> Optional[Path]:
 
 def run_command(cmd: str, folder: Path) -> subprocess.CompletedProcess:
     if os.name == "nt":
-        inner = f"cd {shlex.quote(commun.to_posix(str(folder)))} && " \
+        inner = f"cd {shlex.quote(hook_common.to_posix(str(folder)))} && " \
                   f"{{ test -f ~/.nos-env && source ~/.nos-env; }}; {cmd}"
         argv: List[str] = ["wsl.exe", "-e", "bash", "-c", inner]
         return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -79,20 +83,20 @@ def run_command(cmd: str, folder: Path) -> subprocess.CompletedProcess:
 
 
 def main() -> None:
-    evt = commun.read_event()
+    evt = hook_common.read_event()
     ti = evt.get("tool_input") or {}
     command = ti.get("command") if isinstance(ti, dict) else None
     if not isinstance(command, str) or not contains_commit(command):
-        commun.permit()
+        hook_common.permit()
     root_dir = root(evt.get("cwd"))
     if root_dir is None or not (root_dir / "Cargo.toml").is_file():
-        commun.permit()
+        hook_common.permit()
     for name, cmd in CHECKS:
         res = run_command(cmd, root_dir)
         if res.returncode != 0:
             output = (res.stdout + res.stderr).splitlines()[-40:]
-            commun.refuse(f"{name} failed before the commit ({cmd}):\n" + "\n".join(output))
-    commun.permit()
+            hook_common.refuse(f"{name} failed before the commit ({cmd}):\n" + "\n".join(output))
+    hook_common.permit()
 
 
 if __name__ == "__main__":
@@ -101,4 +105,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:
-        commun.refuse(f"internal error in the avant_commit hook ({e!r})")
+        hook_common.refuse(f"internal error in the pre_commit hook ({e!r})")

@@ -5,12 +5,16 @@ agents alike. The reference texts are [BRIEF-AGENTS.md](../BRIEF-AGENTS.md) and 
 
 ## Before proposing a change
 
+Run the checks that compile nothing:
+
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-bash tools/verif-rouge/tests_complets.sh --workspace
 python3 tools/juridique/verifier_proprete.py
 ```
+
+Then push the branch and open a pull request. The CI (`.github/workflows/ci.yml`) builds the workspace and runs
+`cargo clippy --workspace --all-targets -- -D warnings`, `tools/verif-rouge/tests_complets.sh --workspace` and the
+other checks; fix what it reports. Do not build locally: the `target/` folders fill the disk and duplicate the CI.
 
 Work on Linux or WSL2. Agents never run on native Windows.
 

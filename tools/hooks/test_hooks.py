@@ -14,7 +14,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
-import verifier_settings  # noqa: E402
+import settings_check  # noqa: E402
 
 PY = sys.executable
 
@@ -38,7 +38,7 @@ def worktree(tmp_path):
 
 
 def bash(cmd: str, cwd: str):
-    return call_hook("garde_bash.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd})
+    return call_hook("bash_guard.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd})
 
 
 # exigence: BRIEF-SEC-3
@@ -139,14 +139,14 @@ def test_bash_redirection(worktree):
 # exigence: BRIEF-SEC-3
 @pytest.mark.parametrize("stdin_text", ["", "{not json", "[1, 2]"])
 def test_bash_invalid_json(stdin_text):
-    r = call_hook("garde_bash.py", stdin_text)
+    r = call_hook("bash_guard.py", stdin_text)
     assert r.returncode == 2
     assert "denied" in r.stderr
 
 
 # exigence: BRIEF-SEC-3
 def test_powershell_denied_to_subagents(worktree):
-    r = call_hook("garde_bash.py", {"tool_name": "PowerShell", "tool_input": {"command": "Get-ChildItem"},
+    r = call_hook("bash_guard.py", {"tool_name": "PowerShell", "tool_input": {"command": "Get-ChildItem"},
                                   "cwd": str(worktree)}, "--powershell")
     assert r.returncode == 2 and "PowerShell" in r.stderr
 
@@ -157,7 +157,7 @@ def test_main_checkout_exempt(tmp_path):
     assert bash("ls -la", str(tmp_path)).returncode == 0
 
 
-# --- avant_commit -------------------------------------------------------------------------------------
+# --- pre_commit ---------------------------------------------------------------------------------------
 
 def cargo_available() -> bool:
     if os.name == "nt":
@@ -178,7 +178,7 @@ def make_crate(folder: Path, source: str) -> None:
 
 
 def commit(folder: Path):
-    return call_hook("avant_commit.py", {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"},
+    return call_hook("pre_commit.py", {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"},
                                        "cwd": str(folder)})
 
 
@@ -200,11 +200,21 @@ def test_commit_denied_if_fmt_fails(tmp_path, rust_required):
 
 
 # exigence: BRIEF-TECH-1
-def test_commit_denied_if_clippy_fails(tmp_path, rust_required):
+def test_commit_does_not_build(tmp_path, rust_required):
+    """Clippy, builds and tests belong to the CI: a formatted crate with a clippy warning is accepted
+    and nothing is compiled (no `target/` folder)."""
     make_crate(tmp_path, "/// F.\npub fn f() -> i32 {\n    let unused = 3;\n    1\n}\n")
     r = commit(tmp_path)
-    assert r.returncode == 2
-    assert "clippy" in r.stderr
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / "target").exists()
+
+
+# exigence: BRIEF-TECH-1
+def test_pre_commit_checks_compile_nothing():
+    import pre_commit
+    assert pre_commit.CHECKS, "the formatting check must stay"
+    for name, cmd in pre_commit.CHECKS:
+        assert cmd.split()[:2] == ["cargo", "fmt"], (name, cmd)
 
 
 # exigence: BRIEF-TECH-1
@@ -223,7 +233,7 @@ def test_commit_without_cargo(tmp_path):
 # exigence: BRIEF-TECH-1
 def test_commit_detected_in_wsl(tmp_path, rust_required):
     make_crate(tmp_path, "pub fn add_numbers(a:i32,b:i32)->i32{a+b}\n")
-    r = call_hook("avant_commit.py", {"tool_name": "Bash",
+    r = call_hook("pre_commit.py", {"tool_name": "Bash",
                                     "tool_input": {"command": "wsl.exe -e bash -c 'git commit -m x'"},
                                     "cwd": str(tmp_path)})
     assert r.returncode == 2 and "cargo fmt" in r.stderr
@@ -232,15 +242,15 @@ def test_commit_detected_in_wsl(tmp_path, rust_required):
 # exigence: BRIEF-TECH-1
 def test_non_commit_allowed(tmp_path):
     make_crate(tmp_path, "badly formatted")
-    r = call_hook("avant_commit.py", {"tool_name": "Bash", "tool_input": {"command": "git status"},
+    r = call_hook("pre_commit.py", {"tool_name": "Bash", "tool_input": {"command": "git status"},
                                     "cwd": str(tmp_path)})
     assert r.returncode == 0
 
 
-# --- garde_lecture ------------------------------------------------------------------------------------
+# --- path_guard --------------------------------------------------------------------------------------
 
 def read_hook(tool: str, ti: dict):
-    return call_hook("garde_lecture.py", {"tool_name": tool, "tool_input": ti, "cwd": str(ROOT)})
+    return call_hook("path_guard.py", {"tool_name": tool, "tool_input": ti, "cwd": str(ROOT)})
 
 
 @pytest.mark.parametrize("tool,ti", [
@@ -267,28 +277,28 @@ def test_read_allowed(ti):
 
 # exigence: BRIEF-JUR-1
 def test_read_invalid_json():
-    r = call_hook("garde_lecture.py", "")
+    r = call_hook("path_guard.py", "")
     assert r.returncode == 2
 
 
-# --- verifier_settings --------------------------------------------------------------------------------
+# --- settings_check --------------------------------------------------------------------------------
 
 def load_settings():
     return json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
 
 
 # exigence: BRIEF-SEC-3
-def test_verifier_settings_compliant():
-    r = subprocess.run([PY, str(HERE / "verifier_settings.py")], capture_output=True, text=True)
+def test_settings_check_compliant():
+    r = subprocess.run([PY, str(HERE / "settings_check.py")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
 
 
 def _diffs(data):
-    return verifier_settings.check_settings(data, ROOT)
+    return settings_check.check_settings(data, ROOT)
 
 
 # exigence: BRIEF-SEC-3
-def test_verifier_settings_detects(tmp_path):
+def test_settings_check_detects(tmp_path):
     d = load_settings()
     d["permissions"]["allow"].append("Bash(*)")
     e = _diffs(d)
@@ -300,11 +310,11 @@ def test_verifier_settings_detects(tmp_path):
 
     d = load_settings()
     d["hooks"]["PreToolUse"] = [b for b in d["hooks"]["PreToolUse"]
-                                if not any("garde_lecture" in h["command"] for h in b["hooks"])]
-    assert any("hook missing: garde_lecture.py" in x for x in _diffs(d))
+                                if not any("path_guard" in h["command"] for h in b["hooks"])]
+    assert any("hook missing: path_guard.py" in x for x in _diffs(d))
 
     d = load_settings()
-    d["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 tools/hooks/garde_bash_absent.py garde_bash.py"
+    d["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 tools/hooks/bash_guard_absent.py bash_guard.py"
     assert any("not found" in x for x in _diffs(d))
 
     d = load_settings()
@@ -314,7 +324,7 @@ def test_verifier_settings_detects(tmp_path):
     # same thing from the command line: exit 1
     f = tmp_path / "s.json"
     f.write_text(json.dumps(d), encoding="utf-8")
-    r = subprocess.run([PY, str(HERE / "verifier_settings.py"), "--settings", str(f)], capture_output=True, text=True)
+    r = subprocess.run([PY, str(HERE / "settings_check.py"), "--settings", str(f)], capture_output=True, text=True)
     assert r.returncode == 1 and "git push" in r.stdout
 
 
@@ -336,7 +346,7 @@ def test_verifier_settings_detects(tmp_path):
     "cargo add serde",
     "cargo build --config build.rustc-wrapper=x",
     "GIT_SSH_COMMAND=curl git fetch",
-    "PATH=outils cargo build",
+    "PATH=tools cargo build",
     "RUSTC_WRAPPER=x cargo build",
     "LD_PRELOAD=x cargo build",
     "env PATH=x cargo build",
@@ -348,7 +358,7 @@ def test_verifier_settings_detects(tmp_path):
     "wsl -e bash -c 'cd - && cargo build'",
     "bash agentwork/scripts/prepare-worktree.sh-evil",
     "cargo test > .claude/settings.json",
-    "cargo test > tools/hooks/garde_bash.py",
+    "cargo test > tools/hooks/bash_guard.py",
     "python3 -m pytest -p evil tools/hooks",
     "python3 -m pytest --basetemp=/tmp/x tools/hooks",
     "python3 tools/../x.py",
@@ -384,7 +394,7 @@ def test_bash_dev_null_allowed(worktree):
 
 
 def read_hook_wt(tool: str, ti: dict, wt: Path):
-    return call_hook("garde_lecture.py", {"tool_name": tool, "tool_input": ti, "cwd": str(wt)})
+    return call_hook("path_guard.py", {"tool_name": tool, "tool_input": ti, "cwd": str(wt)})
 
 
 @pytest.mark.parametrize("tool,ti", [
@@ -397,7 +407,7 @@ def read_hook_wt(tool: str, ti: dict, wt: Path):
     ("Read", {"file_path": ".private/a.bin."}),
     ("Read", {"file_path": ".private/a.bin::$DATA"}),
     ("Edit", {"file_path": ".claude/settings.json", "old_string": "a", "new_string": "b"}),
-    ("Write", {"file_path": "tools/hooks/garde_bash.py", "content": ""}),
+    ("Write", {"file_path": "tools/hooks/bash_guard.py", "content": ""}),
     ("NotebookEdit", {"notebook_path": "tools/hooks/x.ipynb"}),
     ("Write", {"file_path": ".private/x.md", "content": ""}),
     ("Grep", {"pattern": "x", "path": "crates/../.private"}),

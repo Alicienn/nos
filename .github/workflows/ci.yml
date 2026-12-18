@@ -380,7 +380,7 @@ jobs:
       - name: Publication checks
         run: python3 tools/juridique/verifier_proprete.py
       - name: Agent settings
-        run: python3 tools/hooks/verifier_settings.py
+        run: python3 tools/hooks/settings_check.py
       - name: Requirement files
         run: python3 tools/exigences/valider.py connaissances/exigences
       - name: Extracted requirements up to date

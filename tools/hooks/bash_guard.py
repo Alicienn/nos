@@ -15,7 +15,7 @@ Known limit: an allowed program (cargo, python3 tools/..., bash tools/...) runs 
 can write (build.rs, tests, scripts). The allowlist limits accidents and direct actions
 (network, push, forbidden reads), not a deliberately hostile agent; the gate and the review complete it.
 
-The main checkout of the repository (the orchestrator's workstation) is exempt: see commun.is_main_checkout.
+The main checkout of the repository (the orchestrator's workstation) is exempt: see hook_common.is_main_checkout.
 The PowerShell tool is denied outright to subagents (`--powershell`).
 """
 
@@ -29,7 +29,7 @@ from typing import List, Optional, Tuple
 
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import commun  # noqa: E402
+    import hook_common  # noqa: E402
 except BaseException as _e:  # import failure = denial, never a pass-through
     print(f"[hook NOS] denied: hook unusable ({_e!r})", file=sys.stderr)
     sys.exit(2)
@@ -113,19 +113,19 @@ def _safe_relative_path(arg: str) -> bool:
     a = arg.replace("\\", "/")
     if not a or a.startswith("-") or "~" in a or "$" in a:
         return False
-    return not commun.is_absolute(a) and ".." not in a.split("/")
+    return not hook_common.is_absolute(a) and ".." not in a.split("/")
 
 
 def _path_in_worktree(arg: str, cwd: Optional[str]) -> bool:
     if _safe_relative_path(arg):
         return True
     a = arg.replace("\\", "/")
-    return bool(cwd) and commun.is_absolute(a) and "~" not in a and ".." not in a.split("/") and commun.within(a, cwd)
+    return bool(cwd) and hook_common.is_absolute(a) and "~" not in a and ".." not in a.split("/") and hook_common.within(a, cwd)
 
 
 def _write_protected(arg: str, cwd: Optional[str]) -> bool:
-    if commun.is_absolute(arg):
-        rel = commun.repo_relative(arg, cwd) or ""
+    if hook_common.is_absolute(arg):
+        rel = hook_common.repo_relative(arg, cwd) or ""
     else:
         rel = arg.replace("\\", "/")
         while rel.startswith("./"):
@@ -138,8 +138,8 @@ def _script_path_allowed(arg: str, cwd: Optional[str]) -> bool:
     a = a.replace("\\", "/")
     if ".." in a.split("/") or "~" in a:
         return False
-    if commun.is_absolute(a):
-        rel = commun.repo_relative(a, cwd)
+    if hook_common.is_absolute(a):
+        rel = hook_common.repo_relative(a, cwd)
         if rel is None:
             return False
         a = rel
@@ -390,20 +390,20 @@ def check_command(command: str, cwd: Optional[str], in_wsl: bool = False) -> Opt
 
 
 def main(argv: List[str]) -> None:
-    evt = commun.read_event()
+    evt = hook_common.read_event()
     cwd = evt.get("cwd")
-    if commun.is_main_checkout(cwd):
-        commun.permit()
+    if hook_common.is_main_checkout(cwd):
+        hook_common.permit()
     if "--powershell" in argv:
-        commun.refuse("the PowerShell tool is reserved for the orchestrator; go through Bash and \"wsl -e bash -c\"")
+        hook_common.refuse("the PowerShell tool is reserved for the orchestrator; go through Bash and \"wsl -e bash -c\"")
     ti = evt.get("tool_input") or {}
     command = ti.get("command") if isinstance(ti, dict) else None
     if not isinstance(command, str):
-        commun.refuse("event without a command")
+        hook_common.refuse("event without a command")
     reason = check_command(command, cwd)
     if reason:
-        commun.refuse(reason)
-    commun.permit()
+        hook_common.refuse(reason)
+    hook_common.permit()
 
 
 if __name__ == "__main__":
@@ -412,4 +412,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as e:  # any internal error = denial
-        commun.refuse(f"internal hook error ({e!r})")
+        hook_common.refuse(f"internal hook error ({e!r})")

@@ -1,6 +1,6 @@
 """Check `.claude/settings.json` and the hooks (WP001).
 
-    python3 tools/hooks/verifier_settings.py [--settings <file>]
+    python3 tools/hooks/settings_check.py [--settings <file>]
 
 Exit 0 if everything is compliant, 1 otherwise (list of diffs), 2 usage error.
 """
@@ -17,9 +17,9 @@ from typing import Any, Dict, List
 ROOT = Path(__file__).resolve().parent.parent.parent
 REQUIRED_DENY = ["git push", "git remote", "cargo install", "cargo publish", "sudo", "rm -rf"]
 REQUIRED_HOOKS = {
-    "garde_bash.py": "Bash",
-    "avant_commit.py": "Bash",
-    "garde_lecture.py": "Read|Grep|Glob|Edit|Write",
+    "bash_guard.py": "Bash",
+    "pre_commit.py": "Bash",
+    "path_guard.py": "Read|Grep|Glob|Edit|Write",
 }
 READ_TOOLS = {"Read", "Grep", "Glob", "Edit", "Write"}
 RE_BASH = re.compile(r"^Bash\((.+?)(?::\*|\s\*|\*)?\)$")

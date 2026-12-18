@@ -3,7 +3,7 @@
 """Functions shared by the knowledge base tools (WP005).
 
 Standard library only. The module name avoids a collision with
-``tools/hooks/commun.py`` when pytest loads several tool folders.
+``tools/hooks/hook_common.py`` when pytest loads several tool folders.
 """
 
 from __future__ import annotations
