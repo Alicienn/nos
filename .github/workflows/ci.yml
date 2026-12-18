@@ -387,16 +387,14 @@ jobs:
             fuzz/artifacts
             target/fuzz-logs
           if-no-files-found: ignore
+      # Independent of cargo's directory layout (the dated nightly has no release/deps folder): every path with a
+      # component named after a project crate (nos-*, nos_*, libnos_*), a fuzz target (fuzz_*) or incremental
+      # data goes, wherever it is. -delete works depth first, so folders are emptied before being removed.
       - name: Prune fuzz cache (dependencies only)
         if: always()
         run: |
-          release=fuzz/target/x86_64-unknown-linux-gnu/release
-          if [ -d "$release" ]; then
-            find "$release" -maxdepth 1 -type f -delete
-            find "$release/deps" -maxdepth 1 \( -name 'libnos_*' -o -name 'nos_*' -o -name 'fuzz_*' \) -delete
-            rm -rf "$release"/.fingerprint/nos-* "$release"/.fingerprint/fuzz_* "$release"/build/nos-* "$release/incremental"
-          fi
           if [ -d fuzz/target ]; then
+            find fuzz/target \( -path '*/nos-*' -o -path '*/nos_*' -o -path '*/libnos_*' -o -path '*/fuzz_*' -o -path '*/incremental' -o -path '*/incremental/*' \) -delete
             du -sh fuzz/target
           fi
 
