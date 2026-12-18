@@ -251,6 +251,7 @@ binary exports them.
 | Operations | `nos_alarms_active`, `nos_subscriptions_active`, `nos_audit_lag_seconds`, `nos_git_lag_commits`, `nos_waves_in_progress` |
 | Scale | `nos_cluster_role`, `nos_cluster_term`, `nos_cluster_quorum`, `nos_cluster_peers_up`, `nos_cluster_lag_entries`, `nos_cluster_replication_lag`, `nos_cluster_elections_total`, `nos_commit_queue_items`, `nos_fleet_connections`, `nos_fleet_memory_bytes` |
 | Adapters | `nos_adapter_restarts_total`, `nos_adapter_lost_streams_total`, `nos_adapter_dropped_notifications_total` |
+| MCP | `nos_mcp_requests_total`, `nos_mcp_request_duration_seconds`, `nos_mcp_mode`, `nos_mcp_throttled_total` |
 | Process | `nos_startup_seconds`, `nos_memory_resident_bytes` |
 
 ## Recovery after a hard stop

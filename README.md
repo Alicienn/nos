@@ -455,6 +455,7 @@ Most of the code, tests, and specifications in NOS are written by AI coding agen
 | **[Devices & Profiles](documentation/devices-and-profiles.md)** | Device inventory, encrypted credentials, onboarding, authoring a YAML profile |
 | **[Services & Packages](documentation/services-and-packages.md)** | XML templates, nano-services, resource pools, packages, Python `ncs` API |
 | **[Operations](documentation/operations.md)** | AAA, NACM rights, audit log, alarms, Prometheus/OTel, OpenRaft HA cluster, upgrades |
+| **[MCP Endpoint](documentation/mcp.md)** | Read-only Model Context Protocol access and plan previews for AI assistants (OAuth 2.1, runtime mode switch) |
 | **[Layered Architecture (LSA)](documentation/lsa.md)** | Multi-layer (`top`/`middle`/`lower`) NOS topologies, `dispatch-map`, multi-stage commit queues |
 | **[Southbound Adapters](documentation/adapters.md)** | Adapter protocol (`nos.adapter.v1`), supervisor, built-in adapters, [Python SDK guide](adapters/docs/writing-an-adapter.md) |
 | **[Architecture](documentation/architecture.md)** | Crate map (`M1`–`M9`), module contracts, storage internals, transaction path |

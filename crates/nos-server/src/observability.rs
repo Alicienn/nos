@@ -119,6 +119,92 @@ impl nos_north::aaa::AaaObserver for ServerAaaObserver {
 }
 
 #[derive(Default)]
+struct MeasuresMcp {
+    requests: std::collections::BTreeMap<(String, String, String), u64>,
+    durations: std::collections::BTreeMap<String, std::collections::VecDeque<f64>>,
+    throttled: std::collections::BTreeMap<String, u64>,
+    mode: i64,
+}
+
+fn measures_mcp() -> &'static Mutex<MeasuresMcp> {
+    static MEASURES: OnceLock<Mutex<MeasuresMcp>> = OnceLock::new();
+    MEASURES.get_or_init(|| Mutex::new(MeasuresMcp::default()))
+}
+
+/// JSON-RPC methods kept as metric labels (anything else is `other`, so that clients cannot
+/// create label values).
+fn sanitize_mcp_method(method: &str) -> &'static str {
+    match method {
+        "server/discover" => "server/discover",
+        "initialize" => "initialize",
+        "ping" => "ping",
+        "tools/list" => "tools/list",
+        "tools/call" => "tools/call",
+        "http" => "http",
+        _ => "other",
+    }
+}
+
+/// Telemetry adapter connecting `nos_north::mcp` to the server's Prometheus metrics registry.
+/// Labels are bounded: methods and outcomes from fixed lists, tool names from the static tool
+/// table (an unknown tool has no tool label).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ServerMcpObserver;
+
+impl nos_north::mcp::McpObserver for ServerMcpObserver {
+    fn observe_request(
+        &self,
+        method: &str,
+        tool: Option<&str>,
+        outcome: &str,
+        duration: std::time::Duration,
+    ) {
+        let method = sanitize_mcp_method(method).to_owned();
+        let tool = tool
+            .and_then(nos_north::mcp::tools::find)
+            .map_or("", |t| t.name)
+            .to_owned();
+        let outcome = outcome
+            .chars()
+            .take(32)
+            .filter(|c| c.is_ascii_lowercase() || *c == '-')
+            .collect::<String>();
+        let mut guard = measures_mcp()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let counter = guard
+            .requests
+            .entry((method.clone(), tool, outcome))
+            .or_default();
+        *counter = counter.saturating_add(1);
+        add_sample(
+            guard.durations.entry(method).or_default(),
+            duration.as_secs_f64(),
+        );
+    }
+
+    fn observe_mode(&self, mode: nos_north::mcp::McpMode) {
+        measures_mcp()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mode = i64::from(mode.level());
+    }
+
+    fn observe_throttled(&self, reason: &str) {
+        let reason = if reason == "rate" {
+            "rate"
+        } else {
+            "concurrency"
+        };
+        let mut guard = measures_mcp()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let counter = guard.throttled.entry(reason.to_owned()).or_default();
+        *counter = counter.saturating_add(1);
+    }
+}
+
+#[derive(Default)]
 struct MeasuresDay8 {
     role: String,
     node: String,
@@ -608,6 +694,7 @@ fn transport_label(transport: &str) -> &'static str {
         "netconf" => "netconf",
         "gnmi" => "gnmi",
         "cli" => "cli",
+        "mcp" => "mcp",
         _ => "other",
     }
 }
@@ -1001,7 +1088,7 @@ fn metrics_registry(
         ),
         &["gate"],
     )?;
-    for listener in ["restconf", "jsonrpc", "netconf", "cli", "other"] {
+    for listener in ["restconf", "jsonrpc", "netconf", "cli", "mcp", "other"] {
         for outcome in ["success", "error"] {
             requests_j4.with_label_values(&[listener, outcome]).inc_by(
                 measures_j4
@@ -1110,7 +1197,7 @@ fn metrics_registry(
         Opts::new("nos_nacm_denials_total", "NACM refusals per gate"),
         &["gate"],
     )?;
-    for listener in ["netconf", "restconf", "jsonrpc", "cli", "other"] {
+    for listener in ["netconf", "restconf", "jsonrpc", "cli", "mcp", "other"] {
         denial.with_label_values(&[listener]).inc_by(
             measures_j7
                 .nacm_denial
@@ -1378,6 +1465,58 @@ fn metrics_registry(
     registry.register(Box::new(aaa_durations))?;
     registry.register(Box::new(aaa_jwks_cached))?;
     registry.register(Box::new(aaa_jwks_refresh))?;
+
+    let mcp = measures_mcp()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mcp_requests = IntCounterVec::new(
+        Opts::new(
+            "nos_mcp_requests_total",
+            "MCP requests per JSON-RPC method, tool and outcome",
+        ),
+        &["method", "tool", "outcome"],
+    )?;
+    for ((method, tool, outcome), count) in &mcp.requests {
+        mcp_requests
+            .with_label_values(&[method.as_str(), tool.as_str(), outcome.as_str()])
+            .inc_by(*count);
+    }
+    let mcp_durations = HistogramVec::new(
+        HistogramOpts::new(
+            "nos_mcp_request_duration_seconds",
+            "Duration of MCP requests per JSON-RPC method",
+        ),
+        &["method"],
+    )?;
+    for (method, samples) in &mcp.durations {
+        for sample in samples {
+            mcp_durations
+                .with_label_values(&[method.as_str()])
+                .observe(*sample);
+        }
+    }
+    let mcp_mode = prometheus::IntGauge::with_opts(Opts::new(
+        "nos_mcp_mode",
+        "Effective MCP mode: 0 disabled, 1 read, 2 propose",
+    ))?;
+    mcp_mode.set(mcp.mode);
+    let mcp_throttled = IntCounterVec::new(
+        Opts::new(
+            "nos_mcp_throttled_total",
+            "MCP requests refused by the rate or concurrency limit",
+        ),
+        &["reason"],
+    )?;
+    for reason in ["rate", "concurrency"] {
+        mcp_throttled
+            .with_label_values(&[reason])
+            .inc_by(mcp.throttled.get(reason).copied().unwrap_or(0));
+    }
+    drop(mcp);
+    registry.register(Box::new(mcp_requests))?;
+    registry.register(Box::new(mcp_durations))?;
+    registry.register(Box::new(mcp_mode))?;
+    registry.register(Box::new(mcp_throttled))?;
     Ok(registry)
 }
 

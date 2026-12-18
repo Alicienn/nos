@@ -576,6 +576,26 @@ pub(crate) fn finalize_cluster_redirect(
 /// # }
 /// ```
 pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> RestconfResponse {
+    read_at(context, request, ReadVersion::Current).await
+}
+
+/// Same as [`read`], reading the configuration as it was at `version` (a past commit or
+/// instant). State data is always current: callers asking for a past version should use
+/// `content=config`. ETag and Last-Modified describe the current datastore.
+///
+/// ```no_run
+/// use nos_north::restconf::data::{read_at, RestconfRequest};
+/// use nos_north::tls::ReadVersion;
+///
+/// # async fn example(c: &nos_north::tls::ListenersContext, r: &RestconfRequest) {
+/// let _ = read_at(c, r, ReadVersion::Current).await;
+/// # }
+/// ```
+pub async fn read_at(
+    context: &ListenersContext,
+    request: &RestconfRequest,
+    version: ReadVersion,
+) -> RestconfResponse {
     let parameters = match parse_parameters(request) {
         Ok(p) => p,
         Err(e) => return error_response(&e, SituationHttp::General, format_accept(request)),
@@ -661,12 +681,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
     } else {
         context
             .core
-            .read_config(
-                &request.identity,
-                Datastore::Running,
-                &resource,
-                ReadVersion::Current,
-            )
+            .read_config(&request.identity, Datastore::Running, &resource, version)
             .await
     };
     let mut tree = match config {
@@ -685,7 +700,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
                         &request.identity,
                         Datastore::Running,
                         &root_target_read(&resource),
-                        ReadVersion::Current,
+                        version,
                     )
                     .await;
                 if let Ok(Some(root)) = root {
@@ -709,7 +724,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
                         &request.identity,
                         Datastore::Running,
                         &NorthboundTarget::Server(DataPath::root()),
-                        ReadVersion::Current,
+                        version,
                     )
                     .await;
                 let Ok(Some(root)) = root else {
@@ -751,7 +766,7 @@ pub async fn read(context: &ListenersContext, request: &RestconfRequest) -> Rest
                 &request.identity,
                 Datastore::Running,
                 &NorthboundTarget::Server(DataPath::root()),
-                ReadVersion::Current,
+                version,
             )
             .await;
         if let Ok(Some(root)) = root {

@@ -5,6 +5,7 @@ pub mod cli_interactive;
 pub mod commands;
 pub mod errors;
 pub mod jsonrpc;
+pub mod mcp;
 pub mod nacm;
 pub mod netconf_server;
 pub mod notifications;

@@ -1,5 +1,11 @@
 # Change log
 
+## MCP — accès des assistants IA
+
+- Ajout d'un point d'entrée MCP (`POST /mcp`, révision `2026-07-28`, clients `initialize` acceptés) : outils de lecture et prévisualisation de plans, jamais d'application.
+- Jetons OAuth liés à l'URL du point d'entrée (RFC 8707, RFC 9728), scopes `nos:read` / `nos:propose`, NACM appliqué.
+- Mode `disabled` / `read` / `propose` modifiable à chaud : section `mcp:` rechargée par `SIGHUP`, et `nos-server mcp mode` répliqué dans le cluster.
+
 ## J7 — operations
 
 - Added operational controls for access policy, audit, alarms, notifications, live drift detection, staged deployments, security rules and Git export.

@@ -20,6 +20,7 @@ in the repository today. Where a name is still in French (for example the `devic
 ## Larger deployments and new device types
 
 - [Layered architecture (LSA)](lsa.md): a top node that drives lower nodes (milestone J10).
+- [MCP endpoint](mcp.md): read access and plan previews for AI assistants, with OAuth and a runtime kill switch.
 - [Southbound adapters](adapters.md): managing devices that NETCONF and gNMI profiles cannot reach
   (milestone J11). The guide for adapter authors is in [`adapters/docs/`](../adapters/docs/writing-an-adapter.md).
 

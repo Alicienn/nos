@@ -359,6 +359,88 @@ fn configured_commit_queue_devices(
 }
 
 impl ServerCore {
+    /// Rows of the alarm table for a northbound client: only the alarms of devices that
+    /// `identity` may read (NACM), most recent change first, at most `query.limit`.
+    fn list_alarms_internal(
+        &self,
+        identity: &nos_north::tls::Identity,
+        query: &nos_north::tls::AlarmQuery,
+    ) -> Result<Vec<nos_north::tls::AlarmView>, NorthError> {
+        use nos_devices::alarms::{AlarmFilter, AlarmSeverity};
+        let severity_min = match query.severity_min.as_deref() {
+            None => None,
+            Some("indeterminate") => Some(AlarmSeverity::Indeterminate),
+            Some("warning") => Some(AlarmSeverity::Warning),
+            Some("minor") => Some(AlarmSeverity::Minor),
+            Some("major") => Some(AlarmSeverity::Major),
+            Some("critical") => Some(AlarmSeverity::Critical),
+            Some(_) => {
+                return Err(NorthError::Protocol {
+                    error_type: nos_north::errors::ErrorType::Application,
+                    label: nos_north::errors::ErrorLabel::InvalidValue,
+                    path: None,
+                    message: "unknown alarm severity".to_owned(),
+                    app_tag: None,
+                    info: Vec::new(),
+                });
+            }
+        };
+        let filter = AlarmFilter {
+            device: query.device.clone(),
+            alarm_type: None,
+            severity_min,
+            erased: query.active_only.then_some(false),
+            xpath: None,
+        };
+        let mut alarms = self
+            .server
+            .alarm_table()
+            .list_entries(filter)
+            .map_err(|e| NorthError::Protocol {
+                error_type: nos_north::errors::ErrorType::Application,
+                label: nos_north::errors::ErrorLabel::OperationFailed,
+                path: None,
+                message: format!("alarm table unreadable: {e}"),
+                app_tag: None,
+                info: Vec::new(),
+            })?;
+        alarms.sort_by_key(|a| std::cmp::Reverse(a.last_change.nanos()));
+        let mut readable = std::collections::HashMap::new();
+        let mut rows = Vec::new();
+        for alarm in alarms {
+            if rows.len() >= query.limit {
+                break;
+            }
+            let device = alarm.key.device.clone();
+            let allowed = *readable.entry(device.clone()).or_insert_with(|| {
+                nos_north::tls::Core::authorize(
+                    self,
+                    identity,
+                    nos_north::tls::AccessAction::Read,
+                    &nos_north::tls::NorthboundTarget::Device {
+                        id: device.clone(),
+                        path: nos_data::path::DataPath::root(),
+                    },
+                )
+                .is_ok()
+            });
+            if !allowed {
+                continue;
+            }
+            rows.push(nos_north::tls::AlarmView {
+                device: device.to_string(),
+                managed_object: alarm.key.managed_object.as_text().to_owned(),
+                alarm_type: alarm.key.alarm_type.identity().to_owned(),
+                specific_problem: alarm.key.specific_problem.clone(),
+                severity: alarm.last_severity.name().to_owned(),
+                cleared: alarm.is_erased,
+                last_change: alarm.last_change.to_string(),
+                text: alarm.last_text.clone(),
+            });
+        }
+        Ok(rows)
+    }
+
     async fn operational_queue_state_tree(
         &self,
         schema: &Arc<YangContext>,
@@ -877,6 +959,7 @@ impl ServerCore {
             nos_north::tls::Listener::Netconf => "netconf",
             nos_north::tls::Listener::JsonRpc => "jsonrpc",
             nos_north::tls::Listener::Cli => "cli",
+            nos_north::tls::Listener::Mcp => "mcp",
         });
     }
 
@@ -5398,6 +5481,7 @@ impl nos_north::tls::Core for ServerCore {
                     nos_north::tls::Listener::Netconf => "netconf",
                     nos_north::tls::Listener::JsonRpc => "jsonrpc",
                     nos_north::tls::Listener::Cli => "cli",
+                    nos_north::tls::Listener::Mcp => "mcp",
                 });
             })
     }
@@ -5610,6 +5694,16 @@ impl nos_north::tls::Core for ServerCore {
             observe_listener_call(&identity, &outcome, start, None);
             outcome
         })
+    }
+
+    fn list_alarms(
+        &self,
+        identity: &nos_north::tls::Identity,
+        query: &nos_north::tls::AlarmQuery,
+    ) -> nos_north::tls::FutureCore<'_, Vec<nos_north::tls::AlarmView>> {
+        let identity = identity.clone();
+        let query = query.clone();
+        Box::pin(async move { self.list_alarms_internal(&identity, &query) })
     }
 
     fn open_private_candidate(

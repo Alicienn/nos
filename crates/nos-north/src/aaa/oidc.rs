@@ -590,6 +590,40 @@ impl OidcVerifier {
         listener: Listener,
         now: SystemTime,
     ) -> ProviderOutcome {
+        let audience = self.config.audience.clone();
+        self.verify_token_for_audience_at(token, &audience, address, listener, now)
+            .await
+    }
+
+    /// Verifies a compact JWS Bearer token issued for the protected resource `audience`
+    /// (RFC 8707): same checks as [`Self::verify_token`], but the `aud` claim must contain
+    /// `audience` instead of the configured `oidc.audience`. The granted scopes (`scope`
+    /// space-separated string, or `scp` string or array) are attached to the identity.
+    pub async fn verify_token_for_audience(
+        &self,
+        token: &str,
+        audience: &str,
+        address: IpAddr,
+        listener: Listener,
+    ) -> ProviderOutcome {
+        self.verify_token_for_audience_at(token, audience, address, listener, SystemTime::now())
+            .await
+    }
+
+    /// Like [`Self::verify_token_for_audience`], using `now` for `exp`/`nbf` claim evaluation.
+    pub async fn verify_token_for_audience_at(
+        &self,
+        token: &str,
+        audience: &str,
+        address: IpAddr,
+        listener: Listener,
+        now: SystemTime,
+    ) -> ProviderOutcome {
+        if audience.trim().is_empty() {
+            return ProviderOutcome::Denied {
+                reason: "empty expected audience".to_owned(),
+            };
+        }
         let trimmed = token.trim();
         if trimmed.is_empty() || trimmed.len() > MAX_JWT_BYTES || !trimmed.is_ascii() {
             return ProviderOutcome::Denied {
@@ -652,7 +686,7 @@ impl OidcVerifier {
             };
         }
 
-        self.validate_claims_and_build_identity(&payload_bytes, address, listener, now)
+        self.validate_claims_and_build_identity(&payload_bytes, audience, address, listener, now)
     }
 
     fn parse_and_validate_header(
@@ -870,6 +904,7 @@ impl OidcVerifier {
     fn validate_claims_and_build_identity(
         &self,
         payload_bytes: &[u8],
+        audience: &str,
         address: IpAddr,
         listener: Listener,
         now: SystemTime,
@@ -899,10 +934,8 @@ impl OidcVerifier {
 
         // 2. `aud` string or string-array match
         let aud_ok = match obj.get("aud") {
-            Some(Value::String(s)) => s == &self.config.audience,
-            Some(Value::Array(arr)) => arr
-                .iter()
-                .any(|item| item.as_str() == Some(self.config.audience.as_str())),
+            Some(Value::String(s)) => s == audience,
+            Some(Value::Array(arr)) => arr.iter().any(|item| item.as_str() == Some(audience)),
             _ => false,
         };
         if !aud_ok {
@@ -967,13 +1000,55 @@ impl OidcVerifier {
 
         let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(exp_raw));
         let identity = Identity::new_value(username, Method::Bearer, address, listener)
-            .with_external_groups(external_groups);
+            .with_external_groups(external_groups)
+            .with_scopes(collect_scopes(obj));
 
         ProviderOutcome::Authenticated {
             identity,
             expires_at,
         }
     }
+}
+
+/// Maximum number of scopes kept from one token (a longer list is truncated).
+const MAX_SCOPES: usize = 64;
+/// Maximum length of one scope value (RFC 6749 §3.3 `scope-token`), longer values are ignored.
+const MAX_SCOPE_BYTES: usize = 256;
+
+/// OAuth 2.0 scopes of a token: the RFC 8693 / RFC 9068 `scope` claim (space-separated string)
+/// and the widespread `scp` claim (string or array of strings). Values that are not printable
+/// ASCII `scope-token`s (RFC 6749 §3.3) are ignored.
+fn collect_scopes(claims: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut scopes = Vec::new();
+    let mut push = |text: &str| {
+        for item in text.split(' ') {
+            if scopes.len() >= MAX_SCOPES {
+                return;
+            }
+            if !item.is_empty()
+                && item.len() <= MAX_SCOPE_BYTES
+                && item
+                    .bytes()
+                    .all(|b| b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b))
+            {
+                scopes.push(item.to_owned());
+            }
+        }
+    };
+    for claim in ["scope", "scp"] {
+        match claims.get(claim) {
+            Some(Value::String(text)) => push(text),
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Some(text) = item.as_str() {
+                        push(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    scopes
 }
 
 fn as_unix_timestamp_u64(value: &Value) -> Option<u64> {

@@ -44,6 +44,8 @@ pub struct ConfigurationJ4 {
     pub j8: ConfigurationJ8,
     /// Layered service architecture (LSA) section; `None` keeps the behavior of J1 to J8.
     pub lsa: Option<LsaConfig>,
+    /// MCP endpoint policy (disabled when the `mcp:` section is absent).
+    pub mcp: nos_north::mcp::McpPolicy,
 }
 
 /// Role played by this server in a layered (LSA) deployment.
@@ -423,6 +425,9 @@ struct DocumentJ4 {
     /// typed reading (see [`parse_lsa_section`]).
     #[serde(default)]
     lsa: Option<yaml_serde::Value>,
+    /// MCP endpoint for AI assistants (see [`crate::mcp_wiring`]).
+    #[serde(default)]
+    mcp: Option<yaml_serde::Value>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1857,6 +1862,11 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
         .transpose()?;
     let lsa = raw.lsa.as_ref().map(parse_lsa_section).transpose()?;
     let authentication = parse_authentication_yaml(raw.authentication)?;
+    let mcp = crate::mcp_wiring::parse_mcp_section(
+        raw.mcp.as_ref(),
+        authentication.oidc.as_ref().map(|o| o.issuer.as_str()),
+        restconf.is_some(),
+    )?;
     let cache_duration_s = authentication.cache_duration_s;
     let control_socket_explicit = raw.server.control_socket.is_some();
     let control_socket = raw
@@ -1866,6 +1876,7 @@ pub fn load_j4(path: &Path) -> Result<ConfigurationJ4> {
     Ok(ConfigurationJ4 {
         base,
         lsa,
+        mcp,
         restconf,
         netconf,
         cli,

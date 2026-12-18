@@ -129,6 +129,9 @@ pub enum Listener {
     JsonRpc,
     /// CLI interactive (SSH).
     Cli,
+    /// Model Context Protocol (HTTPS, `POST /mcp`): read-only access and plan previews for AI
+    /// assistants.
+    Mcp,
 }
 
 impl Listener {
@@ -145,6 +148,7 @@ impl Listener {
             Listener::Netconf => "netconf",
             Listener::JsonRpc => "jsonrpc",
             Listener::Cli => "cli",
+            Listener::Mcp => "mcp",
         }
     }
 }
@@ -198,6 +202,8 @@ pub struct Identity {
     pub session: Option<u32>,
     /// External NACM groups resolved by the transport / AAA provider (RFC 8341).
     external_groups: Vec<String>,
+    /// OAuth 2.0 scopes granted by a Bearer token (`scope` / `scp` claims), empty otherwise.
+    scopes: Vec<String>,
 }
 
 impl Identity {
@@ -217,6 +223,7 @@ impl Identity {
             listener,
             session: None,
             external_groups: Vec::new(),
+            scopes: Vec::new(),
         }
     }
 
@@ -251,6 +258,27 @@ impl Identity {
     pub fn external_groups(&self) -> &[String] {
         &self.external_groups
     }
+
+    /// Attaches the OAuth 2.0 scopes granted by a verified Bearer token (sorted, deduplicated).
+    ///
+    /// ```
+    /// use nos_north::tls::{Identity, Method, Listener};
+    ///
+    /// let id = Identity::new_value("alice", Method::Bearer, std::net::IpAddr::from([192, 0, 2, 1]), Listener::Mcp)
+    ///     .with_scopes(vec!["nos:read".to_owned(), "nos:read".to_owned()]);
+    /// assert_eq!(id.scopes(), &["nos:read".to_owned()]);
+    /// ```
+    pub fn with_scopes(mut self, mut scopes: Vec<String>) -> Identity {
+        scopes.sort();
+        scopes.dedup();
+        self.scopes = scopes;
+        self
+    }
+
+    /// Returns the OAuth 2.0 scopes granted by the Bearer token (empty for other methods).
+    pub fn scopes(&self) -> &[String] {
+        &self.scopes
+    }
 }
 
 impl std::fmt::Debug for Identity {
@@ -262,6 +290,7 @@ impl std::fmt::Debug for Identity {
             .field("adresse", &self.address)
             .field("porte", &self.listener)
             .field("session", &self.session)
+            .field("scopes", &self.scopes.len())
             .finish()
     }
 }
@@ -963,6 +992,24 @@ pub trait Authenticator: Send + Sync {
     /// Whether this authenticator accepts `Bearer` tokens on HTTPS listeners.
     fn supports_bearer(&self) -> bool {
         false
+    }
+
+    /// Verifies an OAuth 2.0 Bearer token issued **for one protected resource** (RFC 8707): the
+    /// `aud` claim must contain `audience` (instead of the listener-wide configured audience),
+    /// and the returned [`Identity`] carries the granted scopes ([`Identity::scopes`]). Used by
+    /// the MCP endpoint, whose tokens must never be accepted elsewhere and vice versa.
+    ///
+    /// Refused by default when no external bearer verifier is configured.
+    fn verify_bearer_for_audience(
+        &self,
+        _token: &str,
+        _audience: &str,
+        _address: IpAddr,
+        _listener: Listener,
+    ) -> Result<Identity, NorthError> {
+        Err(NorthError::Authentication {
+            reason: "bearer authentication is not enabled".to_owned(),
+        })
     }
 }
 
@@ -1732,6 +1779,65 @@ fn private_candidate_not_supported() -> NorthError {
     }
 }
 
+/// Filter of [`Core::list_alarms`]. The limit is checked by the caller (1 to 1 000).
+///
+/// ```
+/// use nos_north::tls::AlarmQuery;
+///
+/// let q = AlarmQuery { device: None, active_only: true, severity_min: None, limit: 50 };
+/// assert!(q.active_only);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlarmQuery {
+    /// Only the alarms of this device.
+    pub device: Option<DeviceId>,
+    /// Only the alarms that are not cleared.
+    pub active_only: bool,
+    /// Minimum last perceived severity: `indeterminate`, `warning`, `minor`, `major` or
+    /// `critical`.
+    pub severity_min: Option<String>,
+    /// Maximum number of rows returned (most recent change first).
+    pub limit: usize,
+}
+
+/// One alarm of the alarm table, as shown to a northbound client (texts already bounded by the
+/// alarm table; no secret is stored in an alarm).
+///
+/// ```
+/// use nos_north::tls::AlarmView;
+///
+/// let a = AlarmView {
+///     device: "pe-paris".to_owned(),
+///     managed_object: "pe-paris".to_owned(),
+///     alarm_type: "connection-failure".to_owned(),
+///     specific_problem: String::new(),
+///     severity: "major".to_owned(),
+///     cleared: false,
+///     last_change: "2026-12-18T08:00:00Z".to_owned(),
+///     text: "NETCONF session lost".to_owned(),
+/// };
+/// assert!(!a.cleared);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlarmView {
+    /// Device.
+    pub device: String,
+    /// Managed object.
+    pub managed_object: String,
+    /// Alarm type identity (without module prefix).
+    pub alarm_type: String,
+    /// Specific problem (empty if none).
+    pub specific_problem: String,
+    /// Last perceived severity (`cleared` once cleared).
+    pub severity: String,
+    /// Whether the alarm is cleared.
+    pub cleared: bool,
+    /// Last status change, RFC 3339 UTC.
+    pub last_change: String,
+    /// Last alarm text.
+    pub text: String,
+}
+
 /// Day-2 service operation from the interactive CLI (`services check-sync`, `services re-deploy`,
 /// `services get-modifications`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2294,6 +2400,27 @@ pub trait Core: Send + Sync {
         })
     }
 
+    /// Lists the alarm table rows of the devices that `identity` may read (NACM), most recent
+    /// change first.
+    ///
+    /// Default body: denial `operation-not-supported`.
+    fn list_alarms(
+        &self,
+        _identity: &Identity,
+        _query: &AlarmQuery,
+    ) -> FutureCore<'_, Vec<AlarmView>> {
+        Box::pin(async {
+            Err(NorthError::Protocol {
+                error_type: ErrorType::Application,
+                label: ErrorLabel::OperationNotSupported,
+                path: None,
+                message: "the alarm table is not connected to this core".to_owned(),
+                app_tag: None,
+                info: Vec::new(),
+            })
+        })
+    }
+
     /// Opens an isolated private candidate datastore bound to `identity.session`.
     ///
     /// Default body: denial `operation-not-supported`.
@@ -2695,6 +2822,8 @@ pub struct ListenersContext {
     pub limits: ListenerLimits,
     /// Single session registry (NETCONF, CLI, JSON-RPC).
     pub sessions: Arc<SessionRegistry>,
+    /// MCP endpoint state (policy and mode, changeable at runtime). Disabled by default.
+    pub mcp: Arc<crate::mcp::McpRuntime>,
 }
 
 impl ListenersContext {
@@ -2719,7 +2848,27 @@ impl ListenersContext {
             authenticator,
             limits,
             sessions,
+            mcp: Arc::new(crate::mcp::McpRuntime::disabled()),
         }
+    }
+
+    /// Same context serving the MCP endpoint with `mcp` (shared with the server, which changes
+    /// its policy or mode at runtime).
+    ///
+    /// ```no_run
+    /// use std::sync::Arc;
+    /// use nos_north::mcp::McpRuntime;
+    /// use nos_north::tls::{Authenticator, Core, ListenersContext, ListenerLimits};
+    ///
+    /// # fn example(core: Arc<dyn Core>, auth: Arc<dyn Authenticator>) {
+    /// let runtime = Arc::new(McpRuntime::disabled());
+    /// let context = ListenersContext::new(core, auth, ListenerLimits::default()).with_mcp(runtime);
+    /// assert!(!context.mcp.effective_mode().is_enabled());
+    /// # }
+    /// ```
+    pub fn with_mcp(mut self, mcp: Arc<crate::mcp::McpRuntime>) -> ListenersContext {
+        self.mcp = mcp;
+        self
     }
 }
 

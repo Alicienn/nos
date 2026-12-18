@@ -27,11 +27,22 @@ use axum::{Extension, Router};
 ///
 /// The JSON-RPC endpoint (`/jsonrpc`) is mounted on the same router, with its own session state:
 /// it authenticates by `login` and a session cookie, not by the HTTP `Authorization` header.
+/// The MCP endpoint (`/mcp`) and its OAuth protected resource metadata are mounted too; they
+/// answer `404` while MCP is disabled (see [`crate::mcp`]).
 pub fn router(context: Arc<ListenersContext>) -> Router {
     let jsonrpc_state = Arc::new(crate::jsonrpc::JsonRpcState::new());
     Router::new()
         .route("/jsonrpc", any(process_jsonrpc))
         .route("/jsonrpc/{*rest}", any(process_jsonrpc))
+        .route(crate::mcp::MCP_PATH, any(crate::mcp::handle_mcp))
+        .route(
+            crate::mcp::RESOURCE_METADATA_ROOT,
+            any(crate::mcp::handle_resource_metadata),
+        )
+        .route(
+            crate::mcp::RESOURCE_METADATA_PATH,
+            any(crate::mcp::handle_resource_metadata),
+        )
         .fallback(any(process_http))
         .layer(Extension(jsonrpc_state))
         .layer(Extension(context.clone()))
@@ -502,7 +513,7 @@ fn not_authenticated(supports_bearer: bool) -> Response {
         .unwrap_or_else(|_| StatusCode::UNAUTHORIZED.into_response())
 }
 
-fn decoder_bearer(header: &str) -> Option<&str> {
+pub(crate) fn decoder_bearer(header: &str) -> Option<&str> {
     let (schema, rest) = header.split_once(' ')?;
     if !schema.eq_ignore_ascii_case("Bearer") {
         return None;
