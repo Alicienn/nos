@@ -131,7 +131,10 @@ impl Default for McpScopes {
 /// ```
 /// use nos_north::mcp::{McpMode, McpPolicy};
 ///
-/// let p = McpPolicy::new(McpMode::Read, "https://nos.example.net:8888/mcp");
+/// let mut p = McpPolicy::new(McpMode::Read, "https://nos.example.net:8888/mcp");
+/// // An enabled mode needs at least one authorization server.
+/// assert!(p.validate().is_err());
+/// p.authorization_servers = vec!["https://idp.example.net/realms/nos".to_owned()];
 /// assert!(p.validate().is_ok());
 /// assert_eq!(p.resource_metadata_url(), "https://nos.example.net:8888/.well-known/oauth-protected-resource/mcp");
 /// ```
