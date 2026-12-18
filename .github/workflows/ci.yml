@@ -238,9 +238,75 @@ jobs:
             du -sh target
           fi
 
-  mutation:
+  mutation-plan:
+    # Counts the mutants of the diff (no build) and picks the number of shards: a large PR has hundreds of mutants
+    # at ~3.5 minutes each, far more than one 4-hour job can test.
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 20
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      total: ${{ steps.plan.outputs.total }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Repository Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-mut-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-mut-${{ runner.os }}-
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.nos-outils
+          key: outils-mut-${{ runner.os }}-${{ runner.arch }}-nextest-0.9.97-mutants-25.0.1
+          restore-keys: outils-mut-${{ runner.os }}-${{ runner.arch }}-
+      - name: Tools (pinned versions)
+        run: |
+          echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root "$HOME/.nos-outils" cargo-nextest --version 0.9.97
+          cargo install --locked --root "$HOME/.nos-outils" cargo-mutants --version 25.0.1
+      - name: PR (or push) diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_PR: ${{ github.base_ref }}
+          BEFORE_PUSH: ${{ github.event.before }}
+        run: |
+          mkdir -p target
+          if [ "$EVENT_NAME" = "pull_request" ]; then base="origin/$BASE_PR"; else base="$BEFORE_PUSH"; fi
+          git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
+          git diff --no-renames "$base"...HEAD -- '*.rs' > target/pr.diff
+      - name: Count the mutants and pick the shards (about 30 mutants, under an hour, per shard; 16 at most)
+        id: plan
+        run: |
+          export PATH="$HOME/.nos-outils/bin:$PATH"
+          if [ -s target/pr.diff ]; then
+            cargo mutants --list --in-diff target/pr.diff --workspace > target/mutants-list.txt
+            count="$(grep -c . target/mutants-list.txt)" || count=0
+          else
+            count=0
+          fi
+          total="$(python3 -c "import sys; n = int(sys.argv[1]); print(min(16, max(1, -(-n // 30))))" "$count")"
+          shards="$(python3 -c "import json, sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$total")"
+          echo "$count mutant(s) in the diff: $total shard(s)"
+          { echo "count=$count"; echo "total=$total"; echo "shards=$shards"; } >> "$GITHUB_OUTPUT"
+
+  mutation:
+    # One shard of the mutants of the diff (cargo mutants --shard k/n); mutation-gate merges the shards and applies
+    # the thresholds.
+    needs: mutation-plan
+    if: needs.mutation-plan.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -278,7 +344,6 @@ jobs:
       - name: Adapter Python dependencies (before Rust tests that spawn them)
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
       - name: PR (or push) diff
-        id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_PR: ${{ github.base_ref }}
@@ -288,21 +353,60 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then base="origin/$BASE_PR"; else base="$BEFORE_PUSH"; fi
           git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
           git diff --no-renames "$base"...HEAD -- '*.rs' > target/pr.diff
-          if [ -s target/pr.diff ]; then echo "empty=false" >> "$GITHUB_OUTPUT"; else echo "empty=true" >> "$GITHUB_OUTPUT"; fi
       - name: Wait for the disk cleanup
         run: |
           timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
           test -f /tmp/disk-freed
           df -h /
-      - name: Mutation testing on modified lines
-        if: steps.diff.outputs.empty != 'true'
+      - name: Mutation testing on modified lines (one shard)
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ needs.mutation-plan.outputs.total }}
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
           filter="$(python3 tools/ci/filtre_nextest.py)"
-          # cargo mutants returns 2 (missed mutants) or 3 (timeouts): seuils.py evaluates per crate.
-          cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --jobs 2 --timeout-multiplier 2.0 --workspace -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
+          # cargo mutants returns 2 (missed mutants) or 3 (timeouts): mutation-gate evaluates per crate.
+          cargo mutants --in-diff target/pr.diff --test-tool=nextest --output target/mutants --jobs 2 --timeout-multiplier 2.0 --workspace --shard "$SHARD/$SHARDS" -- --no-tests=pass ${filter:+-E "$filter"} || status=$?
           case "${status:-0}" in 0|2|3) ;; *) echo "cargo mutants failed (exit code ${status})"; exit 1 ;; esac
-          if [ ! -f target/mutants/mutants.out/outcomes.json ]; then echo "No mutants tested (no Rust code changes): nothing to measure."; exit 0; fi
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: target/mutants/mutants.out
+          if-no-files-found: ignore
+
+  mutation-gate:
+    # Merges the outcomes of the shards and applies the per-crate thresholds, as one run would.
+    needs: [mutation-plan, mutation]
+    # Runs when a shard failed too (it must then fail), not when the run is cancelled.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5.4.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4.1.8
+        if: needs.mutation-plan.outputs.count != '0'
+        with:
+          pattern: mutation-shard-*
+          path: target/mutation-shards
+      - name: Merge the shards and check the thresholds
+        env:
+          PLAN_RESULT: ${{ needs.mutation-plan.result }}
+          SHARDS_RESULT: ${{ needs.mutation.result }}
+          COUNT: ${{ needs.mutation-plan.outputs.count }}
+          SHARDS: ${{ needs.mutation-plan.outputs.total }}
+        run: |
+          if [ "$PLAN_RESULT" != "success" ]; then echo "mutation-plan: $PLAN_RESULT"; exit 1; fi
+          if [ "$COUNT" = "0" ]; then echo "No mutants in the diff (no Rust code changes): nothing to measure."; exit 0; fi
+          if [ "$SHARDS_RESULT" != "success" ]; then echo "mutation shards: $SHARDS_RESULT"; exit 1; fi
+          found="$(find target/mutation-shards -name outcomes.json | sort)"
+          if [ "$(printf '%s\n' "$found" | grep -c .)" != "$SHARDS" ]; then echo "expected $SHARDS shard result(s), found: $found"; exit 1; fi
+          python3 tools/ci/merge_mutants.py target/mutants/mutants.out/outcomes.json $found
           python3 tools/ci/seuils.py mutation target/mutants/mutants.out/outcomes.json
       - uses: actions/upload-artifact@v4.6.2
         if: always()
