@@ -47,8 +47,8 @@ pub fn is_wave_command(command: &[String]) -> bool {
 
 /// Parses a wave splitting strategy:
 /// - `canary` / `canari` -> [`WavesStrategy::Canary`]
-/// - `fixed:<N>` (`N >= 1`) -> [`WavesStrategy::FixedSize(N)`]
-/// - `percent:<P>` or `<P>%` (`1 <= P <= 100`) -> [`WavesStrategy::Percentage(P)`]
+/// - `fixed:<N>` (`N >= 1`) -> [`WavesStrategy::FixedSize`]
+/// - `percent:<P>` or `<P>%` (`1 <= P <= 100`) -> [`WavesStrategy::Percentage`]
 pub fn parse_strategy(raw: &str) -> Result<WavesStrategy, String> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed == "canary" || trimmed == "canari" {
