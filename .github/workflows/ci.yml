@@ -281,7 +281,7 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then base="origin/$BASE_PR"; else base="$BEFORE_PUSH"; fi
           git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
           git diff --no-renames "$base"...HEAD -- '*.rs' > target/pr.diff
-      - name: Count the mutants and pick the shards (about 30 mutants, under an hour, per shard; 16 at most)
+      - name: Count the mutants and pick the shards (about 15 mutants per shard; 20 at most)
         id: plan
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
@@ -291,7 +291,7 @@ jobs:
           else
             count=0
           fi
-          total="$(python3 -c "import sys; n = int(sys.argv[1]); print(min(16, max(1, -(-n // 30))))" "$count")"
+          total="$(python3 -c "import sys; n = int(sys.argv[1]); print(min(20, max(1, -(-n // 15))))" "$count")"
           shards="$(python3 -c "import json, sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$total")"
           echo "$count mutant(s) in the diff: $total shard(s)"
           { echo "count=$count"; echo "total=$total"; echo "shards=$shards"; } >> "$GITHUB_OUTPUT"
@@ -321,13 +321,18 @@ jobs:
         run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: actions/cache@v4.2.3
+      # Restore the warm `tests` Cargo cache (read-only) so each shard skips compiling 300+
+      # external dependencies from scratch without racing to upload 20 copies of `target/`.
+      - uses: actions/cache/restore@v4.2.3
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-mut-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-mut-${{ runner.os }}-
+            target
+          key: cargo-tests-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-tests-${{ runner.os }}-
+            cargo-mut-${{ runner.os }}-
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.nos-outils
