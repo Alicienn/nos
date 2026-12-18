@@ -224,6 +224,22 @@ current wave is cancelled, then the waves already confirmed are undone, from the
 The `waves` section (`strategy`, `automatic_rollback`) is accepted and ignored for now: the daemon has no
 command that launches a wave deployment, so nothing reads the default policy. A warning is logged at start-up.
 
+## AI assistants (MCP)
+
+The MCP endpoint (`/mcp`, off by default) gives AI assistants the rights of the token's user, cut down by the mode
+and the OAuth scopes: reading, and plans computed by a dry-run, never applied. The operator controls it without a
+restart:
+
+- **Kill switch**: `nos-server mcp mode disabled --reason "<why>"` turns the endpoint off on every cluster node at
+  once (it then answers `404`); `nos-server mcp mode --clear` gives back the configured mode. The change is a commit
+  of the history, with its reason.
+- **Ceiling**: `mcp.mode` in the configuration is the highest mode; it is reloaded on `SIGHUP`, and the override
+  can only lower it.
+- **Audit**: every tool call is logged under the `nos::mcp` target (user, tool, outcome, duration), and mode changes
+  as a warning. The metrics are listed under [Prometheus metrics](#prometheus-metrics).
+
+See [MCP endpoint](mcp.md) for the tools, the configuration and the identity provider setup.
+
 ## Monitoring
 
 ### Logs

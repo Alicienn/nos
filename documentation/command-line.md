@@ -183,7 +183,7 @@ sending anything), `--meta-data`, `--message` and `--author`. `create`, `modify`
 ## Commit queue, cluster & hot Day-2 administration
 
 When `nos-server serve` is running, local `nos-server` administrative commands (`user`, `packages`, `python`,
-`history`, `service`, `device`, `authgroup`, `cluster`, `commit-queue` / `queue`) automatically route over the
+`history`, `service`, `device`, `authgroup`, `cluster`, `commit-queue` / `queue`, `mcp`) automatically route over the
 daemon's Unix control socket (`server.control_socket`, defaulting to `<data>/nos-control.sock`) without stopping
 the server or conflicting with the exclusive `store.redb` lock. Pass `--config <config.yaml>` or `--data <dir>`
 so the CLI locates the running daemon's socket.
@@ -197,6 +197,9 @@ so the CLI locates the running daemon's socket.
 | `commit-queue clear` / `commit-queue purge <device...>` | Clear the queue or purge specific devices |
 | `commit-queue wait [<id>] [--timeout <duration>]` | Wait for an item (or the whole queue) to drain |
 | `cluster status \| add <id> <addr> \| remove <id> \| transfer [<id>]` | Inspect and manage the Raft HA cluster |
+| `mcp status` | Show the MCP mode: configured ceiling, operator override, effective mode |
+| `mcp mode disabled\|read\|propose [--reason <text>]` | Lower the MCP mode at once on every cluster node (never above the configured `mcp.mode`); recorded in `history` |
+| `mcp mode --clear [--reason <text>]` | Remove the override: the configured `mcp.mode` applies again |
 
 ## Layered architecture and adapters
 

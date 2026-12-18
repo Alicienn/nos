@@ -29,7 +29,7 @@
 > [!TIP]
 > **Platform & Quick Start:** NOS targets **Linux** and **WSL2** (it relies on `/proc`, Unix domain sockets, `prlimit`, and `setsid`/`timeout` in local demo scripts). Start a production-ready [`nos-server`](#docker-server) container in seconds, or launch the all-in-one [`nos-demo`](#docker-demo) container (server + 3 simulated routers `pe-paris`, `pe-lyon`, `pe-lille`) to explore the interactive SSH CLI and RESTCONF API immediately.
 
-**NOS (`nos-server`)** is an open-source **network configuration and service orchestrator** (Apache 2.0) written in Rust with **no `unsafe` in NOS's own workspace code** (`#![forbid(unsafe_code)]`; it links bundled C/C++ libraries `libyang3`, `aws-lc`, and `RocksDB`, and spawns `python3` / `prlimit` subprocesses for isolated service and adapter workers). It compiles YANG 1.1 models, runs deterministic **plan-then-apply** coordinated multi-device transactions over **NETCONF**, **RESTCONF**, **gNMI**, and **southbound adapters** (CLI, TL1, SNMP, REST), and exposes four unified northbound interfaces (**RESTCONF**, **JSON-RPC**, **NETCONF**, and a **multi-dialect interactive SSH CLI**).
+**NOS (`nos-server`)** is an open-source **network configuration and service orchestrator** (Apache 2.0) written in Rust with **no `unsafe` in NOS's own workspace code** (`#![forbid(unsafe_code)]`; it links bundled C/C++ libraries `libyang3`, `aws-lc`, and `RocksDB`, and spawns `python3` / `prlimit` subprocesses for isolated service and adapter workers). It compiles YANG 1.1 models, runs deterministic **plan-then-apply** coordinated multi-device transactions over **NETCONF**, **RESTCONF**, **gNMI**, and **southbound adapters** (CLI, TL1, SNMP, REST), and exposes four unified northbound interfaces (**RESTCONF**, **JSON-RPC**, **NETCONF**, and a **multi-dialect interactive SSH CLI**), plus an optional **MCP** endpoint that lets AI assistants read the network and preview changes without ever applying them.
 
 ---
 
@@ -70,6 +70,7 @@
         <li>Interactive SSH CLI supporting <b>Cisco IOS-XR</b>, <b>Juniper Junos</b>, and <b>Nokia SR OS</b> command styles.</li>
         <li>Tab completion, contextual <code>?</code>, pipe filters (<code>| display xml|json|xpath|set|curly-braces</code>), <code>commit dry-run</code>, <code>commit confirmed</code>, and <code>rollback &lt;n&gt;</code>.</li>
         <li>Native <b>RESTCONF</b> (RFC 8040), <b>JSON-RPC</b> over HTTPS, and <b>NETCONF</b> (RFC 6241) over SSH.</li>
+        <li>Optional <b>MCP</b> endpoint (<code>/mcp</code>) for AI assistants: read tools and plan previews, OAuth 2.1 scopes, NACM, and a cluster-wide kill switch.</li>
       </ul>
     </td>
   </tr>
@@ -179,7 +180,7 @@ docker run -d --name nos \
 
 | Port | Protocol | Purpose |
 |---:|---|---|
-| **`8888/tcp`** | HTTPS (TLS 1.3 / mTLS) | **RESTCONF** (RFC 8040) & **JSON-RPC** API + container `HEALTHCHECK` |
+| **`8888/tcp`** | HTTPS (TLS 1.3 / mTLS) | **RESTCONF** (RFC 8040) & **JSON-RPC** API, optional **MCP** endpoint (`/mcp`, off by default) + container `HEALTHCHECK` |
 | **`830/tcp`** | SSH | **NETCONF** northbound server (RFC 6241 + LSA upper-node link) |
 | **`2024/tcp`** | SSH | **Interactive Operator CLI** (IOS-XR / Junos / SR OS dialects) |
 | **`9464/tcp`** | HTTP / HTTPS *(optional)* | **Prometheus** `/metrics` exporter |
@@ -322,7 +323,7 @@ NOS is organized as a modular Cargo workspace compiled into a **single binary (`
 ```mermaid
 flowchart TB
     subgraph North["Northbound Access & Enterprise AAA (nos-north)"]
-        RC["RESTCONF & JSON-RPC (HTTPS :8888)"]
+        RC["RESTCONF, JSON-RPC & MCP (HTTPS :8888)"]
         NC["NETCONF Server (SSH :830)"]
         CLI["Interactive Multi-Vendor CLI (SSH :2024)"]
         AAA["AAA & RFC 8341 NACM (RADIUS / TACACS+ / OIDC / Argon2id)"]
@@ -395,7 +396,7 @@ sequenceDiagram
 
 | Domain | Built-In Capabilities | Documentation |
 |---|---|---|
-| **Northbound Entry Points** | HTTPS RESTCONF (RFC 8040), JSON-RPC, SSH NETCONF (RFC 6241), and SSH interactive CLI with Cisco IOS-XR / Junos / Nokia SR OS styles, `{ ... }` block paste, `load merge/replace terminal`, pipe filters, `commit dry-run`, and `commit confirmed`. | [Entry points](documentation/entry-points.md) · [CLI](documentation/command-line.md) |
+| **Northbound Entry Points** | HTTPS RESTCONF (RFC 8040), JSON-RPC, SSH NETCONF (RFC 6241), and SSH interactive CLI with Cisco IOS-XR / Junos / Nokia SR OS styles, `{ ... }` block paste, `load merge/replace terminal`, pipe filters, `commit dry-run`, and `commit confirmed`. Optional MCP endpoint for AI assistants (read and plan preview, never apply). | [Entry points](documentation/entry-points.md) · [CLI](documentation/command-line.md) · [MCP](documentation/mcp.md) |
 | **Southbound & Profiles** | Declarative YAML device profiles (Nokia SR OS, Juniper Junos, Arista EOS, OpenConfig), NETCONF over SSH, gNMI, zero-touch SSH host-key fetch, capability discovery, and supervised Python/built-in adapters (`cli`, `tl1`, `snmp`, `rest`, `restconf`). | [Devices & profiles](documentation/devices-and-profiles.md) · [Adapters](documentation/adapters.md) |
 | **Services & Resource Pools** | Declarative XML templates, service memory (clean create/update/delete), reactive nano-service engine (plans, preconditions, backtracking, post-actions, and Python callbacks advancing automatically on server commits), and transactional `id-pool` / `ip-pool` IPAM allocations persisted in the store. | [Services & packages](documentation/services-and-packages.md) |
 | **Cluster HA & LSA Scale** | 3–5 node OpenRaft mTLS HA cluster (`nos-server cluster status / add / remove / transfer-leader`), plus multi-layer Layered Service Architecture (LSA: `top` → `middle` → … → `lower`) with recursive commit queue and deep sync. | [Operations](documentation/operations.md) · [Layered architecture](documentation/lsa.md) |
@@ -451,7 +452,7 @@ Most of the code, tests, and specifications in NOS are written by AI coding agen
 | **[Installation](documentation/installation.md)** | System prerequisites, source build, container images, first startup |
 | **[Configuration](documentation/configuration.md)** | Complete `config.yaml` reference, TLS/SSH settings, environment variables |
 | **[Command Line](documentation/command-line.md)** | All `nos-server` subcommands, flags, and exit codes |
-| **[Entry Points](documentation/entry-points.md)** | RESTCONF, JSON-RPC, NETCONF server, and interactive SSH CLI |
+| **[Entry Points](documentation/entry-points.md)** | RESTCONF, JSON-RPC, NETCONF server, interactive SSH CLI, and the optional MCP endpoint |
 | **[Devices & Profiles](documentation/devices-and-profiles.md)** | Device inventory, encrypted credentials, onboarding, authoring a YAML profile |
 | **[Services & Packages](documentation/services-and-packages.md)** | XML templates, nano-services, resource pools, packages, Python `ncs` API |
 | **[Operations](documentation/operations.md)** | AAA, NACM rights, audit log, alarms, Prometheus/OTel, OpenRaft HA cluster, upgrades |
