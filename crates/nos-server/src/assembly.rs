@@ -8092,7 +8092,7 @@ struct SchemasState {
 pub struct Server {
     data: PathBuf,
     store: Arc<Store>,
-    audit_log: nos_store::audit::AuditLog,
+    audit_log: Arc<nos_store::audit::AuditLog>,
     table_alarms: Arc<nos_devices::alarms::AlarmTable>,
     /// Security rules checked before every application (`rules` section); `None`: no rule.
     rules: Option<Arc<nos_txn::rules::RuleRegistry>>,
@@ -8698,8 +8698,10 @@ impl Server {
             )
             .with_context(|| format!("opening store in {}", configuration.data.display()))?,
         );
-        let audit_log = nos_store::audit::AuditLog::open(Arc::clone(&store), j7.audit.clone())
-            .context("opening J7 audit log")?;
+        let audit_log = Arc::new(
+            nos_store::audit::AuditLog::open(Arc::clone(&store), j7.audit.clone())
+                .context("opening J7 audit log")?,
+        );
         let table_alarms = Arc::new(
             nos_devices::alarms::AlarmTable::open(Arc::clone(&store), j7.alarms)
                 .map_err(|_| anyhow::anyhow!("cannot open the J7 alarm table"))?,
@@ -9249,6 +9251,34 @@ impl Server {
     /// The audit log of the server.
     pub fn audit_log(&self) -> &nos_store::audit::AuditLog {
         &self.audit_log
+    }
+
+    /// Shared handle to the server audit log.
+    pub fn shared_audit_log(&self) -> Arc<nos_store::audit::AuditLog> {
+        Arc::clone(&self.audit_log)
+    }
+
+    /// Active security rule set (empty when no `rules:` section is configured).
+    pub fn shared_rule_set(&self) -> Arc<nos_txn::rules::RuleSet> {
+        self.rules.as_ref().map_or_else(
+            || Arc::new(nos_txn::rules::RuleSet::empty()),
+            |r| r.active(),
+        )
+    }
+
+    /// Installed permission control for rule waivers and proposal validation, if any.
+    pub fn shared_rule_permissions(&self) -> Option<Arc<dyn nos_txn::rules::PermissionControl>> {
+        self.rule_permissions.get().cloned()
+    }
+
+    /// Transaction lock manager of the server.
+    pub fn transaction_locks(&self) -> &LockManager {
+        &self.locks
+    }
+
+    /// Transaction timeout and retry settings of the server.
+    pub fn transaction_settings(&self) -> &TransactionSettings {
+        &self.settings
     }
 
     /// The alarm table of the server.
