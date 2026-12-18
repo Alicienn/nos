@@ -21,7 +21,7 @@ apply the per-crate thresholds and check the workflows themselves.
 | `tests` | GitHub | `tests_complets.sh --workspace` (without `banc_*`, without pending tests), Python tests of `nos-compat` (as soon as the folder exists), documentation tests |
 | `coverage` | GitHub | `cargo llvm-cov nextest`, then `seuils.py couverture` |
 | `mutation` | GitHub | `cargo mutants --in-diff` (the PR diff), then `seuils.py mutation` |
-| `fuzz-short` | GitHub | dated Rust nightly (only here), 60 s per target of `fuzz/fuzz_targets/` |
+| `fuzz-short` | GitHub | dated Rust nightly (only here), 60 s per target of `fuzz/fuzz_targets/`, one target per core; corpus kept between runs |
 | `python` | GitHub | `coverage.py` and `mutmut` on the modified Python files (nothing to measure before J6) |
 | `tools` | GitHub | tests of `tools/`, publication checks, agent settings, requirements |
 | `traceability` | GitHub | traceability report published as an artifact (blocks only on a citation error) |
@@ -59,8 +59,19 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 - **`aarch64`: native ARM runner** rather than cross-compilation: libyang (cmake) and `protoc` build as on x86_64,
   with no cross sysroot. Warning: the hosted runner `ubuntu-24.04-arm` is free only for a **public** repository;
   for a private repository it is billed (or must be replaced by a self-hosted ARM runner).
-- **Tools installed by `cargo install --locked --version X`** in `~/.nos-outils`, cached by GitHub; the cache
-  changes when the workflow changes.
+- **Tools installed by `cargo install --locked --version X`** in `~/.nos-outils`, cached by GitHub; the cache key
+  names the tool versions, so it changes when a version changes, not on every edit of the workflow.
+- **Actions cache budget (10 GB per repository)**: only the Rust build caches live there (`cargo-*`, the fuzz
+  dependencies, the fuzz corpus, the tools). The Docker layers of `deploy-image.yml` go to the registry
+  (`ghcr.io/<owner>/<image>:buildcache`): in the Actions cache they took half of the budget and evicted the Rust caches.
+- **Runner disk cleanup in the background**: the hosted runner has ~14 GB free and the builds need more. The
+  cleanup (2 to 3 minutes) starts first and runs while the toolchain and the caches are set up; the step
+  "Wait for the disk cleanup" blocks before the first build. Jobs that build nothing do not clean up, and the
+  self-hosted bench runner never has system folders removed.
+- **Coverage profiles**: `LLVM_PROFILE_FILE_NAME=nos-%8m.profraw` (no pid). nextest runs one process per test; with
+  the pid each process wrote its own file and merging 6,600+ files took ~8 minutes.
+- **Concurrency**: a new push to a pull request cancels its previous run; runs on `master` are never cancelled,
+  so every commit that lands is tested.
 - **Rust toolchain**: `rustup toolchain install` without arguments reads `rust-toolchain.toml` (pinned stable). Only
   `fuzz-short` and `fuzz-long` install `nightly-2026-10-01` (never a bare `nightly`).
 
