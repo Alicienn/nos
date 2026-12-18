@@ -20,7 +20,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded PR runs are cancelled; every commit that lands on master is tested to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,11 +39,13 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
@@ -53,6 +56,11 @@ jobs:
             target
           key: cargo-lint-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-lint-${{ runner.os }}-
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -68,11 +76,13 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
@@ -83,6 +93,11 @@ jobs:
             target
           key: cargo-doc-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-doc-${{ runner.os }}-
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
       - name: Documentation (rustdoc, warnings denied)
         run: cargo doc --workspace --no-deps
 
@@ -93,11 +108,13 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
@@ -111,7 +128,7 @@ jobs:
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.nos-outils
-          key: outils-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: outils-tests-${{ runner.os }}-${{ runner.arch }}-nextest-0.9.97
       - name: Tools (pinned versions)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
@@ -121,6 +138,11 @@ jobs:
           python-version: "3.12"
       - name: Adapter Python dependencies (before Rust tests that spawn them)
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
       - name: Workspace tests (excluding banc_* and pending tests)
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
@@ -140,11 +162,13 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml, with llvm-tools-preview)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
@@ -158,7 +182,7 @@ jobs:
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.nos-outils
-          key: outils-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: outils-cov-${{ runner.os }}-${{ runner.arch }}-nextest-0.9.97-llvm-cov-0.6.16
       - name: Tools (pinned versions)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
@@ -169,7 +193,17 @@ jobs:
           python-version: "3.12"
       - name: Adapter Python dependencies (before Rust tests that spawn them)
         run: pip install grpcio==1.85.1 protobuf==7.36.2 pyyaml==6.0.3
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
+      # nextest starts one process per test (6,600+); with the pid in the name each wrote its own .profraw file and
+      # merging them took ~8 minutes. Without the pid, the processes of one test binary merge online into a pool
+      # of 8 files (%8m), which llvm-profdata reads much faster.
       - name: Line coverage (excluding pending tests)
+        env:
+          LLVM_PROFILE_FILE_NAME: nos-%8m.profraw
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
           filter="$(python3 tools/ci/filtre_nextest.py)"
@@ -212,11 +246,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
@@ -229,7 +265,7 @@ jobs:
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.nos-outils
-          key: outils-mut-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: outils-mut-${{ runner.os }}-${{ runner.arch }}-nextest-0.9.97-mutants-25.0.1
           restore-keys: outils-mut-${{ runner.os }}-${{ runner.arch }}-
       - name: Tools (pinned versions)
         run: |
@@ -253,6 +289,11 @@ jobs:
           git rev-parse --verify --quiet "$base^{commit}" > /dev/null || base="HEAD~1"
           git diff --no-renames "$base"...HEAD -- '*.rs' > target/pr.diff
           if [ -s target/pr.diff ]; then echo "empty=false" >> "$GITHUB_OUTPUT"; else echo "empty=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
       - name: Mutation testing on modified lines
         if: steps.diff.outputs.empty != 'true'
         run: |
@@ -277,42 +318,87 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       # The dated nightly toolchain is installed only for this job.
       - name: Dated Rust nightly toolchain (this job only)
         run: rustup toolchain install nightly-2026-10-01 --profile minimal
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.nos-outils
-          key: outils-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: outils-fuzz-${{ runner.os }}-${{ runner.arch }}-cargo-fuzz-0.13.1
       - name: Tools (pinned versions)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
           cargo install --locked --root "$HOME/.nos-outils" cargo-fuzz --version 0.13.1
+      # Dependencies of the fuzz workspace (its own Cargo.lock): without this cache the build took ~13 minutes.
+      # The project's own crates are pruned before saving, so they are always rebuilt from this commit.
+      - uses: actions/cache@v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fuzz/target
+          key: cargo-fuzz-${{ runner.os }}-nightly-2026-10-01-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: cargo-fuzz-${{ runner.os }}-nightly-2026-10-01-
+      # The corpus grows from run to run (it used to restart empty), so each run fuzzes deeper than the last.
+      - uses: actions/cache@v4.2.3
+        with:
+          path: target/fuzz-corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
       - name: Build fuzz targets
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
           cargo +nightly-2026-10-01 fuzz build
-      - name: 60s per target (corpus in target/fuzz-corpus)
+      # Each target still fuzzes for 60 s, on its own core: one target per vCPU at a time instead of one after the other.
+      - name: 60s per target, one per core (corpus in target/fuzz-corpus)
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
-          status=0
-          for f in fuzz/fuzz_targets/*.rs; do
-            target="$(basename "$f" .rs)"
+          mkdir -p target/fuzz-logs
+          fuzz_one() {
+            target="$1"
             mkdir -p "target/fuzz-corpus/$target"
-            cargo +nightly-2026-10-01 fuzz run "$target" "target/fuzz-corpus/$target" -- -max_total_time=60 || { echo "FUZZ FAILED: $target"; status=1; }
-          done
-          exit "$status"
+            if cargo +nightly-2026-10-01 fuzz run "$target" "target/fuzz-corpus/$target" -- -max_total_time=60 > "target/fuzz-logs/$target.log" 2>&1; then
+              echo "ok: $target ($(grep -m1 -o 'Done [0-9]* runs' "target/fuzz-logs/$target.log"))"
+            else
+              echo "FUZZ FAILED: $target"
+              tail -n 120 "target/fuzz-logs/$target.log"
+              return 1
+            fi
+          }
+          export -f fuzz_one
+          ls fuzz/fuzz_targets/*.rs | xargs -n1 basename -s .rs | xargs -P "$(nproc)" -I{} bash -c 'fuzz_one "$1"' _ {}
       - uses: actions/upload-artifact@v4.6.2
         if: failure()
         with:
           name: fuzz-crashes
-          path: fuzz/artifacts
+          path: |
+            fuzz/artifacts
+            target/fuzz-logs
           if-no-files-found: ignore
+      - name: Prune fuzz cache (dependencies only)
+        if: always()
+        run: |
+          release=fuzz/target/x86_64-unknown-linux-gnu/release
+          if [ -d "$release" ]; then
+            find "$release" -maxdepth 1 -type f -delete
+            find "$release/deps" -maxdepth 1 \( -name 'libnos_*' -o -name 'nos_*' -o -name 'fuzz_*' \) -delete
+            rm -rf "$release"/.fingerprint/nos-* "$release"/.fingerprint/fuzz_* "$release"/build/nos-* "$release/incremental"
+          fi
+          if [ -d fuzz/target ]; then
+            du -sh fuzz/target
+          fi
 
   python:
     # From J6 onward: without modified Python files in crates/nos-compat/python/ncs, this job measures nothing.
@@ -323,9 +409,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - uses: actions/setup-python@v5.4.0
         with:
           python-version: "3.12"
@@ -354,17 +437,19 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
+      # The hosted runner has ~14 GB free: the full debug and coverage builds need more. The cleanup takes 2 to 3
+      # minutes, so it runs in the background while the toolchain and the caches are set up; "Wait for the disk
+      # cleanup" blocks before the first build.
+      - name: Free runner disk space (background)
+        run: sudo -b sh -c '{ rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && touch /tmp/disk-freed; } || touch /tmp/disk-free-failed'
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.nos-outils
-          key: outils-out-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: outils-out-${{ runner.os }}-${{ runner.arch }}-nextest-0.9.97
       - name: Tools (pinned versions)
         run: |
           echo "$HOME/.nos-outils/bin" >> "$GITHUB_PATH"
@@ -373,6 +458,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest==8.3.4 pyyaml==6.0.2 markitdown==0.1.2 pdfminer.six==20240706
+      - name: Wait for the disk cleanup
+        run: |
+          timeout 900 sh -c 'until [ -f /tmp/disk-freed ] || [ -f /tmp/disk-free-failed ]; do sleep 5; done'
+          test -f /tmp/disk-freed
+          df -h /
       - name: Tooling tests
         run: |
           export PATH="$HOME/.nos-outils/bin:$PATH"
@@ -393,9 +483,6 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - uses: actions/setup-python@v5.4.0
         with:
           python-version: "3.12"
@@ -422,10 +509,11 @@ jobs:
           persist-credentials: false
       # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
       - name: Free runner disk space
+        if: hashFiles('tests/end-to-end/**') != ''
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: System dependencies
         if: hashFiles('tests/end-to-end/**') != ''
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang protobuf-compiler libprotobuf-dev libpcre2-dev pkg-config
       - name: Repository Rust toolchain (rust-toolchain.toml)
         if: hashFiles('tests/end-to-end/**') != ''
         run: rustup toolchain install
@@ -453,9 +541,6 @@ jobs:
       - uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-      # The hosted runner has ~14 GB free: the full debug and coverage builds need more.
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift /opt/microsoft /opt/google /opt/az /usr/lib/jvm /usr/local/lib/node_modules /usr/local/share/powershell /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/node && docker image prune --all --force > /dev/null && df -h /
       - name: Repository Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - name: Build nos-bench

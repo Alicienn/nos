@@ -80,6 +80,7 @@ jobs:
           fi
           printf '%s' "$tag" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
           short="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
           {
             echo "IMAGE_TAGS<<EOF"
             echo "$image:$tag"
@@ -99,8 +100,10 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           tags: ${{ env.IMAGE_TAGS }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          # Layer cache in the registry (tag buildcache), not in the Actions cache: mode=max in the Actions cache took
+          # 5 GB of its 10 GB and evicted the Rust build caches of the ci workflow.
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
