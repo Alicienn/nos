@@ -10,6 +10,7 @@ apply the per-crate thresholds and check the workflows themselves.
 | `.github/workflows/release.yml` | on every `v*` tag |
 | `.github/workflows/deploy-image.yml` | on every push to `master`/`main`, every `v*` tag, and by hand (builds & pushes `nos-server` and `nos-demo` to GHCR) |
 | `seuils.py` | `seuils.py couverture <llvm-cov.json>` / `seuils.py mutation <outcomes.json>` / `seuils.py seuil <couverture\|mutation> <crate>` |
+| `merge_mutants.py` | `merge_mutants.py <out outcomes.json> <shard outcomes.json>...`: merges the mutation shards for `seuils.py` |
 | `verifier_workflows.py` | `verifier_workflows.py .github/workflows`: static check of the four workflows |
 | `filtre_nextest.py` | prints the nextest filter that excludes the pending tests (CATALOGUE §1.11) |
 
@@ -20,7 +21,9 @@ apply the per-crate thresholds and check the workflows themselves.
 | `format-lint` | GitHub | `cargo fmt --check`, `cargo clippy -D warnings` |
 | `tests` | GitHub | `tests_complets.sh --workspace` (without `banc_*`, without pending tests), Python tests of `nos-compat` (as soon as the folder exists), documentation tests |
 | `coverage` | GitHub | `cargo llvm-cov nextest`, then `seuils.py couverture` |
-| `mutation` | GitHub | `cargo mutants --in-diff` (the PR diff), then `seuils.py mutation` |
+| `mutation-plan` | GitHub | `cargo mutants --list --in-diff` (no build): counts the mutants of the PR diff, one shard per ~30 mutants (16 at most) |
+| `mutation` | GitHub | one job per shard: `cargo mutants --in-diff --shard k/n` |
+| `mutation-gate` | GitHub | `merge_mutants.py` (the shards' `outcomes.json`), then `seuils.py mutation`; fails if a shard failed or is missing |
 | `fuzz-short` | GitHub | dated Rust nightly (only here), 60 s per target of `fuzz/fuzz_targets/`, one target per core; corpus kept between runs |
 | `python` | GitHub | `coverage.py` and `mutmut` on the modified Python files (nothing to measure before J6) |
 | `tools` | GitHub | tests of `tools/`, publication checks, agent settings, requirements |
