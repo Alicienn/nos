@@ -1361,11 +1361,11 @@ impl ServerCore {
             .device_and_profile(id)
             .ok()
             .and_then(|(eq, profile)| {
-                if adapter_settings(profile).is_some() {
-                    Some(adapter_effective_settings(profile).defaults_mode)
+                if adapter_settings(&profile).is_some() {
+                    Some(adapter_effective_settings(&profile).defaults_mode)
                 } else {
                     self.server
-                        .profile_for_device(&eq, profile)
+                        .profile_for_device(&eq, &profile)
                         .ok()
                         .and_then(|eff| eq.offline_settings(&eff).ok())
                         .map(|s| s.defaults_mode)
@@ -1532,7 +1532,7 @@ impl ServerCore {
         let Some(dev_id) = device else {
             return Ok(None);
         };
-        let (eq, profile) = self
+        let (eq, ref profile) = self
             .server
             .device_and_profile(dev_id)
             .map_err(NorthError::Device)?;
@@ -7677,7 +7677,7 @@ impl Server {
                     .to_owned(),
             )
         })?;
-        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         let target = self.resolve_device_ssh_target(&eq, Some(author))?;
         let connector = NetconfConnector::per_profile(
             self.profile_for_device(&eq, profile)
@@ -7751,10 +7751,34 @@ impl Server {
 
     fn profile_names(&self) -> Vec<String> {
         self.profiles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
             .names()
             .into_iter()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Re-reads the YAML profiles directory in place so behavioral updates take effect for
+    /// existing devices without restarting the daemon or recreating inventory entries.
+    ///
+    /// On error, the previously loaded profiles stay active.
+    pub fn reload_profiles(&self) -> Result<usize> {
+        let reloaded = inspect_server_profiles_with_levels(
+            &self.profiles_dir,
+            self.admit_community_profiles,
+            &self.support_levels,
+        )?;
+        let count = reloaded.registry.names().len();
+        *self
+            .profiles
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = reloaded.registry;
+        *self
+            .rejected_profiles
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = reloaded.rejected;
+        Ok(count)
     }
 
     /// Adds the device (address, profile and credentials required; host key to be fetched later) or
@@ -8099,9 +8123,11 @@ pub struct Server {
     /// Rights of the committing user for the rules (exemptions); unset: nobody holds a right.
     rule_permissions: std::sync::OnceLock<Arc<dyn nos_txn::rules::PermissionControl>>,
     adapters: Option<AdaptersRuntime>,
-    profiles: ProfileRegistry,
-    rejected_profiles: BTreeMap<String, String>,
+    profiles: std::sync::RwLock<ProfileRegistry>,
+    rejected_profiles: std::sync::RwLock<BTreeMap<String, String>>,
     profiles_dir: PathBuf,
+    admit_community_profiles: bool,
+    support_levels: BTreeMap<String, String>,
     local_models_roots: Vec<PathBuf>,
     yang_file_max_mib: u64,
     compiled_schemas: onboarding::CompiledSchemaCache,
@@ -8332,7 +8358,7 @@ impl Server {
         let (migrated_config, capabilities_update) = if no_networking {
             (conversion.as_ref().map(|value| value.config.clone()), None)
         } else {
-            let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+            let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
             if adapter_settings(profile).is_some()
                 || !matches!(
                     profile.transport_principal(),
@@ -8770,9 +8796,11 @@ impl Server {
             rules: j7.rules.clone().map(crate::operations_j7::rule_registry),
             rule_permissions: std::sync::OnceLock::new(),
             adapters,
-            profiles,
-            rejected_profiles,
+            profiles: std::sync::RwLock::new(profiles),
+            rejected_profiles: std::sync::RwLock::new(rejected_profiles),
             profiles_dir: configuration.profiles.clone(),
+            admit_community_profiles,
+            support_levels: support_levels.clone(),
             local_models_roots: configuration.local_models_roots.clone(),
             yang_file_max_mib: configuration.yang_file_max_mib,
             compiled_schemas: onboarding::CompiledSchemaCache::default(),
@@ -9095,8 +9123,9 @@ impl Server {
                     .unwrap_or_else(PoisonError::into_inner)
                     .retain(|name, _| live_names.contains(name));
             }
+            let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
             for device in &devices {
-                if let Some(profile) = self.profiles.obtain(&device.profile) {
+                if let Some(profile) = profiles_guard.obtain(&device.profile) {
                     let _ = self.obtain_or_rebuild_schema(device, profile);
                 }
             }
@@ -9147,7 +9176,7 @@ impl Server {
         locked: bool,
         author: &str,
     ) -> Result<nos_devices::lsa_sync::LowerSyncTarget, NorthError> {
-        let (record, profile) = self
+        let (record, ref profile) = self
             .device_and_profile(device)
             .map_err(NorthError::Device)?;
         let schema = match self.obtain_or_rebuild_schema(&record, profile) {
@@ -9158,7 +9187,7 @@ impl Server {
             }
             Err(error) => return Err(NorthError::Device(error)),
         };
-        let (record, profile) = self
+        let (record, ref profile) = self
             .device_and_profile(device)
             .map_err(NorthError::Device)?;
         if record.capabilities.is_empty()
@@ -9183,7 +9212,7 @@ impl Server {
                 .memorize_capabilities(device, &capabilities, author, now())
                 .map_err(|error| NorthError::Device(Box::new(error)))?;
         }
-        let (record, profile) = self
+        let (record, ref profile) = self
             .device_and_profile(device)
             .map_err(NorthError::Device)?;
         let settings = record
@@ -9308,9 +9337,12 @@ impl Server {
             };
             let profile = self
                 .profiles
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
                 .obtain(&record.profile)
+                .cloned()
                 .ok_or_else(|| source_error("a device profile is unknown"))?;
-            let schema = match self.obtain_or_rebuild_schema(&record, profile) {
+            let schema = match self.obtain_or_rebuild_schema(&record, &profile) {
                 Ok(schema) => schema,
                 // No model learned yet: the device has no configuration to export.
                 Err(error) if matches!(*error, DeviceError::UnknownCapabilities { .. }) => {
@@ -9469,7 +9501,12 @@ impl Server {
                 let mut dev_ctx = nos_txn::rules::DeviceContext::default();
                 if let Ok(Some(record)) = inventory.obtain(id) {
                     dev_ctx.contact_address = record.host.parse::<std::net::IpAddr>().ok();
-                    if let Some(profile) = self.profiles.obtain(&record.profile) {
+                    if let Some(profile) = self
+                        .profiles
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .obtain(&record.profile)
+                    {
                         dev_ctx.family = profile.family.clone();
                     }
                 }
@@ -9616,16 +9653,16 @@ impl Server {
     fn device_and_profile(
         &self,
         id: &DeviceId,
-    ) -> Result<(Device, &DeviceProfile), Box<DeviceError>> {
+    ) -> Result<(Device, DeviceProfile), Box<DeviceError>> {
         let eq = Inventory::on(&self.store)
             .obtain(id)
             .map_err(Box::new)?
             .ok_or_else(|| Box::new(DeviceError::UnknownDevice { id: id.clone() }))?;
-        let profile = self.profiles.obtain(&eq.profile).ok_or_else(|| {
+        let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
+        let profile = profiles_guard.obtain(&eq.profile).cloned().ok_or_else(|| {
             Box::new(DeviceError::UnknownProfile {
                 profile: eq.profile.clone(),
-                known_items: self
-                    .profiles
+                known_items: profiles_guard
                     .names()
                     .into_iter()
                     .map(str::to_owned)
@@ -9891,7 +9928,7 @@ impl Server {
         id: &DeviceId,
         author: &str,
     ) -> Result<Arc<YangContext>, NorthError> {
-        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         let ned_schema = self
             .ned_schema_for_device(&eq)
             .map_err(NorthError::Device)?;
@@ -9981,7 +10018,7 @@ impl Server {
     }
 
     async fn ensure_device_ready(&self, id: &DeviceId, author: &str) -> Result<(), NorthError> {
-        let (record, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (record, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if adapter_settings(profile).is_some() {
             return Ok(());
         }
@@ -9997,7 +10034,7 @@ impl Server {
         author: &str,
     ) -> Result<(), NorthError> {
         self.ensure_device_ready(id, author).await?;
-        let (record, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (record, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if adapter_settings(profile).is_some() {
             return Ok(());
         }
@@ -10054,7 +10091,7 @@ impl Server {
         id: &DeviceId,
         author: &str,
     ) -> Result<SyncReport, NorthError> {
-        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.sync_from_adapter(&eq, adapter, author).await;
         }
@@ -10210,7 +10247,7 @@ impl Server {
 
     async fn verify_drifts_unrecorded(&self, id: &DeviceId) -> Result<DriftReport, NorthError> {
         self.ensure_device_ready(id, "check-sync").await?;
-        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         if let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? {
             return self.verify_adapter_drifts(&eq, adapter).await;
         }
@@ -10251,7 +10288,7 @@ impl Server {
         id: &DeviceId,
         version: Option<CommitNumber>,
     ) -> Result<Option<DataTree>, NorthError> {
-        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
 
         let schema = match self.obtain_or_rebuild_schema(&eq, profile) {
             Ok(s) => s,
@@ -10281,7 +10318,7 @@ impl Server {
         id: &DeviceId,
         target: ModificationTarget,
     ) -> Result<Plan, NorthError> {
-        let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+        let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
         let settings = if let Some(adapter_cfg) = adapter_settings(profile) {
             self.adapters_for(id, &profile.name, &adapter_cfg)
                 .map_err(NorthError::Device)?;
@@ -10308,7 +10345,7 @@ impl Server {
         message: &str,
         author: &str,
     ) -> Result<ApplicationReport, NorthError> {
-        let (eq, profile) = self
+        let (eq, ref profile) = self
             .device_and_profile(&plan.device)
             .map_err(NorthError::Device)?;
         if adapter_settings(profile).is_some() {
@@ -10504,8 +10541,9 @@ impl Server {
                 return None;
             }
         };
+        let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
         for eq in devices {
-            if let Some(profile) = self.profiles.obtain(&eq.profile)
+            if let Some(profile) = profiles_guard.obtain(&eq.profile)
                 && let Ok(ctx) = self.obtain_or_rebuild_schema(&eq, profile)
                 && ctx.fingerprint() == *fingerprint
             {
@@ -10894,7 +10932,7 @@ impl Server {
         let id = DeviceId::new(name).map_err(|e| NorthError::Usage {
             message: e.to_string(),
         })?;
-        let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
+        let (record, ref profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
         let schema_device = self
             .obtain_or_rebuild_schema(&record, profile)
             .map_err(NorthError::Device)?;
@@ -11215,7 +11253,7 @@ impl Server {
                 if working_configs.contains_key(&name) {
                     continue;
                 }
-                let Ok((record, profile)) = self.device_and_profile(&entry.id) else {
+                let Ok((record, ref profile)) = self.device_and_profile(&entry.id) else {
                     continue;
                 };
                 let Ok(schema_device) = self.obtain_or_rebuild_schema(&record, profile) else {
@@ -12421,7 +12459,7 @@ impl Server {
         let Some((module, name)) = crate::kickers::notification_name(payload_json) else {
             return;
         };
-        let Ok((record, profile)) = self.device_and_profile(device) else {
+        let Ok((record, ref profile)) = self.device_and_profile(device) else {
             return;
         };
         let Ok(schema) = self.obtain_or_rebuild_schema(&record, profile) else {
@@ -12834,7 +12872,7 @@ impl Server {
             let id = DeviceId::new(&device).map_err(|e| NorthError::Usage {
                 message: e.to_string(),
             })?;
-            let (record, profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
+            let (record, ref profile) = self.device_and_profile(&id).map_err(NorthError::Device)?;
             let schema_device = self
                 .obtain_or_rebuild_schema(&record, profile)
                 .map_err(NorthError::Device)?;
@@ -13200,10 +13238,13 @@ impl TransactionExecutor for Server {
                 .ok_or_else(|| memory_storage_error(format!("device missing : {name}")))?;
             let profile = self
                 .profiles
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
                 .obtain(&record.profile)
+                .cloned()
                 .ok_or_else(|| memory_storage_error(format!("profile missing for {name}")))?;
             let schema = self
-                .obtain_or_rebuild_schema(&record, profile)
+                .obtain_or_rebuild_schema(&record, &profile)
                 .map_err(|e| memory_storage_error(e.to_string()))?;
             let present = self
                 .store
@@ -14739,7 +14780,7 @@ impl FournisseurSchemasService for SchemasFromServer<'_> {
                 return None;
             }
         };
-        let (eq, profile) = match self.server.device_and_profile(&id) {
+        let (eq, ref profile) = match self.server.device_and_profile(&id) {
             Ok(device) => device,
             Err(error) => {
                 tracing::error!(device, error = %error, "device or profile missing for the service");
@@ -15358,12 +15399,7 @@ impl Engine for Server {
         device: Device,
         author: &str,
     ) -> impl std::future::Future<Output = Result<CommitNumber, NorthError>> + Send {
-        let profiles: Vec<String> = self
-            .profiles
-            .names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let profiles = self.profile_names();
         let outcome = match self.check_adapter_profile(&device.id, &device.profile) {
             Err(error) => Err(NorthError::Device(error)),
             Ok(()) => Inventory::on(&self.store)
@@ -15449,7 +15485,7 @@ impl Engine for Server {
     ) -> impl std::future::Future<Output = Result<Arc<YangContext>, NorthError>> + Send {
         let res = self
             .device_and_profile(id)
-            .and_then(|(eq, profile)| self.obtain_or_rebuild_schema(&eq, profile))
+            .and_then(|(eq, profile)| self.obtain_or_rebuild_schema(&eq, &profile))
             .map_err(NorthError::Device);
         std::future::ready(res)
     }
@@ -15570,7 +15606,7 @@ impl crate::lsa_wiring::LowerTargets for Server {
         device: &DeviceId,
     ) -> Result<(nos_connect::netconf_transport::SshTarget, DeviceProfile), String> {
         use nos_devices::inventory::CredentialsSource;
-        let (record, profile) = self
+        let (record, ref profile) = self
             .device_and_profile(device)
             .map_err(|error| describe_failure(&error))?;
         // The credentials are read here, at the moment of the connection: they never travel through
@@ -15611,11 +15647,11 @@ impl crate::lsa_wiring::LowerTargets for Server {
 
 impl DeviceProvider for Server {
     fn schema(&self, device: &Device) -> Result<Arc<YangContext>, nos_txn::errors::TxnError> {
-        let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
+        let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
+        let profile = profiles_guard.obtain(&device.profile).ok_or_else(|| {
             nos_txn::errors::TxnError::Device(Box::new(DeviceError::UnknownProfile {
                 profile: device.profile.clone(),
-                known_items: self
-                    .profiles
+                known_items: profiles_guard
                     .names()
                     .into_iter()
                     .map(str::to_owned)
@@ -15630,11 +15666,11 @@ impl DeviceProvider for Server {
         &self,
         device: &Device,
     ) -> Result<nos_connect::profile::EffectiveSettings, nos_txn::errors::TxnError> {
-        let profile = self.profiles.obtain(&device.profile).ok_or_else(|| {
+        let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
+        let profile = profiles_guard.obtain(&device.profile).ok_or_else(|| {
             nos_txn::errors::TxnError::Device(Box::new(DeviceError::UnknownProfile {
                 profile: device.profile.clone(),
-                known_items: self
-                    .profiles
+                known_items: profiles_guard
                     .names()
                     .into_iter()
                     .map(str::to_owned)
@@ -15904,12 +15940,7 @@ impl TransactionsEngine for Server {
         modification: nos_devices::inventory::DeviceModification,
         author: &str,
     ) -> impl std::future::Future<Output = Result<Option<CommitNumber>, NorthError>> + Send {
-        let profiles = self
-            .profiles
-            .names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let profiles = self.profile_names();
         std::future::ready(
             Inventory::on(&self.store)
                 .modify(id, modification, &profiles, author, now())
@@ -15969,18 +16000,7 @@ impl TransactionsEngine for Server {
             ..Default::default()
         };
         Inventory::on(&self.store)
-            .modify(
-                id,
-                modification,
-                &self
-                    .profiles
-                    .names()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-                author,
-                now(),
-            )
+            .modify(id, modification, &self.profile_names(), author, now())
             .map_err(|e| NorthError::Device(Box::new(e)))?
             .ok_or_else(|| NorthError::Usage {
                 message: "recording the credentials created no commit".to_owned(),
@@ -15996,7 +16016,7 @@ impl TransactionsEngine for Server {
             .device_and_profile(id)
             .map_err(NorthError::Device)
             .and_then(|(eq, profile)| {
-                self.obtain_or_rebuild_schema(&eq, profile)
+                self.obtain_or_rebuild_schema(&eq, &profile)
                     .map_err(NorthError::Device)
                     .and_then(|schema| {
                         self.store
@@ -16746,16 +16766,25 @@ impl Server {
         device: &DeviceId,
         profile: &str,
     ) -> Result<(), Box<DeviceError>> {
-        let Some(found) = self.profiles.obtain(profile) else {
-            if let Some(reason) = self.rejected_profiles.get(profile) {
-                return Err(Box::new(DeviceError::IncompatibleProfile {
-                    device: device.clone(),
-                    reason: format!("profile '{profile}' cannot be used: {reason}"),
-                }));
-            }
-            return Ok(());
+        let settings = {
+            let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(found) = profiles_guard.obtain(profile) else {
+                if let Some(reason) = self
+                    .rejected_profiles
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(profile)
+                {
+                    return Err(Box::new(DeviceError::IncompatibleProfile {
+                        device: device.clone(),
+                        reason: format!("profile '{profile}' cannot be used: {reason}"),
+                    }));
+                }
+                return Ok(());
+            };
+            adapter_settings(found).map(std::borrow::Cow::into_owned)
         };
-        if let Some(settings) = adapter_settings(found) {
+        if let Some(settings) = settings {
             self.adapters_for(device, profile, &settings)?;
         }
         Ok(())
@@ -16834,10 +16863,11 @@ impl Server {
                 return BTreeSet::new();
             }
         };
+        let profiles_guard = self.profiles.read().unwrap_or_else(PoisonError::into_inner);
         devices
             .into_iter()
             .filter(|device| {
-                self.profiles
+                profiles_guard
                     .obtain(&device.profile)
                     .and_then(adapter_settings)
                     .is_some_and(|settings| settings.package == package)
@@ -17105,7 +17135,7 @@ impl Server {
     /// Text added to `check-sync` when an adapter device is out of sync: the fingerprint the
     /// device reports and the one stored by the last `sync-from` or transaction.
     async fn adapter_drift_detail(&self, id: &DeviceId) -> Option<String> {
-        let (eq, profile) = self.device_and_profile(id).ok()?;
+        let (eq, ref profile) = self.device_and_profile(id).ok()?;
         let adapter = self.adapter_of(&eq, profile).ok()??;
         let backend = self.adapter_backend(&adapter, id).await.ok()?;
         let report = nos_adapter::sync::check_sync(
@@ -17143,7 +17173,7 @@ impl Server {
         let mut direct: BTreeMap<DeviceId, Arc<dyn nos_txn::participant::ExternalParticipant>> =
             BTreeMap::new();
         for id in ids {
-            let (eq, profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
+            let (eq, ref profile) = self.device_and_profile(id).map_err(NorthError::Device)?;
             let Some(adapter) = self.adapter_of(&eq, profile).map_err(NorthError::Device)? else {
                 continue;
             };
@@ -24242,5 +24272,47 @@ mod tests {
 
         sim.stop().await;
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn reload_profiles_updates_registry_in_place_and_keeps_previous_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "nos-reload-profiles-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let profiles_dir = dir.join("profiles");
+        std::fs::create_dir_all(&profiles_dir).expect("profiles dir");
+        let cfg = Configuration {
+            data: dir.join("data"),
+            profiles: profiles_dir.clone(),
+            cache_schemas: dir.join("cache"),
+            ..Configuration::default()
+        };
+        let server = Server::open(&cfg).expect("open server");
+        let initial_count = server.profile_names().len();
+        assert!(!server.profile_names().contains(&"hot-router".to_owned()));
+
+        // Add a valid profile on disk and hot-reload without restarting.
+        let p_dir = profiles_dir.join("hot-router");
+        std::fs::create_dir_all(&p_dir).expect("profile dir");
+        let p_file = p_dir.join("profil.yaml");
+        std::fs::write(
+            &p_file,
+            "name: hot-router\nbrand: example\nmodel: r1\nfamily: test\nsupport_level: simulateur\nrecognition:\n  - \"urn:ietf:params:netconf:base:1.0\"\nmodules:\n  source: get-schema\n  departure: [\"test-mod\"]\ntarget_datastore: running\nread_filters:\n  - '<system xmlns=\"urn:example:sys\"/>'\n",
+        )
+        .expect("write profile");
+        let count = server.reload_profiles().expect("hot reload valid profile");
+        assert_eq!(count, initial_count + 1);
+        assert!(server.profile_names().contains(&"hot-router".to_owned()));
+
+        // Unreadable profiles directory: reload fails and keeps previously active registry.
+        std::fs::remove_dir_all(&profiles_dir).expect("remove profiles dir");
+        assert!(server.reload_profiles().is_err());
+        assert!(server.profile_names().contains(&"hot-router".to_owned()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

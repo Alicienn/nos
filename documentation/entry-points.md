@@ -254,6 +254,11 @@ at `commit`), `no devices device <id>`, and the immediate actions
 configuration mode) writes the inventory as a table: name, address, port and profile; the synchronisation
 column shows `-` because the state is only known after a connection (use `check-sync`).
 
+Output pipes can be chained after `show ...` (and `commit dry-run`): `| include <text>`, `| include -c <n> <text>`,
+`| exclude <text>`, `| match <regex>`, `| begin <text>`, `| until <text>`, `| head <n>`, `| tail <n>`,
+`| linnum`, `| count`, `| compare [running | rollback <n>]`, `| display <json|xml|keypath|xpath|curly-braces>`,
+`| more`, and `| nomore`.
+
 ## MCP (AI assistants)
 
 `POST /mcp` serves the Model Context Protocol (revision `2026-07-28`) to AI assistants: read tools and plan previews,

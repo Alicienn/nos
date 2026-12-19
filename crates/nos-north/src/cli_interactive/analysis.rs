@@ -146,6 +146,16 @@ pub enum OutputFilter {
     Match(String),
     /// `compare [running | rollback <n>]`: diffs configuration output against `running` or history.
     Compare(CompareTarget),
+    /// `head <n>`: keeps the first `n` lines (1 to 100 000).
+    Head(usize),
+    /// `tail <n>`: keeps the last `n` lines (1 to 100 000).
+    Tail(usize),
+    /// `begin <text>`: drops lines until the first line containing `text`.
+    Begin(String),
+    /// `until <text>`: keeps lines up to and including the first line containing `text`.
+    Until(String),
+    /// `linnum`: prefixes each output line with its 1-based line number.
+    Linnum,
 }
 
 /// What `show` displays.
@@ -2496,17 +2506,22 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
             return Err(error(offset, "filter text too long", vec![]));
         }
         let known = [
+            "begin",
             "compare",
             "count",
             "de-select",
             "display",
             "exclude",
+            "head",
             "include",
+            "linnum",
             "match",
             "more",
             "nomore",
             "select",
             "tab",
+            "tail",
+            "until",
         ];
         let exact = known.contains(&raw);
         let possible = known
@@ -2526,6 +2541,7 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
         };
         f.push(match k {
             "count" if ft.len() == 1 => OutputFilter::Tally,
+            "linnum" if ft.len() == 1 => OutputFilter::Linnum,
             "nomore" if ft.len() == 1 => OutputFilter::WithoutPagination,
             "more" if ft.len() == 1 => OutputFilter::Pagination,
             "tab" if ft.len() == 1 => OutputFilter::Tabular,
@@ -2573,6 +2589,36 @@ fn split_pipe(s: &str) -> Result<(&str, Vec<OutputFilter>), AnalysisError> {
                 super::pipes::compile_bounded_regex(pat)
                     .map_err(|msg| error(offset, &msg, vec![]))?;
                 OutputFilter::Match(pat.to_owned())
+            }
+            "head" => {
+                if ft.len() != 2 {
+                    return Err(error(offset, "expected a line count after head", vec![]));
+                }
+                let n = ft[1]
+                    .text
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=100_000).contains(n))
+                    .ok_or_else(|| error(offset, "invalid head line count (1..=100000)", vec![]))?;
+                OutputFilter::Head(n)
+            }
+            "tail" => {
+                if ft.len() != 2 {
+                    return Err(error(offset, "expected a line count after tail", vec![]));
+                }
+                let n = ft[1]
+                    .text
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=100_000).contains(n))
+                    .ok_or_else(|| error(offset, "invalid tail line count (1..=100000)", vec![]))?;
+                OutputFilter::Tail(n)
+            }
+            "begin" if pattern.is_some_and(|p| !p.is_empty()) && ft.len() == 2 => {
+                OutputFilter::Begin(pattern.unwrap_or(v).to_owned())
+            }
+            "until" if pattern.is_some_and(|p| !p.is_empty()) && ft.len() == 2 => {
+                OutputFilter::Until(pattern.unwrap_or(v).to_owned())
             }
             "compare" => match ft.len() {
                 1 => OutputFilter::Compare(CompareTarget::Running),
@@ -4399,6 +4445,32 @@ mod tests {
             assert_eq!(source, expected_source, "{line}");
             assert_eq!(target, expected, "{line}");
         }
+    }
+
+    #[test]
+    fn parses_head_tail_begin_until_and_linnum_output_filters() {
+        let (_, filters) =
+            split_pipe("show configuration | begin bgp | until eof | head 10 | tail 5 | linnum")
+                .expect("valid chained pipes");
+        assert_eq!(
+            filters,
+            vec![
+                OutputFilter::Begin("bgp".to_owned()),
+                OutputFilter::Until("eof".to_owned()),
+                OutputFilter::Head(10),
+                OutputFilter::Tail(5),
+                OutputFilter::Linnum,
+            ]
+        );
+        assert!(split_pipe("show configuration | head 0").is_err());
+        assert!(split_pipe("show configuration | head 100001").is_err());
+        assert!(split_pipe("show configuration | head").is_err());
+        assert!(split_pipe("show configuration | tail 0").is_err());
+        assert!(split_pipe("show configuration | tail 100001").is_err());
+        assert!(split_pipe("show configuration | tail").is_err());
+        assert!(split_pipe("show configuration | begin").is_err());
+        assert!(split_pipe("show configuration | until").is_err());
+        assert!(split_pipe("show configuration | linnum extra").is_err());
     }
 
     #[cfg(not(debug_assertions))]

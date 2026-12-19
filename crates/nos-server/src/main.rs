@@ -828,6 +828,10 @@ async fn serve_j4(arguments: &[String]) -> anyhow::Result<()> {
             _ = signal_terminate.recv() => break,
             _ = signal_hangup.recv() => {
                 nos_server::mcp_wiring::reload_policy(std::path::Path::new(&path), &mcp_runtime);
+                match base.reload_profiles() {
+                    Ok(count) => tracing::info!(profiles = count, "YAML profiles reloaded by SIGHUP"),
+                    Err(error) => tracing::warn!(error = %error, "YAML profile reload refused; previous profiles kept"),
+                }
                 if let Some(top) = &lsa_top {
                     // An invalid map is refused and the old one stays active.
                     match top.reload() {

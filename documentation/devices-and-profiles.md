@@ -155,3 +155,10 @@ official repository, at test time.
 For a device that only understands a command line, the plugin interface is in
 `crates/nos-connect/src/plugin_cli.rs`. Since milestone J11, a declarative CLI file and the built-in `cli`
 adapter cover this case without code: see [Southbound adapters](adapters.md).
+
+## Hot-reloading profiles (`SIGHUP`)
+
+Sending `SIGHUP` to a running `nos-server serve` daemon re-reads the configured YAML profiles directory in place
+(`Server::reload_profiles`) so behavioral updates take effect immediately for existing devices without restarting
+the daemon or recreating inventory entries. If any profile file is invalid, the reload is refused and the previous
+profile registry remains active.
