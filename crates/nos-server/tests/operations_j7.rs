@@ -713,10 +713,13 @@ fn j7cfg_waves_section_is_accepted_but_reported_as_ignored() {
     };
     let settings =
         SettingsJ7::from_configuration(&section).unwrap_or_else(|e| panic!("J7 settings: {e}"));
-    assert!(
-        settings.warnings.iter().any(|w| w.contains("waves")),
-        "{:?}",
-        settings.warnings
+    assert!(settings.warnings.is_empty(), "{:?}", settings.warnings);
+    assert_eq!(
+        settings.waves,
+        Some(nos_server::operations_j7::WavesSettings {
+            strategy: nos_txn::waves::WavesStrategy::Canary,
+            automatic_rollback: true,
+        })
     );
     let typo = ConfigurationJ7 {
         waves: Some(yaml("{strateg: canari}")),

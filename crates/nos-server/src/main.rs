@@ -267,6 +267,14 @@ async fn launch_with(arguments: Vec<String>) -> anyhow::Result<u8> {
                 let _ = std::io::Write::write_all(&mut output, &out_bytes);
                 let _ = std::io::Write::write_all(&mut errors, &err_bytes);
                 j8_code
+            } else if nos_server::waves_wiring::is_wave_command(&command) {
+                let control = nos_server::waves_wiring::WaveControl {
+                    store: server.shared_store(),
+                    registry: std::sync::Arc::new(nos_server::waves_wiring::WaveRegistry::default()),
+                    defaults: nos_server::operations_j7::WavesSettings::default(),
+                    cluster: server.cluster_node(),
+                };
+                control.execute(&command, &mut output, &mut errors)
             } else {
                 execute_command(&command, &server, &mut output, &mut errors).await
             }
@@ -1428,6 +1436,8 @@ fn subcommand_requests_help(command: &[String]) -> Option<String> {
                     help_services()
                 } else if is_packages_command(command) {
                     help_packages()
+                } else if nos_server::waves_wiring::is_wave_command(command) {
+                    nos_server::waves_wiring::WAVE_USAGE.to_owned()
                 } else {
                     help_cli()
                 };
@@ -1599,6 +1609,16 @@ fn spawn_control_socket_server(
                     stdout_buf = out_bytes;
                     stderr_buf = err_bytes;
                     j8_code
+                } else if nos_server::waves_wiring::is_wave_command(&request.command) {
+                    let control = nos_server::waves_wiring::WaveControl {
+                        store: srv.shared_store(),
+                        registry: std::sync::Arc::new(
+                            nos_server::waves_wiring::WaveRegistry::default(),
+                        ),
+                        defaults: nos_server::operations_j7::WavesSettings::default(),
+                        cluster: srv.cluster_node(),
+                    };
+                    control.execute(&request.command, &mut stdout_buf, &mut stderr_buf)
                 } else {
                     execute_command_with_input(
                         &request.command,

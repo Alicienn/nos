@@ -54,6 +54,24 @@ pub struct GitSettings {
     pub flush_interval: Duration,
 }
 
+/// Validated settings of the `waves:` section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WavesSettings {
+    /// Default splitting strategy (`canary`, `fixed:<n>`, or `percent:<1..100>`).
+    pub strategy: nos_txn::waves::WavesStrategy,
+    /// Whether to undo previously confirmed waves on failure (`true`: `WholeDeployment`, `false`: `WaveCurrent`).
+    pub automatic_rollback: bool,
+}
+
+impl Default for WavesSettings {
+    fn default() -> Self {
+        Self {
+            strategy: nos_txn::waves::WavesStrategy::Canary,
+            automatic_rollback: true,
+        }
+    }
+}
+
 /// Validated J7 settings.
 #[derive(Debug, Clone)]
 pub struct SettingsJ7 {
@@ -67,6 +85,8 @@ pub struct SettingsJ7 {
     pub rules: Option<RuleSet>,
     /// Periodic live drift detection; `None` when the section is absent or `active: false`.
     pub direct_drifts: Option<DirectDriftsSettings>,
+    /// Wave deployment defaults (`waves` section); `None` when the section is absent.
+    pub waves: Option<WavesSettings>,
     /// Sections or keys that are accepted but have no function behind them. The caller logs them.
     pub warnings: Vec<String>,
 }
@@ -79,6 +99,7 @@ impl Default for SettingsJ7 {
             git: None,
             rules: None,
             direct_drifts: None,
+            waves: None,
             warnings: Vec::new(),
         }
     }
@@ -130,14 +151,12 @@ struct DirectDriftsYaml {
     _preferred_source: Option<String>,
 }
 
-/// Keys of the `waves` section: read for validation only, nothing consumes them yet.
+/// Keys of the `waves` section.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WavesYaml {
-    #[serde(rename = "strategy")]
-    _strategy: Option<String>,
-    #[serde(rename = "automatic_rollback")]
-    _automatic_rollback: Option<bool>,
+    strategy: Option<String>,
+    automatic_rollback: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,11 +327,16 @@ impl SettingsJ7 {
             }
         }
         if let Some(value) = j7.waves.as_ref() {
-            let _: WavesYaml = read_section("waves", value)?;
-            settings.warnings.push(
-                "waves section is accepted but ignored: no server command launches a wave deployment yet"
-                    .to_owned(),
-            );
+            let raw: WavesYaml = read_section("waves", value)?;
+            let strategy = match raw.strategy.as_deref() {
+                Some(text) => crate::waves_wiring::parse_strategy(text)
+                    .map_err(|msg| anyhow!("waves.strategy: {msg}"))?,
+                None => nos_txn::waves::WavesStrategy::Canary,
+            };
+            settings.waves = Some(WavesSettings {
+                strategy,
+                automatic_rollback: raw.automatic_rollback.unwrap_or(true),
+            });
         }
         Ok(settings)
     }
@@ -710,7 +734,14 @@ mod tests {
             ..ConfigurationJ7::default()
         };
         let file_settings = SettingsJ7::from_configuration(&file_j7).expect("file rules parsed");
-        assert_eq!(file_settings.warnings.len(), 1);
+        assert!(file_settings.warnings.is_empty());
+        assert_eq!(
+            file_settings.waves,
+            Some(WavesSettings {
+                strategy: nos_txn::waves::WavesStrategy::Canary,
+                automatic_rollback: true,
+            })
+        );
         let merged = file_settings.rules.expect("merged rule set");
         assert!(!merged.rules.iter().any(|r| &r.name == first_std));
         let overridden = merged
