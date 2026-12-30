@@ -12,6 +12,7 @@ pub mod mcp_wiring;
 pub mod nacm_equipements;
 pub mod observability;
 pub mod operations_j7;
+pub mod proposals_wiring;
 pub mod server_schema;
 pub mod update;
 pub mod users_sync;
